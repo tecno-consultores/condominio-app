@@ -1091,3 +1091,21 @@ async def test_exigir_idempotencia_con_get_current_user_sqlite() -> None:
                 assert llamadas == 1
         finally:
             local_app.dependency_overrides.clear()
+
+
+def test_verificar_usuario_activo_bloquea_debe_cambiar_password_salvo_rotacion() -> None:
+    """Valida bloqueo 403 de negocio cuando debe_cambiar_password=True y excepción controlada en rotación."""
+    usuario_temp = _nuevo_usuario(rol="PROPIETARIO", es_activo=True)
+    usuario_temp.debe_cambiar_password = True
+    with pytest.raises(HTTPException) as exc_pend:
+        verificar_usuario_activo(usuario_temp)
+    assert exc_pend.value.status_code == 403
+    assert "contraseña temporal" in str(exc_pend.value.detail)
+
+    verificar_usuario_activo(usuario_temp, permitir_cambio_clave_pendiente=True)
+
+    fantasma = _nuevo_usuario(rol="FANTASMA", es_activo=False)
+    fantasma.debe_cambiar_password = True
+    with pytest.raises(HTTPException) as exc_ghost:
+        verificar_usuario_activo(fantasma, permitir_cambio_clave_pendiente=True)
+    assert exc_ghost.value.status_code == 403

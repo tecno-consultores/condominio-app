@@ -613,7 +613,31 @@ async def test_change_password_autenticado_y_rotacion_sesion() -> None:
         )
         assert r_bad.status_code == 400
 
-        # Cambio exitoso -> 200, limpia debe_cambiar_password e invalida sesión previa
+        # Mientras debe_cambiar_password=True: /refresh conserva la bandera y rutas de negocio retornan 403
+        r_ref = await ac.post("/api/auth/refresh", headers={"X-CSRF-Token": csrf_tok})
+        assert r_ref.status_code == 200
+        assert r_ref.json()["debe_cambiar_password"] is True
+        assert r_ref.json()["unidad_activa_id"] == ctx.unidad_a_id
+        csrf_tok = r_ref.json()["csrf_token"]
+
+        assert (await ac.get("/api/finanzas/resumen")).status_code == 403
+        assert (
+            await ac.put(
+                "/api/auth/unidad-activa",
+                headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "chg-unit-block-1"},
+                json={"unidad_id": ctx.unidad_a_id},
+            )
+        ).status_code == 403
+
+        # Reutilizar exactamente la misma contraseña actual -> 400
+        r_same = await ac.post(
+            "/api/auth/change-password",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "chg-same-0001"},
+            json={"password_actual": "ClaveReal11X!", "nueva_password": "ClaveReal11X!"},
+        )
+        assert r_same.status_code == 400
+
+        # Cambio exitoso -> 200, limpia debe_cambiar_password, restaura negocio e invalida sesión previa
         r_chg = await ac.post(
             "/api/auth/change-password",
             headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "chg-ok-0001"},
@@ -621,6 +645,7 @@ async def test_change_password_autenticado_y_rotacion_sesion() -> None:
         )
         assert r_chg.status_code == 200
         assert r_chg.json()["debe_cambiar_password"] is False
+        assert (await ac.get("/api/finanzas/resumen")).status_code == 200
 
         # Cookie renovada permite /api/auth/me; token de otro dispositivo queda en 401
         r_me = await ac.get("/api/auth/me")
@@ -711,3 +736,176 @@ async def test_multi_inmueble_unidad_activa_y_contrato_cerrado() -> None:
         assert r_me_fallback.status_code == 200
         assert r_me_fallback.json()["unidad_activa_id"] == ctx.unidad_a_id
         assert len(r_me_fallback.json()["unidades_ocupadas"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_reset_password_limpia_lockout_previo_para_reingreso_inmediato() -> None:
+    """Tras 5 intentos fallidos (429), restablecer contraseña desbloquea inmediatamente el login."""
+    async with _entorno_auth() as (_factory, _ctx, ac):
+        encolados: list[str] = []
+
+        class _FakeRedisLockout:
+            def __init__(self) -> None:
+                self.kv: dict[str, str] = {}
+
+            async def get(self, key: str) -> str | None:
+                return self.kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+                del ex
+                if nx and key in self.kv:
+                    return False
+                self.kv[key] = value
+                return True
+
+            async def getdel(self, key: str) -> str | None:
+                return self.kv.pop(key, None)
+
+            async def delete(self, *keys: str) -> int:
+                removed = 0
+                for key in keys:
+                    if key in self.kv:
+                        self.kv.pop(key, None)
+                        removed += 1
+                return removed
+
+            async def scan_iter(self, match: str = "*") -> AsyncIterator[str]:
+                prefix, _, suffix = match.partition("*")
+                for key in list(self.kv):
+                    if key.startswith(prefix) and key.endswith(suffix):
+                        yield key
+
+            async def eval(self, _script: str, _numkeys: int, *args: Any) -> int:
+                key = str(args[0])
+                nxt = int(self.kv.get(key, "0")) + 1
+                self.kv[key] = str(nxt)
+                return nxt
+
+            async def rpush(self, _queue: str, payload: str) -> int:
+                encolados.append(payload)
+                return len(encolados)
+
+        fake_redis = _FakeRedisLockout()
+        app.dependency_overrides[get_redis_client] = lambda: fake_redis
+
+        for _ in range(5):
+            r_fail = await ac.post("/api/auth/login", json={"correo": "prop@condo.test", "password": "Incorrecta999!"})
+            assert r_fail.status_code == 401
+        r_locked = await ac.post("/api/auth/login", json={"correo": "prop@condo.test", "password": "ClaveReal11X!"})
+        assert r_locked.status_code == 429
+
+        assert (await ac.post("/api/auth/forgot-password", json={"correo": "prop@condo.test"})).status_code == 200
+        token = json.loads(encolados[0])["cuerpo"].split(": ")[-1].strip()
+        r_reset = await ac.post(
+            "/api/auth/reset-password",
+            json={"token": token, "nueva_password": "ClaveDesbloqueada2026!"},
+        )
+        assert r_reset.status_code == 200
+
+        r_ok = await ac.post(
+            "/api/auth/login",
+            json={"correo": "prop@condo.test", "password": "ClaveDesbloqueada2026!"},
+        )
+        assert r_ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_auth_recovery_service_unitarios_fronteras_y_dedup() -> None:
+    """Cubre helpers de auth_recovery_service: _entero_estricto_o_none, dedup contratos, inactivos y errores exactos."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from src import auth_recovery_service as ars
+    from src.redis_client import create_password_reset_token
+
+    assert ars._entero_estricto_o_none(5) == 5
+    assert ars._entero_estricto_o_none(True) is None
+    assert ars._entero_estricto_o_none(False) is None
+    assert ars._entero_estricto_o_none("5") is None
+    assert ars._entero_estricto_o_none(None) is None
+
+    async with _entorno_auth() as (factory, ctx, _ac):
+        async with factory() as session:
+            # Non-Usuario objeto en resolver_unidad_activa_id
+            assert await ars.resolver_unidad_activa_id(session, SimpleNamespace(unidad_activa_id=9)) == 9
+            assert await ars.resolver_unidad_activa_id(session, SimpleNamespace(unidad_activa_id=True)) is None
+
+            # Duplicado de contrato para la misma unidad -> deduplicado por vistas
+            session.add(
+                ContratoOcupacion(
+                    condominio_id=1,
+                    usuario_id=ctx.propietario_id,
+                    unidad_id=ctx.unidad_a_id,
+                    tipo_ocupante="PROPIETARIO",
+                    es_activo=True,
+                )
+            )
+            await session.commit()
+            ocupadas = await ars.consultar_unidades_ocupadas(session, ctx.propietario_id)
+            assert [u.id for u in ocupadas] == [ctx.unidad_a_id]
+
+            prop = await session.get(Usuario, ctx.propietario_id)
+            assert prop is not None
+            assert await ars.resolver_unidad_activa_id(session, prop, ocupadas=None) == ctx.unidad_a_id
+
+            me_dto = await ars.construir_auth_me_response(session, prop)
+            assert me_dto.cedula == prop.cedula
+            assert me_dto.telefono == prop.telefono
+            assert me_dto.debe_cambiar_password is False
+
+            # Usuario inactivo en forgot-password NO encola correo; token de usuario inactivo falla con 401
+            encolados: list[str] = []
+
+            class _MemRedis:
+                def __init__(self) -> None:
+                    self.kv: dict[str, str] = {}
+
+                async def set(self, k: str, v: str, ex: int | None = None) -> bool:
+                    del ex
+                    self.kv[k] = v
+                    return True
+
+                async def getdel(self, k: str) -> str | None:
+                    return self.kv.pop(k, None)
+
+                async def rpush(self, _q: str, payload: str) -> int:
+                    encolados.append(payload)
+                    return len(encolados)
+
+            mem_r = cast(aioredis.Redis, _MemRedis())
+            fantasma = Usuario(
+                condominio_id=1,
+                nombre="Fantasma Recovery",
+                cedula="V-77700011",
+                correo="fantasma.rec@condo.test",
+                telefono="+584140007711",
+                password_hash=get_password_hash("ClaveFantasma123!"),
+                es_activo=False,
+                rol="FANTASMA",
+            )
+            session.add(fantasma)
+            await session.commit()
+            await session.refresh(fantasma)
+            await ars.ejecutar_forgot_password(session, mem_r, fantasma.correo)
+            assert encolados == []
+
+            await ars.ejecutar_forgot_password(session, mem_r, prop.correo)
+            assert len(encolados) == 1
+            assert json.loads(encolados[0])["asunto"] == "Recuperación de contraseña — Condominio App"
+
+            tok_ghost = await create_password_reset_token(mem_r, fantasma.id)
+            with pytest.raises(HTTPException) as exc_ghost:
+                await ars.ejecutar_reset_password(session, mem_r, tok_ghost, "NuevaClaveValida123!")
+            assert exc_ghost.value.status_code == 401
+            assert exc_ghost.value.detail == "Token de recuperación inválido o expirado."
+
+            with pytest.raises(HTTPException) as exc_same:
+                await ars.ejecutar_change_password(session, mem_r, prop, "ClaveReal11X!", "ClaveReal11X!")
+            assert exc_same.value.status_code == 400
+            assert exc_same.value.detail == "La nueva contraseña debe ser diferente a la actual."
+
+            with pytest.raises(HTTPException) as exc_bad_pw:
+                await ars.ejecutar_change_password(session, mem_r, prop, "OtraClave999!", "ClaveDiferente123!")
+            assert exc_bad_pw.value.status_code == 400
+            assert exc_bad_pw.value.detail == "La contraseña actual es incorrecta."

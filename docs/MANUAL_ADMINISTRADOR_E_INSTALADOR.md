@@ -58,7 +58,7 @@ La plataforma se despliega íntegramente mediante contenedores Docker orquestado
 
 1. **`postgres` (Motor de Base de Datos Principal):** PostgreSQL versión 17 oficial sobre Alpine Linux (`postgres:17-alpine`), conectado exclusivamente a la red interna `backend_net` con volumen persistente y aritmética `NUMERIC(12,2)`.
 2. **`keydb` (Motor de Caché en Memoria, Colas y Bloqueo de Idempotencia):** KeyDB Multi-Threaded (`eqalpha/keydb:alpine`) ejecutado en modo `--read-only` con autenticación `--requirepass`, comandos administrativos peligrosos deshabilitados (`FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `SHUTDOWN`) y soporte de `--server-threads 2`.
-3. **`minio` (Almacenamiento de Objetos S3 Compatible):** MinIO Server (`minio/minio:RELEASE.2025-02-18T16-25-55Z`) en red interna para resguardar fotografías AVIF, evidencias de pagos e imágenes de incidencias vecinales.
+3. **`minio` (Almacenamiento de Objetos S3 Compatible):** MinIO Server no-root multi-arquitectura (`cgr.dev/chainguard/minio@sha256:b288eaa709ba2f799a39e9a8ceda71a08fabf90109b12c90badba9afff29485c`, `UID 65532`) en red interna para resguardar fotografías AVIF, evidencias de pagos e imágenes de incidencias vecinales.
 4. **`api` (API REST y Lógica de Negocio):** FastAPI asíncrono con Python 3.13 construyendo una imagen multi-stage sin dependencias dev (`uv sync --frozen --no-dev`), sin `pip`/`ensurepip`, en modo `--read-only` bajo usuario no privilegiado `UID/GID 10001`.
 5. **`worker` (Worker Asíncrono Real `python -m src.worker` y Supervisor `QA-HEALTH-01`):** Contenedor hermano no-root (`10001:10001`, `--read-only`) encargado de conversión real `Pillow` AVIF + carga autenticada `AWS4-HMAC-SHA256` a MinIO, consumidor `BLMOVE` SMTP `STARTTLS` con soporte de adjuntos PDF y Dead-Letter Queue (`queue:notifications:dlq`), publicación en KeyDB Pub/Sub para notificaciones WebSocket, scheduler diario idempotente (`uq_tarea_diaria_plantilla_fecha`) y heartbeat físico verificado por `python -m src.worker --check-health`.
 6. **`frontend` (Lienzo Web Progresivo SPA + Proxy Reverso):** Aplicación Vue 3 compilada y servida por `nginx:1.27-alpine` endurecido no-root (`UID/GID 101:101`, `--read-only`, puerto `8080`), único puerto expuesto hacia `127.0.0.1:${FRONTEND_PORT:-8080}:8080`, con proxy inverso hacia `/api/`, `/health` y `/ws/` (`WS /ws/notificaciones` activo con `Upgrade`/`Connection`), `Permissions-Policy: camera=(self)` acotada al escáner QR de garita, `server_tokens off`, cuota `2M` y cabeceras OSHP/STIG.
@@ -323,7 +323,7 @@ export MC_HOST_prod="${MINIO_SCHEME}://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}
 docker run --rm --network "${COMPOSE_PROJECT_NAME:-condominio-app}_backend_net" \
   -v "${RESTORE_MINIO_DIR}:/backup_in:ro" \
   -e MC_HOST_prod \
-  minio/mc:RELEASE.2025-02-15T09-17-07Z \
+  cgr.dev/chainguard/minio-client@sha256:e6fa3a97652e91c8608d9a870d9b080bc38bb28b91f7f7a0f1250455ec122b8d \
   mirror --overwrite /backup_in "prod/${MINIO_BUCKET:-condominio-media}"
 rm -rf "${RESTORE_MINIO_DIR}"
 

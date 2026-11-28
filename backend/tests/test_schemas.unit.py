@@ -1007,3 +1007,73 @@ def test_esquemas_estacionamiento_y_maletero_validaciones_estrictas() -> None:
     resumen = ComplementoFinancieroResumen.model_validate(maletero_orm)
     assert resumen.tipo is None
     assert resumen.tarifa_fija_usd == Decimal("4.00")
+
+
+def test_schemas_validators_exhaustivo_anti_mutacion() -> None:
+    """Cubre todas las reglas Anti-XSS/LFI, coerciones, mensajes exactos e inmutabilidad de schemas_validators."""
+    from dataclasses import FrozenInstanceError
+
+    from src import schemas_validators as sv
+
+    assert sv._ESQUEMAS_URL_PROHIBIDOS == ("javascript:", "data:", "vbscript:", "file:")
+    assert sv._PREFIJOS_URL_RELATIVA_PROHIBIDOS == ("//", "/\\")
+    with pytest.raises(FrozenInstanceError):
+        sv._REGLAS_URL_EVIDENCIA.msg_control = "mutado"  # type: ignore[misc]
+
+    assert sv._coercer_entero_json_exacto(7.0) == 7
+    assert sv._coercer_entero_json_exacto(7.5) == 7.5
+    assert sv._coercer_entero_json_exacto(float("inf")) == float("inf")
+    assert sv._coercer_entero_json_exacto("7") == "7"
+    assert sv._limpiar_texto_complemento("  E-1  ") == "E-1"
+    assert sv._limpiar_texto_complemento(42) == 42
+
+    assert sv._validar_correo("ok@example.com") == "ok@example.com"
+    with pytest.raises(ValueError, match="correo electrónico inválido:"):
+        sv._validar_correo("invalido")
+
+    # _validar_url_opcional con None, vacío, válido y todos los rechazos de _REGLAS_ENLACE_EXTERNO
+    assert sv._validar_url_opcional(None, sv._REGLAS_ENLACE_EXTERNO) is None
+    assert sv._validar_url_opcional("   ", sv._REGLAS_ENLACE_EXTERNO) is None
+    assert sv._validar_url_opcional("  https://condominio.test/a  ", sv._REGLAS_ENLACE_EXTERNO) == (
+        "https://condominio.test/a"
+    )
+    assert sv._validar_url_opcional("http://condominio.test/b", sv._REGLAS_ENLACE_EXTERNO) == (
+        "http://condominio.test/b"
+    )
+    with pytest.raises(ValueError, match=r"^El enlace externo contiene caracteres de control no permitidos\.$"):
+        sv._validar_url_opcional("https://ok.test/\x00", sv._REGLAS_ENLACE_EXTERNO)
+    for bad_rel in ("//evil.test", "/\\evil.test"):
+        with pytest.raises(ValueError, match=r"^Enlace externo peligroso rechazado por seguridad \(Anti-XSS\)\.$"):
+            sv._validar_url_opcional(bad_rel, sv._REGLAS_ENLACE_EXTERNO)
+    for bad_scheme in ("JavaScript:alert(1)", "DATA:text/html,x", "vbscript:msgbox(1)", "FILE:///etc/passwd"):
+        with pytest.raises(ValueError, match=r"^Enlace externo peligroso rechazado por seguridad \(Anti-XSS\)\.$"):
+            sv._validar_url_opcional(bad_scheme, sv._REGLAS_ENLACE_EXTERNO)
+    with pytest.raises(ValueError, match=r"^El enlace externo debe iniciar con https:// o http://\.$"):
+        sv._validar_url_opcional("ftp://host/file", sv._REGLAS_ENLACE_EXTERNO)
+
+    # _validar_url_evidencia_segura con todos los prefijos permitidos y mensajes exactos
+    for valid_ev in ("https://cdn.test/a.avif", "http://cdn.test/b.avif", "s3://bucket/c.avif", "/media/d.avif"):
+        assert sv._validar_url_evidencia_segura(f" {valid_ev} ") == valid_ev
+    with pytest.raises(ValueError, match=r"^La URL contiene caracteres de control no permitidos\.$"):
+        sv._validar_url_evidencia_segura("https://cdn.test/a\r\n")
+    with pytest.raises(ValueError, match=r"^La URL de evidencia no puede estar vacía\.$"):
+        sv._validar_url_evidencia_segura("   ")
+    for bad_rel in ("//evil.test/x", "/\\evil.test/x"):
+        with pytest.raises(ValueError, match=r"^URL relativa al protocolo \('//'\) no permitida por seguridad\.$"):
+            sv._validar_url_evidencia_segura(bad_rel)
+    for bad_scheme in ("javascript:alert(1)", "data:image/png;base64,a", "vbscript:x", "file:///etc/hosts"):
+        with pytest.raises(ValueError, match=r"^Esquema de URL no permitido por seguridad \(Anti-XSS/LFI\)\.$"):
+            sv._validar_url_evidencia_segura(bad_scheme)
+    with pytest.raises(
+        ValueError,
+        match=r"^La URL de evidencia debe iniciar con https://, http://, s3:// o ruta relativa '/'\.$",
+    ):
+        sv._validar_url_evidencia_segura("ftp://cdn.test/a.avif")
+
+    # _validar_nulos_update_complemento mensaje exacto
+    m_none = PuestoEstacionamientoUpdate.model_construct(
+        codigo=None,
+        _fields_set={"codigo"},
+    )
+    with pytest.raises(ValueError, match=r"^El campo codigo no admite valor nulo\.$"):
+        sv._validar_nulos_update_complemento(m_none, ("codigo",))

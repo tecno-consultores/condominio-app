@@ -132,7 +132,7 @@ MINIO_BUCKET="${MINIO_BUCKET:-condominio-media}"
 MINIO_ENDPOINT="${MINIO_ENDPOINT:-minio:9000}"
 MINIO_USE_SSL="${MINIO_USE_SSL:-false}"
 COMPOSE_FILE="${COMPOSE_FILE:-${REPO_ROOT}/docker-compose.yml}"
-MC_IMAGE="minio/mc:RELEASE.2025-02-15T09-17-07Z"
+MC_IMAGE="cgr.dev/chainguard/minio-client@sha256:e6fa3a97652e91c8608d9a870d9b080bc38bb28b91f7f7a0f1250455ec122b8d"
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "${REPO_ROOT}")}"
 
 if ! [[ "${RETENTION_DAYS}" =~ ^[0-9]+$ ]]; then

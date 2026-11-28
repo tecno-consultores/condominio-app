@@ -1545,3 +1545,123 @@ async def test_listar_usuarios_activos_aislamiento_multitenant() -> None:
         app.dependency_overrides.clear()
         reset_local_security_state()
         await engine.dispose()
+
+
+async def test_complementos_service_fronteras_y_errores_exactos() -> None:
+    """Cubre fronteras de complementos_service (sin unidades, códigos duplicados al actualizar, 404/403 exactos)."""
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi import HTTPException
+
+    from src import complementos_service as cs
+    from src.schemas import (
+        MaleteroCreate,
+        MaleteroUpdate,
+        PuestoEstacionamientoCreate,
+        PuestoEstacionamientoUpdate,
+    )
+
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        assert cs.resolver_condominio_id(cast(Usuario, SimpleNamespace(condominio_id=None))) == 1
+        assert cs.resolver_condominio_id(cast(Usuario, SimpleNamespace(condominio_id=3))) == 3
+
+        async with factory() as session:
+            # Listado vacío de complementos (unidad_ids vacío) + _resolver_identificador_unidad(None / inexistente)
+            pres = await _cargar_usuario(factory, ctx.presidente_id)
+            vacio = await cs.listar_complementos_para_usuario(session, pres, True, None)
+            assert vacio.puestos_estacionamiento == []
+            assert vacio.maleteros == []
+            assert await cs._resolver_identificador_unidad(session, 1, None) is None
+            assert await cs._resolver_identificador_unidad(session, 1, 999999) is None
+
+            # Acceso prohibido a unidad ajena con mensaje exacto
+            prop = await _cargar_usuario(factory, ctx.propietario_id)
+            with pytest.raises(HTTPException) as exc_forb:
+                await cs.listar_complementos_para_usuario(session, prop, False, ctx.unidad_b_id)
+            assert exc_forb.value.status_code == 403
+            assert exc_forb.value.detail == "No tiene autorización para consultar complementos de esta unidad."
+
+            # Crear puesto sin unidad y otro con unidad -> actualizar unidad, tipo, alicuota, conflicto código
+            with pytest.raises(HTTPException) as exc_no_uni:
+                await cs.crear_puesto_service(
+                    session, 1, PuestoEstacionamientoCreate(codigo="E-BAD", ubicacion="S1", unidad_id=999999)
+                )
+            assert exc_no_uni.value.status_code == 404
+            assert exc_no_uni.value.detail == "Unidad no encontrada en el condominio."
+
+            p1 = await cs.crear_puesto_service(
+                session, 1, PuestoEstacionamientoCreate(codigo="E-10", ubicacion="S1", unidad_id=None)
+            )
+            assert p1.unidad_id is None and p1.identificador_unidad is None
+            p2 = await cs.crear_puesto_service(
+                session, 1, PuestoEstacionamientoCreate(codigo="E-20", ubicacion="S1", unidad_id=ctx.unidad_a_id)
+            )
+            assert p2.identificador_unidad == "1-A"
+
+            # Actualizar código al mismo (case-insensitive) funciona; al código de p2 falla 409; asignar unidad funciona
+            p1_same = await cs.actualizar_puesto_service(
+                session,
+                1,
+                p1.id,
+                PuestoEstacionamientoUpdate(
+                    codigo="e-10",
+                    unidad_id=ctx.unidad_b_id,
+                    tipo="DESCUBIERTO",
+                    alicuota_adicional=Decimal("0.75"),
+                    tarifa_fija_usd=Decimal("12.3"),
+                    activo=False,
+                ),
+            )
+            assert p1_same.codigo == "e-10"
+            assert p1_same.identificador_unidad == "1-B"
+            assert p1_same.tipo == "DESCUBIERTO"
+            assert p1_same.alicuota_adicional == Decimal("0.7500")
+            assert p1_same.tarifa_fija_usd == Decimal("12.30")
+            assert p1_same.activo is False
+
+            with pytest.raises(HTTPException) as exc_dup_upd:
+                await cs.actualizar_puesto_service(session, 1, p1.id, PuestoEstacionamientoUpdate(codigo="E-20"))
+            assert exc_dup_upd.value.status_code == 409
+            assert "E-20" in str(exc_dup_upd.value.detail)
+
+            with pytest.raises(HTTPException) as exc_404_p:
+                await cs.actualizar_puesto_service(session, 1, 999999, PuestoEstacionamientoUpdate(ubicacion="X"))
+            assert exc_404_p.value.status_code == 404
+            assert exc_404_p.value.detail == "Puesto de estacionamiento no encontrado."
+
+            # Maleteros: crear sin unidad, actualizar código/unidad/duplicado y 404
+            m1 = await cs.crear_maletero_service(
+                session, 1, MaleteroCreate(codigo="M-10", ubicacion="PB", unidad_id=None)
+            )
+            assert m1.identificador_unidad is None
+            m2 = await cs.crear_maletero_service(
+                session, 1, MaleteroCreate(codigo="M-20", ubicacion="PB", unidad_id=ctx.unidad_a_id)
+            )
+            assert m2.identificador_unidad == "1-A"
+
+            m1_upd = await cs.actualizar_maletero_service(
+                session,
+                1,
+                m1.id,
+                MaleteroUpdate(codigo="M-10-NEW", unidad_id=ctx.unidad_b_id, alicuota_adicional=Decimal("0.2")),
+            )
+            assert m1_upd.codigo == "M-10-NEW"
+            assert m1_upd.identificador_unidad == "1-B"
+            assert m1_upd.alicuota_adicional == Decimal("0.2000")
+
+            with pytest.raises(HTTPException) as exc_dup_m:
+                await cs.actualizar_maletero_service(session, 1, m1.id, MaleteroUpdate(codigo="m-20"))
+            assert exc_dup_m.value.status_code == 409
+
+            with pytest.raises(HTTPException) as exc_404_m:
+                await cs.eliminar_maletero_service(session, 1, 999999)
+            assert exc_404_m.value.status_code == 404
+            assert exc_404_m.value.detail == "Maletero no encontrado."
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()

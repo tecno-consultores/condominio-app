@@ -140,8 +140,17 @@ async def get_current_user(
     return user
 
 
-def verificar_usuario_activo(usuario: Usuario) -> None:
-    """Valida Fail-Closed que el usuario esté activo (es_activo=True) y posea un rol válido no-Fantasma."""
+def _exigir_cambio_clave_completado(usuario: Usuario) -> None:
+    """Bloquea operaciones de negocio mientras el usuario mantenga una clave temporal pendiente de cambio."""
+    if getattr(usuario, "debe_cambiar_password", False) is True:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Debe cambiar su contraseña temporal antes de operar.",
+        )
+
+
+def verificar_usuario_activo(usuario: Usuario, *, permitir_cambio_clave_pendiente: bool = False) -> None:
+    """Valida Fail-Closed que el usuario esté activo, posea rol válido y sin rotación temporal pendiente."""
     es_activo = getattr(usuario, "es_activo", False) is True
     rol = str(getattr(usuario, "rol", "") or "")
     if not es_activo or rol not in ROLES_ACTIVOS_VALIDOS:
@@ -149,6 +158,8 @@ def verificar_usuario_activo(usuario: Usuario) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cuenta pendiente de aprobación por la Junta de Condominio.",
         )
+    if not permitir_cambio_clave_pendiente:
+        _exigir_cambio_clave_completado(usuario)
 
 
 def verificar_roles(usuario: Usuario, roles_permitidos: tuple[str, ...]) -> None:
@@ -361,6 +372,7 @@ class _PoliticaIdempotencia:
     roles: tuple[str, ...] | None
     require_active: bool
     hash_body: bool
+    allow_password_change: bool = False
 
 
 @dataclass(frozen=True)
@@ -381,7 +393,7 @@ async def _resolver_guardia_idempotencia(
     if politica.roles is not None:
         verificar_roles(ctx.usuario, politica.roles)
     elif politica.require_active:
-        verificar_usuario_activo(ctx.usuario)
+        verificar_usuario_activo(ctx.usuario, permitir_cambio_clave_pendiente=politica.allow_password_change)
     condo_id = _extraer_user_condo(ctx.usuario, DEFAULT_CONDOMINIO_ID)
     uid_raw = getattr(ctx.usuario, "id", 0)
     usuario_id = int(uid_raw) if uid_raw else 0
@@ -396,6 +408,7 @@ def exigir_idempotencia(
     roles: tuple[str, ...] | None = None,
     require_active: bool = True,
     hash_body: bool = True,
+    allow_password_change: bool = False,
 ) -> Callable[..., Awaitable[None]]:
     """Dependencia FastAPI que valida RBAC/activo y adquiere idemp:{condo}:{user}:{scope}:{key}."""
     politica = _PoliticaIdempotencia(
@@ -403,6 +416,7 @@ def exigir_idempotencia(
         roles=roles,
         require_active=require_active,
         hash_body=hash_body,
+        allow_password_change=allow_password_change,
     )
 
     # FastAPI resuelve Depends/Header inspeccionando directamente la firma del closure _dependency

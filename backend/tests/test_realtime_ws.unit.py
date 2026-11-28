@@ -558,3 +558,106 @@ async def test_websocket_notificaciones_security_rejections_and_fallback(
         monkeypatch.delenv("APP_ENV", raising=False)
         app.dependency_overrides.clear()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_websocket_notificaciones_revocacion_en_vivo_password_pendiente_y_contrato_cerrado(
+    tmp_path: Path,
+) -> None:
+    """Valida corte 4401 de sockets abiertos al revocar sesión, bloqueo debe_cambiar_password y contratos cerrados."""
+    from datetime import UTC, datetime
+
+    reset_local_security_state()
+    reset_local_pubsub_state()
+    engine, factory, ids = await _crear_bd_ws(tmp_path)
+    bus = _FakeRedisBus()
+
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_redis_client] = lambda: bus
+    try:
+        client = TestClient(app)
+        token_a = create_access_token({"sub": "propa.ws@condominio.test", "sid": "sid-live-1", "condominio_id": 1})
+
+        # 1. Socket abierto deja de recibir eventos y cierra con 4401 tras revocación de sid (logout)
+        with client.websocket_connect(
+            "/ws/notificaciones",
+            headers={"Cookie": f'access_token="Bearer {token_a}"', "Origin": "http://localhost:8080"},
+        ) as ws_live:
+            ws_live.send_text("ping")
+            assert ws_live.receive_text() == "pong"
+            await revoke_session_id(bus, "sid-live-1")
+            await publish_realtime_event(
+                bus,
+                RealtimeEvent(tipo="COMUNICADO", condominio_id=1, titulo="Secreto", detalle="Post logout"),
+            )
+            with pytest.raises(WebSocketDisconnect) as exc_live:
+                ws_live.receive_text()
+            assert exc_live.value.code == 4401
+
+        # 2. Socket abierto cierra con 4401 en heartbeat ping tras incremento de session_epoch (reset temporal)
+        token_ep = create_access_token(
+            {"sub": "propa.ws@condominio.test", "sid": "sid-live-2", "sv": 0, "condominio_id": 1}
+        )
+        with client.websocket_connect(
+            "/ws/notificaciones",
+            headers={"Cookie": f'access_token="Bearer {token_ep}"', "Origin": "http://localhost:8080"},
+        ) as ws_ep:
+            await bump_user_session_epoch(bus, ids["prop_a"])
+            ws_ep.send_text("ping")
+            with pytest.raises(WebSocketDisconnect) as exc_ep_live:
+                ws_ep.receive_text()
+            assert exc_ep_live.value.code == 4401
+
+        # 3. Usuario con debe_cambiar_password=True es rechazado al handshake con 4401
+        async with factory() as session:
+            prop_b = await session.get(Usuario, ids["prop_b"])
+            assert prop_b is not None
+            prop_b.debe_cambiar_password = True
+            await session.commit()
+
+        token_b = create_access_token({"sub": "propb.ws@condominio.test", "sid": "sid-b-pwd", "condominio_id": 1})
+        with pytest.raises(WebSocketDisconnect) as exc_pwd:
+            with client.websocket_connect(
+                "/ws/notificaciones",
+                headers={"Cookie": f'access_token="Bearer {token_b}"', "Origin": "http://localhost:8080"},
+            ):
+                pass
+        assert exc_pwd.value.code == 4401
+
+        # 4. Ex-residente con contrato cerrado (fecha_fin) y unidad_activa_id obsoleto NO recibe eventos de esa unidad
+        async with factory() as session:
+            from sqlalchemy import select as sa_select
+
+            prop_b = await session.get(Usuario, ids["prop_b"])
+            assert prop_b is not None
+            prop_b.debe_cambiar_password = False
+            prop_b.unidad_activa_id = ids["u2"]
+            contrato_b = (
+                await session.execute(sa_select(ContratoOcupacion).where(ContratoOcupacion.usuario_id == ids["prop_b"]))
+            ).scalar_one()
+            contrato_b.es_activo = False
+            contrato_b.fecha_fin = datetime.now(UTC)
+            await session.commit()
+
+        with client.websocket_connect(
+            "/ws/notificaciones",
+            headers={"Cookie": f'access_token="Bearer {token_b}"', "Origin": "http://localhost:8080"},
+        ) as ws_ex:
+            await publish_realtime_event(
+                bus,
+                RealtimeEvent(tipo="PAQUETE", condominio_id=1, unidad_id=ids["u2"], titulo="Privado u2", detalle="No"),
+            )
+            await publish_realtime_event(
+                bus,
+                RealtimeEvent(tipo="COMUNICADO", condominio_id=1, titulo="Global OK", detalle="Si"),
+            )
+            msg = json.loads(ws_ex.receive_text())
+            assert msg["tipo"] == "COMUNICADO"
+            assert msg["titulo"] == "Global OK"
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()

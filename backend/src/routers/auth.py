@@ -29,6 +29,7 @@ from src.dependencies import (
     exigir_idempotencia_anonima,
     extract_bearer_or_cookie_token,
     get_current_user,
+    verificar_usuario_activo,
 )
 from src.models import ContratoOcupacion, Unidad, Usuario
 from src.redis_client import (
@@ -415,7 +416,26 @@ async def _obtener_usuario_para_refresh(
     return user
 
 
+async def _construir_auth_session_response(
+    db: AsyncSession,
+    user: Usuario,
+    message: str,
+    csrf_token: str,
+) -> AuthSessionResponse:
+    ocupadas = await consultar_unidades_ocupadas(db, user.id)
+    unidad_activa_id = await _resolver_unidad_activa_id(db, user, ocupadas)
+    return AuthSessionResponse(
+        message=message,
+        rol=user.rol,
+        csrf_token=csrf_token,
+        debe_cambiar_password=bool(getattr(user, "debe_cambiar_password", False)),
+        unidad_activa_id=unidad_activa_id,
+        unidades_ocupadas=ocupadas,
+    )
+
+
 async def _resolver_replay_refresh(
+    db: AsyncSession,
     response: Response,
     redis_conn: aioredis.Redis,
     user: Usuario,
@@ -426,7 +446,7 @@ async def _resolver_replay_refresh(
     if cached:
         rotated = json.loads(cached)
         _emitir_cookies_sesion(response, rotated["access"], rotated["refresh"], rotated["csrf"])
-        return {"message": "Sesión renovada", "rol": user.rol, "csrf_token": rotated["csrf"]}
+        return await _construir_auth_session_response(db, user, "Sesión renovada", rotated["csrf"])
 
     user_id = getattr(user, "id", None)
     if user_id is not None:
@@ -461,14 +481,14 @@ async def refresh_session(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token sin JTI")
 
     if not await mark_refresh_jti_used(redis_conn, jti, ttl_seconds=REVOKED_USER_TTL_SECONDS):
-        return await _resolver_replay_refresh(response, redis_conn, user, sid, jti)
+        return await _resolver_replay_refresh(db, response, redis_conn, user, sid, jti)
 
     epoch = await get_user_session_epoch(redis_conn, int(user.id))
     access_token, new_refresh_token, csrf_token = _crear_par_tokens(user, sid, session_epoch=epoch)
     grace_payload = json.dumps({"access": access_token, "refresh": new_refresh_token, "csrf": csrf_token})
     await rotate_refresh_token_with_grace_period(redis_conn, jti, grace_payload)
     _emitir_cookies_sesion(response, access_token, new_refresh_token, csrf_token)
-    return AuthSessionResponse(message="Sesión renovada", rol=user.rol, csrf_token=csrf_token)
+    return await _construir_auth_session_response(db, user, "Sesión renovada", csrf_token)
 
 
 def _decodificar_access_token_me(token: str | None) -> dict[str, Any]:
@@ -571,10 +591,11 @@ async def reset_password(
     "/change-password",
     response_model=ChangePasswordResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(exigir_idempotencia("change_password"))],
+    dependencies=[Depends(exigir_idempotencia("change_password", allow_password_change=True))],
     responses={
-        400: {"description": "Cuerpo JSON malformado o contraseña actual incorrecta"},
+        400: {"description": "Cuerpo JSON malformado, contraseña actual incorrecta o nueva contraseña idéntica"},
         401: {"description": "No autenticado"},
+        403: {"description": "Cuenta pendiente de aprobación por la Junta de Condominio"},
     },
 )
 async def change_password(
@@ -585,6 +606,7 @@ async def change_password(
     usuario: Usuario = Depends(get_current_user),
 ) -> ChangePasswordResponse:
     """Actualiza la contraseña del usuario autenticado, limpia cambio obligatorio y rota sesiones."""
+    verificar_usuario_activo(usuario, permitir_cambio_clave_pendiente=True)
     new_epoch = await ejecutar_change_password(db, redis_conn, usuario, datos.password_actual, datos.nueva_password)
     sid = secrets.token_urlsafe(24)
     access_token, refresh_token, csrf_token = _crear_par_tokens(usuario, sid, session_epoch=new_epoch)
@@ -603,7 +625,7 @@ async def change_password(
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
-        403: {"description": "Sin contrato de ocupación activo para la unidad"},
+        403: {"description": "Sin contrato de ocupación activo para la unidad o cambio de clave pendiente"},
     },
 )
 async def set_unidad_activa(
@@ -612,4 +634,5 @@ async def set_unidad_activa(
     usuario: Usuario = Depends(get_current_user),
 ) -> AuthMeResponse:
     """Cambia la unidad inmobiliaria activa del residente validando contrato vigente."""
+    verificar_usuario_activo(usuario)
     return await ejecutar_set_unidad_activa(db, usuario, datos.unidad_id)

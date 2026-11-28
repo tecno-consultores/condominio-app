@@ -30,7 +30,12 @@ from src.dependencies import (
     verificar_usuario_activo,
 )
 from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
-from src.redis_client import bump_user_session_epoch, clear_user_session_revocation, get_redis_client
+from src.redis_client import (
+    bump_user_session_epoch,
+    clear_account_login_failures,
+    clear_user_session_revocation,
+    get_redis_client,
+)
 from src.schemas import (
     AlicuotaUpdateRequest,
     ComplementoEliminadoResponse,
@@ -373,6 +378,7 @@ async def resetear_password_temporal_usuario(
     await db.commit()
     await db.refresh(objetivo)
     await bump_user_session_epoch(redis_conn, objetivo.id)
+    await clear_account_login_failures(redis_conn, objetivo.correo)
     logger.info(
         "Reset temporal de contraseña ejecutado por usuario_id=%s sobre objetivo_id=%s",
         usuario_actual.id,

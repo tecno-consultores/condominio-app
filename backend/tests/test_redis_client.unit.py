@@ -38,6 +38,7 @@ from src.redis_client import (
     bump_user_session_epoch,
     burn_qr_nonce,
     check_and_set_idempotency_key,
+    clear_account_login_failures,
     clear_login_failures,
     clear_user_session_revocation,
     consume_password_reset_token,
@@ -186,7 +187,7 @@ def _aislar_estado_redis() -> Generator[None]:
 
 async def test_exports_y_singleton_get_redis_client() -> None:
     """Valida __all__, inicialización perezosa singleton y reinicio limpio del cliente."""
-    assert len(redis_exports) == 38
+    assert len(redis_exports) == 39
     for symbol in redis_exports:
         assert hasattr(redis_client, symbol)
 
@@ -953,3 +954,122 @@ async def test_session_epoch_monotonico_redis_y_local(monkeypatch: pytest.Monkey
     assert redis_reset_tokens._pop_local_int_ttl(local_map, "k1") is None
     assert redis_reset_tokens._read_local_int_ttl(local_map, "k1") == 0
     monkeypatch.setenv("APP_ENV", "development")
+
+
+async def test_clear_account_login_failures_local_redis_y_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifica limpieza global de lockout por cuenta/IPs en local, Redis (scan_iter bytes/str) y prod 503."""
+    monkeypatch.setenv("APP_ENV", "development")
+    await record_login_failure(None, "10.0.0.1", "LockUser@Condo.Test")
+    await record_login_failure(None, "10.0.0.2", "LockUser@Condo.Test")
+    await record_login_failure(None, "10.0.0.1", "other@condo.test")
+    await clear_account_login_failures(None, "   ")
+    assert any(k.endswith(":lockuser@condo.test") for k in redis_client._local_login_failures)
+
+    await clear_account_login_failures(None, "  LockUser@Condo.Test  ")
+    assert not any(k.endswith(":lockuser@condo.test") for k in redis_client._local_login_failures)
+    assert any(k.endswith(":other@condo.test") for k in redis_client._local_login_failures)
+
+    class _ScanRedis:
+        def __init__(self) -> None:
+            self.deleted: list[str] = []
+            self.keys = [b"login_fail:10.0.0.9:lockuser@condo.test", "login_fail:acct:lockuser@condo.test"]
+
+        async def scan_iter(self, match: str = "*") -> Any:
+            assert match == "login_fail:*:lockuser@condo.test"
+            for item in self.keys:
+                yield item
+
+        async def delete(self, *keys: str) -> int:
+            self.deleted.extend(keys)
+            return len(keys)
+
+    scanner = _ScanRedis()
+    await clear_account_login_failures(cast(aioredis.Redis, scanner), "LockUser@Condo.Test")
+    assert scanner.deleted == ["login_fail:acct:lockuser@condo.test", "login_fail:10.0.0.9:lockuser@condo.test"]
+
+    # Cliente sin scan_iter elimina al menos la clave de cuenta
+    fake_plain = _FakeAsyncRedis()
+    fake_plain.kv["login_fail:acct:plain@condo.test"] = ("10", None)
+    await clear_account_login_failures(cast(aioredis.Redis, fake_plain), "plain@condo.test")
+    assert "login_fail:acct:plain@condo.test" not in fake_plain.kv
+
+    # En producción falla cerrado (503) ante cliente None o error de Redis
+    monkeypatch.setenv("APP_ENV", "production")
+    for coro in (
+        clear_account_login_failures(None, "prod@condo.test"),
+        clear_account_login_failures(cast(aioredis.Redis, _FailingAsyncRedis()), "prod@condo.test"),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await coro
+        assert exc.value.status_code == 503
+    monkeypatch.setenv("APP_ENV", "development")
+
+
+async def test_redis_reset_tokens_fronteras_lua_y_fallback_mutacion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fija fronteras exactas de TTL, scripts Lua, purga local y valores <= 0 en redis_reset_tokens."""
+    clock = _instalar_reloj_falso(monkeypatch, initial=8000.0)
+    monkeypatch.setenv("APP_ENV", "development")
+
+    assert "redis.call('INCR', KEYS[1])" in redis_reset_tokens._LUA_INCR_EXPIRE
+    assert "redis.call('TTL', KEYS[1]) < 0" in redis_reset_tokens._LUA_INCR_EXPIRE
+    assert "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))" in redis_reset_tokens._LUA_INCR_EXPIRE
+    assert "redis.call('GET', KEYS[1])" in redis_reset_tokens._LUA_GETDEL
+    assert "redis.call('DEL', KEYS[1])" in redis_reset_tokens._LUA_GETDEL
+
+    # Frontera exacta exp == now expira en _purge_expired_tuple_map, _pop_local_int_ttl y _read_local_int_ttl
+    m: dict[str, tuple[int, float]] = {"exp_eq": (11, clock[0]), "exp_future": (22, clock[0] + 0.5)}
+    redis_reset_tokens._purge_expired_tuple_map(m, clock[0])
+    assert "exp_eq" not in m and m["exp_future"] == (22, clock[0] + 0.5)
+
+    m_pop: dict[str, tuple[int, float]] = {
+        "eq": (5, clock[0]),
+        "zero": (0, clock[0] + 10.0),
+        "neg": (-1, clock[0] + 10.0),
+        "one": (1, clock[0] + 10.0),
+    }
+    assert redis_reset_tokens._pop_local_int_ttl(m_pop, "eq") is None
+    assert redis_reset_tokens._pop_local_int_ttl(m_pop, "zero") is None
+    assert redis_reset_tokens._pop_local_int_ttl(m_pop, "neg") is None
+    assert redis_reset_tokens._pop_local_int_ttl(m_pop, "one") == 1
+
+    m_read: dict[str, tuple[int, float]] = {"eq": (9, clock[0]), "ok": (4, clock[0] + 1.0)}
+    assert redis_reset_tokens._read_local_int_ttl(m_read, "eq") == 0
+    assert "eq" not in m_read
+    assert redis_reset_tokens._read_local_int_ttl(m_read, "ok") == 4
+
+    # ttl_seconds <= 0 se acota a 1s tanto en local como en bump_user_session_epoch
+    m_ttl: dict[str, tuple[int, float]] = {}
+    redis_reset_tokens._store_local_int_ttl(m_ttl, "min", 3, 0)
+    assert m_ttl["min"] == (3, clock[0] + 1.0)
+    redis_reset_tokens._store_local_int_ttl(m_ttl, "min", 4, 10)
+    assert m_ttl["min"] == (4, clock[0] + 10.0)
+
+    # Cliente cuyo eval retorna None cae a _bump_local_session_epoch; reset_local_reset_token_state limpia ambos mapas
+    class _NoneEvalRedis:
+        def __init__(self) -> None:
+            self.eval_args: list[tuple[Any, ...]] = []
+
+        async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+            self.eval_args.append((script, numkeys, *args))
+            return None
+
+        async def get(self, _key: str) -> Any:
+            return None
+
+    none_eval = _NoneEvalRedis()
+    ep1 = await bump_user_session_epoch(cast(aioredis.Redis, none_eval), 77, ttl_seconds=0)
+    assert ep1 == 1
+    assert none_eval.eval_args[-1] == (redis_reset_tokens._LUA_INCR_EXPIRE, 1, "user_session_epoch:77", 1)
+    assert await get_user_session_epoch(cast(aioredis.Redis, none_eval), 77) == 1
+
+    # Cuando el epoch local está expirado en _bump_local_session_epoch reinicia a 1
+    clock[0] += 5.0
+    assert await bump_user_session_epoch(None, 77, ttl_seconds=10) == 1
+
+    # Token con espacios al inicio/fin se consume correctamente y _local_* se limpian con reset
+    tok = await create_password_reset_token(None, 88, ttl_seconds=60)
+    assert await consume_password_reset_token(None, f"  {tok}  ") == 88
+    await create_password_reset_token(None, 89, ttl_seconds=60)
+    redis_reset_tokens.reset_local_reset_token_state()
+    assert not redis_reset_tokens._local_pwd_reset_tokens
+    assert not redis_reset_tokens._local_user_session_epochs

@@ -59,6 +59,7 @@ __all__ = [
     "bump_user_session_epoch",
     "burn_qr_nonce",
     "check_and_set_idempotency_key",
+    "clear_account_login_failures",
     "clear_login_failures",
     "clear_user_session_revocation",
     "consume_password_reset_token",
@@ -310,6 +311,36 @@ async def clear_login_failures(client: redis.Redis | None, ip: str, correo: str)
         return
     try:
         await client.delete(ip_key, acct_key)
+    except Exception as exc:
+        raise_if_prod(exc)
+
+
+def _clear_local_account_failures(clean_correo: str) -> None:
+    suffix = f":{clean_correo}"
+    for key in [k for k in _local_login_failures if k.endswith(suffix)]:
+        _local_login_failures.pop(key, None)
+
+
+async def _collect_redis_account_failure_keys(client: redis.Redis, clean_correo: str) -> list[str]:
+    keys = [_login_account_failure_key(clean_correo)]
+    if hasattr(client, "scan_iter"):
+        async for raw_key in client.scan_iter(match=f"login_fail:*:{clean_correo}"):
+            keys.append(raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key))
+    return list(dict.fromkeys(keys))
+
+
+async def clear_account_login_failures(client: redis.Redis | None, correo: str) -> None:
+    """Limpia los contadores de lockout por cuenta e IPs tras un restablecimiento de contraseña."""
+    clean_correo = correo.strip().lower()
+    if not clean_correo:
+        return
+    _clear_local_account_failures(clean_correo)
+    if client is None:
+        raise_if_prod()
+        return
+    try:
+        keys = await _collect_redis_account_failure_keys(client, clean_correo)
+        await client.delete(*keys)
     except Exception as exc:
         raise_if_prod(exc)
 

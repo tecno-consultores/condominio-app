@@ -11,7 +11,12 @@ from sqlalchemy.future import select
 
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant
 from src.models import ContratoOcupacion, Unidad, Usuario
-from src.redis_client import bump_user_session_epoch, consume_password_reset_token, create_password_reset_token
+from src.redis_client import (
+    bump_user_session_epoch,
+    clear_account_login_failures,
+    consume_password_reset_token,
+    create_password_reset_token,
+)
 from src.schemas import AuthMeResponse, UnidadOcupadaResumen
 from src.security import get_password_hash_async, verify_password_async
 from src.worker_scheduler import encolar_notificacion_correo
@@ -136,6 +141,7 @@ async def ejecutar_reset_password(
     user.debe_cambiar_password = False
     await db.commit()
     await bump_user_session_epoch(redis_conn, user.id)
+    await clear_account_login_failures(redis_conn, user.correo)
 
 
 async def ejecutar_change_password(
@@ -145,9 +151,14 @@ async def ejecutar_change_password(
     password_actual: str,
     nueva_password: str,
 ) -> int:
-    """Verifica contraseña actual, actualiza hash, limpia flag temporal y retorna nuevo epoch."""
+    """Verifica contraseña actual, exige contraseña distinta, limpia flag temporal y retorna nuevo epoch."""
     if not await verify_password_async(password_actual, usuario.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="La contraseña actual es incorrecta.")
+    if nueva_password == password_actual:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La nueva contraseña debe ser diferente a la actual.",
+        )
     usuario.password_hash = await get_password_hash_async(nueva_password)
     usuario.debe_cambiar_password = False
     await db.commit()

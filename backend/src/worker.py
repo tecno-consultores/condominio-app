@@ -464,3 +464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if verify_worker_heartbeat(cfg.heartbeat_path, cfg.max_heartbeat_age_seconds) else 1
     max_ticks = 1 if args.once else None
     return asyncio.run(_run_with_signals(cfg, max_ticks))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

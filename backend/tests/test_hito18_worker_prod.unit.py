@@ -1679,3 +1679,30 @@ async def test_loopback_smtp_end_to_end_recuperacion_correo() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_worker_python_module_entrypoint_real_subprocess(tmp_path: Path) -> None:
+    """Verifica que python -m src.worker ejecute __main__ realmente (evita regresiones de CrashLoop exit 0)."""
+    import subprocess
+    import sys
+
+    hb_file = tmp_path / "worker_subproc_hb"
+    env = {**os.environ, "WORKER_HEARTBEAT_PATH": str(hb_file)}
+    res_missing = subprocess.run(
+        [sys.executable, "-m", "src.worker", "--check-health"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert res_missing.returncode == 1
+
+    write_worker_heartbeat(hb_file)
+    res_healthy = subprocess.run(
+        [sys.executable, "-m", "src.worker", "--check-health"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert res_healthy.returncode == 0

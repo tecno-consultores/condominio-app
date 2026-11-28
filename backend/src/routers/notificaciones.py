@@ -138,6 +138,8 @@ async def _is_ws_session_revoked(
 def _has_active_role(user: Usuario) -> bool:
     if getattr(user, "es_activo", False) is not True:
         return False
+    if getattr(user, "debe_cambiar_password", False) is True:
+        return False
     return str(getattr(user, "rol", "") or "") in ROLES_ACTIVOS_VALIDOS
 
 
@@ -150,16 +152,14 @@ def _is_active_tenant_user(user: Usuario | None, claim_condo: int) -> bool:
 
 
 async def _load_active_unit_ids(db: AsyncSession, user: Usuario) -> frozenset[int]:
+    condo_id = int(getattr(user, "condominio_id", DEFAULT_CONDOMINIO_ID) or DEFAULT_CONDOMINIO_ID)
     stmt = select(ContratoOcupacion.unidad_id).where(
+        ContratoOcupacion.condominio_id == condo_id,
         ContratoOcupacion.usuario_id == user.id,
         ContratoOcupacion.es_activo.is_(True),
         ContratoOcupacion.fecha_fin.is_(None),
     )
-    unit_ids = {int(uid) for uid in (await db.execute(stmt)).scalars().all()}
-    active_pref = getattr(user, "unidad_activa_id", None)
-    if isinstance(active_pref, int) and not isinstance(active_pref, bool) and active_pref > 0:
-        unit_ids.add(active_pref)
-    return frozenset(unit_ids)
+    return frozenset(int(uid) for uid in (await db.execute(stmt)).scalars().all())
 
 
 def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int]:
@@ -222,63 +222,117 @@ def _build_heartbeat_reply(raw_text: str) -> str | None:
     return None
 
 
-async def _handle_client_frame(websocket: WebSocket, message: Mapping[str, Any]) -> bool:
-    if message.get("type") == "websocket.disconnect":
+async def _abort_if_revoked(websocket: WebSocket, redis_conn: Any, ctx: WsSessionContext) -> bool:
+    if not await _is_ws_session_revoked(redis_conn, ctx.user_id, ctx.sid, ctx.session_epoch):
         return False
-    text = message.get("text")
-    if isinstance(text, str):
-        reply = _build_heartbeat_reply(text)
-        if reply is not None:
-            await websocket.send_text(reply)
+    with contextlib.suppress(Exception):
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Sesión revocada")
     return True
 
 
-async def _client_receive_loop(websocket: WebSocket) -> None:
-    """Vigila desconexión del cliente y responde heartbeats ping/pong tolerando tramas inválidas."""
+async def _handle_client_frame(
+    websocket: WebSocket,
+    message: Mapping[str, Any],
+    redis_conn: Any,
+    ctx: WsSessionContext,
+) -> bool:
+    if message.get("type") == "websocket.disconnect":
+        return False
+    if await _abort_if_revoked(websocket, redis_conn, ctx):
+        return False
+    text = message.get("text")
+    reply = _build_heartbeat_reply(text) if isinstance(text, str) else None
+    if reply is not None:
+        await websocket.send_text(reply)
+    return True
+
+
+async def _client_receive_loop(websocket: WebSocket, redis_conn: Any, ctx: WsSessionContext) -> None:
+    """Vigila desconexión del cliente, valida revocación viva y responde heartbeats ping/pong."""
     try:
-        while await _handle_client_frame(websocket, await websocket.receive()):
+        while await _handle_client_frame(websocket, await websocket.receive(), redis_conn, ctx):
             pass
     except (WebSocketDisconnect, RuntimeError):
         return
 
 
-async def _forward_if_authorized(websocket: WebSocket, raw_data: Any, ctx: WsSessionContext) -> None:
+async def _forward_if_authorized(
+    websocket: WebSocket,
+    raw_data: Any,
+    redis_conn: Any,
+    ctx: WsSessionContext,
+) -> bool:
+    if await _abort_if_revoked(websocket, redis_conn, ctx):
+        return False
     if not isinstance(raw_data, (str, bytes)):
-        return
+        return True
     payload = parse_realtime_payload(raw_data)
-    if payload is None or not should_deliver_event(payload, ctx):
-        return
-    await websocket.send_text(to_client_event_json(payload))
+    if payload is not None and should_deliver_event(payload, ctx):
+        await websocket.send_text(to_client_event_json(payload))
+    return True
+
+
+async def _process_pubsub_message(
+    websocket: WebSocket,
+    msg: Any,
+    redis_conn: Any,
+    ctx: WsSessionContext,
+) -> bool:
+    if msg is None:
+        if await _abort_if_revoked(websocket, redis_conn, ctx):
+            return False
+        await asyncio.sleep(0.01)
+        return True
+    if msg.get("type") == "message":
+        return await _forward_if_authorized(websocket, msg.get("data"), redis_conn, ctx)
+    return True
 
 
 async def _pubsub_forward_loop(
     websocket: WebSocket,
     pubsub: aioredis.client.PubSub,
+    redis_conn: Any,
     ctx: WsSessionContext,
 ) -> None:
-    """Reenvía eventos autorizados desde el canal KeyDB Pub/Sub hacia el socket cliente."""
+    """Reenvía eventos autorizados desde el canal KeyDB Pub/Sub verificando revocación en vivo."""
     try:
         while True:
             msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_PUBSUB_POLL_TIMEOUT)
-            if msg is None:
-                await asyncio.sleep(0.01)
-                continue
-            if msg.get("type") == "message":
-                await _forward_if_authorized(websocket, msg.get("data"), ctx)
+            if not await _process_pubsub_message(websocket, msg, redis_conn, ctx):
+                return
     except (WebSocketDisconnect, RedisError, OSError, RuntimeError):
         return
+
+
+async def _next_local_event(queue: asyncio.Queue[str]) -> tuple[bool, str | None]:
+    try:
+        return True, await asyncio.wait_for(queue.get(), timeout=_PUBSUB_POLL_TIMEOUT)
+    except TimeoutError:
+        return False, None
+
+
+async def _step_local_queue(
+    websocket: WebSocket,
+    queue: asyncio.Queue[str],
+    redis_conn: Any,
+    ctx: WsSessionContext,
+) -> bool:
+    has_event, raw_data = await _next_local_event(queue)
+    if not has_event:
+        return not await _abort_if_revoked(websocket, redis_conn, ctx)
+    return await _forward_if_authorized(websocket, raw_data, redis_conn, ctx)
 
 
 async def _local_queue_forward_loop(
     websocket: WebSocket,
     queue: asyncio.Queue[str],
+    redis_conn: Any,
     ctx: WsSessionContext,
 ) -> None:
-    """Reenvía eventos desde la cola local en entornos de prueba sin KeyDB activo."""
+    """Reenvía eventos desde la cola local en pruebas sin KeyDB verificando revocación viva."""
     try:
-        while True:
-            raw_data = await queue.get()
-            await _forward_if_authorized(websocket, raw_data, ctx)
+        while await _step_local_queue(websocket, queue, redis_conn, ctx):
+            pass
     except (WebSocketDisconnect, RuntimeError):
         return
 
@@ -320,14 +374,15 @@ async def _close_event_subscription(
 async def _run_ws_session_loops(
     websocket: WebSocket,
     ctx: WsSessionContext,
+    redis_conn: Any,
     pubsub: Any | None,
     local_queue: asyncio.Queue[str] | None,
 ) -> None:
-    rx_task = asyncio.create_task(_client_receive_loop(websocket))
+    rx_task = asyncio.create_task(_client_receive_loop(websocket, redis_conn, ctx))
     tx_coro = (
-        _pubsub_forward_loop(websocket, pubsub, ctx)
+        _pubsub_forward_loop(websocket, pubsub, redis_conn, ctx)
         if pubsub is not None
-        else _local_queue_forward_loop(websocket, cast(asyncio.Queue[str], local_queue), ctx)
+        else _local_queue_forward_loop(websocket, cast(asyncio.Queue[str], local_queue), redis_conn, ctx)
     )
     tx_task = asyncio.create_task(tx_coro)
     try:
@@ -363,4 +418,4 @@ async def websocket_notificaciones(websocket: WebSocket) -> None:
         await websocket.close(code=WS_CLOSE_INTERNAL_ERROR, reason="Bus de eventos temporalmente no disponible")
         return
     await websocket.accept()
-    await _run_ws_session_loops(websocket, ctx, pubsub, local_queue)
+    await _run_ws_session_loops(websocket, ctx, redis_conn, pubsub, local_queue)
