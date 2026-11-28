@@ -1208,3 +1208,45 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     Then waitUntil("!document.querySelector('#maleteros-list')?.textContent?.includes('M-P8-T4')")
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')
+
+  # ==============================================================================
+  # HITO 27: Rol Técnico ADMINISTRADOR y Diagnóstico Multi-Componente (sin SIEM)
+  # ==============================================================================
+
+  @tier1 @hito27
+  Scenario: 39. [H27-T1] ADMINISTRADOR accede a /admin/diagnostico, verifica 6 componentes sin SIEM y descarga paquete .tar.gz
+    Given driver baseUrl + '/login'
+    And waitFor('#login-correo')
+    When input('#login-correo', 'admin@condominio.test')
+    And input('#login-password', 'AdminTecnico123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    When driver baseUrl + '/admin/diagnostico'
+    And waitFor('#table-components-status')
+    And match script("document.querySelectorAll('#table-components-status tbody tr').length") == 6
+    And match script("document.body.textContent.toLowerCase().includes('siem')") == false
+    When click('#tab-log-worker')
+    Then waitFor('#diag-log-output')
+    And match text('#diag-log-output') contains 'worker'
+    When click('#radio-format-targz')
+    And input('#textarea-operator-notes', 'Diagnóstico BDD Hito 27')
+    And click('#btn-download-support-bundle')
+    Then waitFor('#diag-bundle-success')
+    And waitFor('#diag-bundle-summary')
+    And match text('#diag-bundle-summary') contains '.tar.gz'
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')
+
+  @tier2 @hito27
+  Scenario: 40. [H27-T2] PRESIDENTE no ve enlace de diagnóstico y al navegar a /admin/diagnostico es redirigido a /dashboard
+    Given driver baseUrl + '/login'
+    And waitFor('#login-correo')
+    When input('#login-correo', 'presidente@condominio.test')
+    And input('#login-password', 'Presidente123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    And match script("!document.querySelector('#side-diagnostico')") == true
+    When driver baseUrl + '/admin/diagnostico'
+    Then waitUntil("window.location.pathname === '/dashboard'")
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')

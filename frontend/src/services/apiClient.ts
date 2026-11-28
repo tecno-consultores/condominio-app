@@ -30,6 +30,7 @@ const AUTO_IDEMPOTENCY_EXCLUDED_PATHS = new Set([
   '/api/auth/logout',
   '/api/auth/forgot-password',
   '/api/auth/reset-password',
+  '/api/sistema/diagnostico/ui-eventos',
 ]);
 const REFRESH_EXCLUDED_PATHS = new Set([
   '/api/auth/login',
@@ -39,7 +40,23 @@ const REFRESH_EXCLUDED_PATHS = new Set([
   '/api/auth/forgot-password',
   '/api/auth/reset-password',
   '/api/auth/change-password',
+  '/api/sistema/diagnostico/ui-eventos',
 ]);
+
+function emitApiDiagnosticEvent(status: number, url: string, latencyMs: number): void {
+  if (
+    typeof window === 'undefined' ||
+    typeof CustomEvent === 'undefined' ||
+    url.includes('/api/sistema/diagnostico/ui-eventos')
+  ) {
+    return;
+  }
+  window.dispatchEvent(
+    new CustomEvent('condominio:api-diagnostic-event', {
+      detail: { ok: false, status, url, latencyMs },
+    }),
+  );
+}
 
 export function readCsrfCookie(): string | null {
   if (typeof document === 'undefined' || !document.cookie) {
@@ -213,6 +230,7 @@ async function executeApiRequest<T>(
     serializedBody = rawBody ? (options.body as BodyInit) : JSON.stringify(options.body);
   }
 
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let response: Response;
   try {
     response = await fetch(path, {
@@ -222,6 +240,10 @@ async function executeApiRequest<T>(
       body: serializedBody,
     });
   } catch {
+    const elapsedMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+    );
+    emitApiDiagnosticEvent(0, basePath, Math.max(0, elapsedMs));
     throw new ApiError(0, 'Sin conexión con el servidor. Verifique su red.');
   }
 
@@ -239,6 +261,10 @@ async function executeApiRequest<T>(
   }
 
   if (!response.ok) {
+    const elapsedMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+    );
+    emitApiDiagnosticEvent(response.status, basePath, Math.max(0, elapsedMs));
     throw new ApiError(response.status, extractErrorDetail(parsed, response.status), retried);
   }
 

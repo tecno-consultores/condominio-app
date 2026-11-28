@@ -85,7 +85,7 @@ _EXPECTED_PARSER_HELPS: dict[str, str] = {
     "--cedula": "Cédula o documento único.",
     "--correo": "Correo electrónico del administrador inicial.",
     "--telefono": "Teléfono de contacto.",
-    "--rol": "Rol inicial de Junta (PRESIDENTE/VICEPRESIDENTE/TESORERO).",
+    "--rol": "Rol inicial Día 0 (ADMINISTRADOR/PRESIDENTE/TESORERO).",
     "--estructura-nombre": "Nombre de estructura inicial opcional.",
     "--estructura-tipo": "Tipo de estructura inicial (TORRE, EDIFICIO, etc.).",
     "--unidad-inicial": "Identificador de unidad inicial opcional.",
@@ -120,7 +120,13 @@ def _acelerar_pbkdf2_wiring_bootstrap(monkeypatch: pytest.MonkeyPatch, request: 
 
 def test_bootstrap_dataclasses_slots_frozen_defaults_y_constantes() -> None:
     """Valida slots, inmutabilidad, defaults y catálogos cerrados sin tocar base de datos."""
-    assert ROLES_BOOTSTRAP_PERMITIDOS == ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO", "SECRETARIO")
+    assert ROLES_BOOTSTRAP_PERMITIDOS == (
+        "ADMINISTRADOR",
+        "PRESIDENTE",
+        "VICEPRESIDENTE",
+        "TESORERO",
+        "SECRETARIO",
+    )
     assert TIPOS_ESTRUCTURA_PERMITIDOS == ("EDIFICIO", "TORRE", "BLOQUE", "MANZANA", "CALLE")
     assert _PASSWORDS_PROHIBIDOS == frozenset({"changeme", "password1234", "123456789012", "admin1234567"})
     assert _MIN_PASSWORD_LEN == 12
@@ -1346,4 +1352,59 @@ async def test_bootstrap_aislamiento_rls_postgresql_17() -> None:
                 if user_obj is not None:
                     await sclean.delete(user_obj)
                 await sclean.commit()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_rol_administrador_sin_inmueble_ni_contrato_voto() -> None:
+    """Certifica que ADMINISTRADOR se aprovisiona sin requerir inmueble y nunca obtiene contrato de voto LPH."""
+    engine, factory = await _crear_motor_sqlite_memoria(crear_esquema=True)
+    try:
+        res_sin_unidad = await bootstrap_initial_admin(
+            BootstrapConfig(
+                condominio_id=1,
+                nombre="Administrador Técnico Día 0",
+                cedula="V-00000900",
+                correo="admin.dia0@condominio.test",
+                telefono="+584120000900",
+                password="ClaveSeguraAdminDia02026!",
+                rol="ADMINISTRADOR",
+            ),
+            session_factory=factory,
+            target_engine=engine,
+        )
+        assert res_sin_unidad.status == "created"
+        assert res_sin_unidad.rol == "ADMINISTRADOR"
+        assert res_sin_unidad.unidad_id is None
+
+        res_con_unidad = await bootstrap_initial_admin(
+            BootstrapConfig(
+                condominio_id=1,
+                nombre="Administrador Técnico Día 0",
+                cedula="V-00000900",
+                correo="admin.dia0@condominio.test",
+                telefono="+584120000900",
+                password="ClaveSeguraAdminDia02026!",
+                rol="ADMINISTRADOR",
+                estructura_nombre="Torre Inicial",
+                unidad_inicial="A-101",
+            ),
+            session_factory=factory,
+            target_engine=engine,
+        )
+        assert res_con_unidad.rol == "ADMINISTRADOR"
+        assert res_con_unidad.unidad_id is not None
+
+        async with factory() as session:
+            contratos = (
+                (
+                    await session.execute(
+                        select(ContratoOcupacion).where(ContratoOcupacion.usuario_id == res_sin_unidad.usuario_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert contratos == []
+    finally:
         await engine.dispose()

@@ -15,11 +15,13 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.database import Base, engine
+from src.diagnostico_service import instalar_handler_logs_api
 from src.routers import (
     accesos,
     administracion,
     auth,
     consultas,
+    diagnostico,
     finanzas,
     incidencias,
     notificaciones,
@@ -73,6 +75,7 @@ def _es_produccion() -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Valida secretos de producción y garantiza el esquema SQLite en entornos efímeros."""
+    instalar_handler_logs_api()
     validate_production_security_settings()
     if engine.dialect.name == "sqlite":
         async with engine.begin() as conn:
@@ -375,6 +378,9 @@ app.include_router(consultas.router)
 app.include_router(accesos.router)
 app.include_router(reservas.router)
 app.include_router(notificaciones.router)
+app.include_router(diagnostico.router)
+
+instalar_handler_logs_api()
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])

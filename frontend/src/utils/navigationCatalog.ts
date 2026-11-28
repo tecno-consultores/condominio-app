@@ -132,7 +132,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/admin/estructura',
     icon: 'building',
     section: 'OPERACIONES',
-    roles: ['PRESIDENTE', 'VICEPRESIDENTE'],
+    roles: ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'],
   },
   {
     id: 'side-usuarios',
@@ -140,7 +140,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/admin/usuarios',
     icon: 'user-check',
     section: 'OPERACIONES',
-    roles: ['PRESIDENTE', 'VICEPRESIDENTE'],
+    roles: ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'],
   },
   {
     id: 'side-junta',
@@ -148,7 +148,15 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/admin/junta',
     icon: 'award',
     section: 'OPERACIONES',
-    roles: ['PRESIDENTE'],
+    roles: ['ADMINISTRADOR', 'PRESIDENTE'],
+  },
+  {
+    id: 'side-diagnostico',
+    label: 'Diagnóstico y Logs',
+    to: '/admin/diagnostico',
+    icon: 'activity',
+    section: 'OPERACIONES',
+    roles: ['ADMINISTRADOR'],
   },
 ];
 

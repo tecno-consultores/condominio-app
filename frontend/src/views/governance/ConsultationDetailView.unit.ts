@@ -285,4 +285,58 @@ describe('ConsultationDetailView.vue', () => {
     await flushPromises();
     expect((wrapper.find('#select-vote-unidad').element as HTMLSelectElement).value).toBe('2');
   });
+
+  it('oculta el formulario de voto y muestra aviso legal para el rol técnico ADMINISTRADOR', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 99,
+      nombre: 'Admin Técnico',
+      cedula: 'V-99',
+      correo: 'admin@test.com',
+      telefono: '0412',
+      es_activo: true,
+      rol: 'ADMINISTRADOR',
+    });
+    const govStore = useGovernanceStore();
+    const opsStore = useOperationsStore();
+    vi.spyOn(opsStore, 'fetchUnidades').mockResolvedValue([]);
+    const detalle = {
+      id: 4,
+      titulo: 'Consulta Admin',
+      descripcion_legal: 'Detalle',
+      tipo_consulta: 'CARTA_CONSULTA_1RA' as const,
+      regla_quorum: 'MAYORIA_SIMPLE' as const,
+      quorum_minimo_alicuota: '50.0100',
+      participacion_alicuota: '10.0000',
+      alicuota_aprobatoria: '10.0000',
+      total_votos: 1,
+      fecha_apertura: '2026-10-01T00:00:00Z',
+      fecha_cierre: '2026-12-30T23:59:00Z',
+      estado: 'ABIERTA' as const,
+      creada_por_id: 1,
+      acta_bitacora_id: null,
+      ya_voto_usuario: false,
+      opciones: [
+        {
+          id: 1,
+          etiqueta: 'Sí',
+          es_opcion_aprobatoria: true,
+          votos_cantidad: 1,
+          alicuota_acumulada: '10.0000',
+        },
+      ],
+      mi_voto: null,
+    };
+    vi.spyOn(govStore, 'fetchConsultaDetalle').mockImplementation(async () => {
+      govStore.consultaActual = detalle;
+      return detalle;
+    });
+
+    const wrapper = mount(ConsultationDetailView);
+    await flushPromises();
+
+    expect(wrapper.find('#form-emitir-voto').exists()).toBe(false);
+    expect(wrapper.find('#banner-admin-no-vote').exists()).toBe(true);
+    expect(wrapper.find('#banner-admin-no-vote').text()).toContain('ADMINISTRADOR');
+  });
 });

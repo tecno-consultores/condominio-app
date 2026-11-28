@@ -23,7 +23,13 @@ from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
 from src.schemas import _validar_correo
 from src.security import get_password_hash, validate_production_security_settings, verify_password
 
-ROLES_BOOTSTRAP_PERMITIDOS: tuple[str, ...] = ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO", "SECRETARIO")
+ROLES_BOOTSTRAP_PERMITIDOS: tuple[str, ...] = (
+    "ADMINISTRADOR",
+    "PRESIDENTE",
+    "VICEPRESIDENTE",
+    "TESORERO",
+    "SECRETARIO",
+)
 TIPOS_ESTRUCTURA_PERMITIDOS: tuple[str, ...] = ("EDIFICIO", "TORRE", "BLOQUE", "MANZANA", "CALLE")
 _PASSWORDS_PROHIBIDOS: frozenset[str] = frozenset({"changeme", "password1234", "123456789012", "admin1234567"})
 _MIN_PASSWORD_LEN = 12
@@ -232,7 +238,7 @@ async def _asegurar_contrato_inicial(
     unidad: Unidad | None,
     condominio_id: int,
 ) -> bool:
-    if unidad is None:
+    if unidad is None or usuario.rol == "ADMINISTRADOR":
         return False
     res = await session.execute(
         select(ContratoOcupacion).where(
@@ -404,7 +410,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cedula", default=None, help="Cédula o documento único.")
     parser.add_argument("--correo", default=None, help="Correo electrónico del administrador inicial.")
     parser.add_argument("--telefono", default=None, help="Teléfono de contacto.")
-    parser.add_argument("--rol", default=None, help="Rol inicial de Junta (PRESIDENTE/VICEPRESIDENTE/TESORERO).")
+    parser.add_argument(
+        "--rol",
+        default=None,
+        help="Rol inicial Día 0 (ADMINISTRADOR/PRESIDENTE/TESORERO).",
+    )
     parser.add_argument("--estructura-nombre", default=None, help="Nombre de estructura inicial opcional.")
     parser.add_argument("--estructura-tipo", default=None, help="Tipo de estructura inicial (TORRE, EDIFICIO, etc.).")
     parser.add_argument("--unidad-inicial", default=None, help="Identificador de unidad inicial opcional.")

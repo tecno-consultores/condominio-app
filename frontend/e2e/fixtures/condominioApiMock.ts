@@ -4,6 +4,7 @@
 import type { Page, Route } from '@playwright/test';
 
 export type ProfileKey =
+  | 'ADMINISTRADOR'
   | 'PROPIETARIO'
   | 'INQUILINO'
   | 'TESORERO'
@@ -258,6 +259,7 @@ export interface CondominioMockState {
   resetTokens: Record<string, { email: string; used: boolean; expiresAt: number }>;
   temporalPasswordsByUserId: Record<number, { password: string; debe_cambiar_password: boolean }>;
   activeSessionsRevokedForUserIds: number[];
+  diagnosticUiEvents: Array<Record<string, unknown>>;
   estacionamientos: PuestoComplementoState[];
   maleteros: PuestoComplementoState[];
   certificadosSolvencia: CertificadoSolvenciaState[];
@@ -285,6 +287,18 @@ const DEFAULT_UNIT_2: UnidadOcupadaResumen = {
 };
 
 const PROFILES: Record<ProfileKey, MockUserProfile> = {
+  ADMINISTRADOR: {
+    id: 100,
+    nombre: 'Administrador Técnico Día 0',
+    cedula: 'V-00000001',
+    correo: 'admin@condominio.test',
+    telefono: '0412-0000000',
+    es_activo: true,
+    rol: 'ADMINISTRADOR',
+    debe_cambiar_password: false,
+    unidad_activa_id: null,
+    unidades_ocupadas: [],
+  },
   PROPIETARIO: {
     id: 101,
     nombre: 'Ana Residente',
@@ -403,8 +417,14 @@ const ROLES_JUNTA_LPH: readonly ProfileKey[] = [
   'VOCERO',
 ];
 const ROLES_TESORERIA: readonly ProfileKey[] = ['TESORERO', 'PRESIDENTE'];
-const ROLES_DIRECTIVA: readonly ProfileKey[] = ['PRESIDENTE', 'VICEPRESIDENTE'];
-const ROLES_ALICUOTA: readonly ProfileKey[] = ['PRESIDENTE', 'VICEPRESIDENTE', 'TESORERO'];
+const ROLES_DIRECTIVA: readonly ProfileKey[] = ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'];
+const ROLES_ALICUOTA: readonly ProfileKey[] = [
+  'ADMINISTRADOR',
+  'PRESIDENTE',
+  'VICEPRESIDENTE',
+  'TESORERO',
+];
+const ROLES_DIAGNOSTICO: readonly ProfileKey[] = ['ADMINISTRADOR'];
 const ROLES_GOBERNANZA: readonly ProfileKey[] = ['PRESIDENTE', 'SECRETARIO'];
 const ROLES_CONSERJERIA: readonly ProfileKey[] = ['CONSERJE', 'PRESIDENTE', 'VICEPRESIDENTE'];
 const ROLES_GARITA: readonly ProfileKey[] = ['CONSERJE', 'PRESIDENTE', 'VOCERO'];
@@ -422,6 +442,9 @@ const ROLES_CANCELACION_JUNTA: readonly ProfileKey[] = [
 
 function resolveProfileByEmail(email: string): ProfileKey {
   const lower = email.toLowerCase();
+  if (lower.startsWith('admin@') || lower.includes('administrador')) {
+    return 'ADMINISTRADOR';
+  }
   const keys: ProfileKey[] = [
     'TESORERO',
     'VICEPRESIDENTE',
@@ -684,6 +707,7 @@ function createInitialState(options: CondominioMockOptions): CondominioMockState
     },
     temporalPasswordsByUserId: {},
     activeSessionsRevokedForUserIds: [],
+    diagnosticUiEvents: [],
     estacionamientos: createInitialParking(multiUnitEnabled),
     maleteros: createInitialStorage(multiUnitEnabled),
     certificadosSolvencia: [
@@ -1854,7 +1878,7 @@ function handleAdminRoute(
       jsonResp(
         200,
         Object.values(PROFILES)
-          .filter((u) => u.es_activo)
+          .filter((u) => u.es_activo && u.rol !== 'ADMINISTRADOR')
           .map(toPublicUserResponse),
       ),
     );
@@ -1877,13 +1901,139 @@ function handleAdminRoute(
     );
   }
   if (path === '/api/junta/cargos' && method === 'PUT') {
-    return withRoles(state, ['PRESIDENTE'], () =>
+    return withRoles(state, ['ADMINISTRADOR', 'PRESIDENTE'], () =>
       jsonResp(200, {
         ...toPublicUserResponse(PROFILES.PROPIETARIO),
         id: Number(body.usuario_id ?? 101),
         rol: String(body.cargo ?? 'TESORERO'),
       }),
     );
+  }
+  return null;
+}
+
+function handleDiagnosticsRoute(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+  searchParams: URLSearchParams,
+): HttpMockResponse | null {
+  if (path === '/api/sistema/diagnostico/ui-eventos' && method === 'POST') {
+    return withActive(state, (user) => {
+      state.diagnosticUiEvents.unshift({
+        ...body,
+        reportado_por: user.correo,
+        rol_origen: user.rol,
+      });
+      state.diagnosticUiEvents = state.diagnosticUiEvents.slice(0, 500);
+      return jsonResp(200, {
+        registrado: true,
+        total_en_buffer: state.diagnosticUiEvents.length,
+      });
+    });
+  }
+  if (path === '/api/sistema/diagnostico/resumen' && method === 'GET') {
+    return withRoles(state, ROLES_DIAGNOSTICO, () => {
+      const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
+      return jsonResp(200, {
+        estado_general: 'HEALTHY',
+        version: '1.2.0',
+        entorno: 'e2e_mock',
+        condominio_id: 1,
+        generado_en: '2026-11-28T15:00:00Z',
+        limite_lineas: limite,
+        componentes: [
+          {
+            componente: 'api',
+            nombre: 'API FastAPI',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: 0.3,
+            detalle: 'v1.2.0 · Python 3.13 · e2e_mock',
+            lineas_disponibles: 18,
+          },
+          {
+            componente: 'worker',
+            nombre: 'Worker Asíncrono (SMTP/AVIF/LPH)',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: null,
+            detalle: 'Latido hace 3s · tareas_ok=True · colas=0 · dlq=0.',
+            lineas_disponibles: 12,
+          },
+          {
+            componente: 'postgres',
+            nombre: 'Base de Datos (PostgreSQL 17)',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: 1.9,
+            detalle: 'Motor activo (postgresql) respondió SELECT 1 correctamente.',
+            lineas_disponibles: null,
+          },
+          {
+            componente: 'keydb',
+            nombre: 'KeyDB (Caché, Pub/Sub y Colas)',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: 0.8,
+            detalle: 'PING respondido correctamente por KeyDB.',
+            lineas_disponibles: null,
+          },
+          {
+            componente: 'minio',
+            nombre: 'Almacenamiento MinIO S3',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: 2.1,
+            detalle: 'Sonda HTTP 200 OK.',
+            lineas_disponibles: null,
+          },
+          {
+            componente: 'frontend_nginx',
+            nombre: 'Frontend SPA / Nginx',
+            estado: 'healthy',
+            detectado: true,
+            latencia_ms: 0.6,
+            detalle: 'Sonda HTTP 200 OK.',
+            lineas_disponibles: state.diagnosticUiEvents.length,
+          },
+        ],
+        conteo_lineas_api: 18,
+        conteo_lineas_worker: 12,
+        conteo_eventos_frontend: state.diagnosticUiEvents.length,
+        logs_api_recientes: [
+          '2026-11-28T15:00:00Z [INFO] condominio.diagnostico: Colector circular INFO+ de API inicializado.',
+        ],
+        logs_worker_recientes: [
+          '2026-11-28T15:00:01Z [INFO] condominio.worker: Supervisor QA-HEALTH-01 saludable.',
+        ],
+        eventos_frontend_recientes: state.diagnosticUiEvents.slice(0, 50),
+      });
+    });
+  }
+  if (path === '/api/sistema/diagnostico/paquete' && method === 'POST') {
+    return withRoles(state, ROLES_DIAGNOSTICO, () => {
+      const formato = body.formato === 'tar.gz' ? 'tar.gz' : 'zip';
+      const contentType = formato === 'tar.gz' ? 'application/gzip' : 'application/zip';
+      const payloadBase64 = btoa('PK\x03\x04E2E-CONDOMINIO-BUNDLE');
+      return jsonResp(200, {
+        filename: `condominio-soporte-diagnostico-20261128-150000.${formato}`,
+        formato,
+        content_type: contentType,
+        tamano_bytes: 25,
+        secretos_redactados: 2,
+        archivos_incluidos: [
+          'metadata.json',
+          'components/components_status.json',
+          'backend/api_logs.log',
+          'worker/worker_logs.log',
+          'frontend/ui_logs.json',
+        ],
+        generado_en: '2026-11-28T15:00:00Z',
+        paquete_base64: payloadBase64,
+      });
+    });
   }
   return null;
 }
@@ -2472,6 +2622,7 @@ function dispatchMockRoute(
     handleFondosRoute,
     handleBillingAndSolvency,
     handleAdminRoute,
+    handleDiagnosticsRoute,
     handleIncidenciasRoute,
     handleTareasVocerosBitacoraRoute,
     handleGovernanceRoute,

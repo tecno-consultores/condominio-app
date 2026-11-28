@@ -44,6 +44,8 @@ const canCloseConsultation = computed(() => {
   return (rol === 'PRESIDENTE' || rol === 'SECRETARIO') && consulta.value?.estado === 'ABIERTA';
 });
 
+const isTechnicalAdmin = computed(() => authStore.userRole === 'ADMINISTRADOR');
+
 const isTransitionTarget = computed(
   () => consulta.value !== null && getActiveConsultationTransition() === consulta.value.id,
 );
@@ -209,7 +211,9 @@ async function handleCloseConsultation(): Promise<void> {
               type="radio"
               name="opcion_consulta"
               :value="op.id"
-              :disabled="consulta.estado !== 'ABIERTA' || consulta.ya_voto_usuario"
+              :disabled="
+                consulta.estado !== 'ABIERTA' || consulta.ya_voto_usuario || isTechnicalAdmin
+              "
             />
             <div class="option-radio-card__body">
               <div class="option-radio-card__header">
@@ -225,8 +229,18 @@ async function handleCloseConsultation(): Promise<void> {
           </label>
         </div>
 
+        <p
+          v-if="isTechnicalAdmin && consulta.estado === 'ABIERTA'"
+          id="banner-admin-no-vote"
+          class="banner banner--info"
+          role="status"
+        >
+          El rol técnico ADMINISTRADOR no requiere inmueble ni posee derecho a voto en Cartas
+          Consulta LPH.
+        </p>
+
         <form
-          v-if="consulta.estado === 'ABIERTA' && !consulta.ya_voto_usuario"
+          v-if="consulta.estado === 'ABIERTA' && !consulta.ya_voto_usuario && !isTechnicalAdmin"
           id="form-emitir-voto"
           class="consultation-detail__vote-form"
           @submit.prevent="handleCastVote"

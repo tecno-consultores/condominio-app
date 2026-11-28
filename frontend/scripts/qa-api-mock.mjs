@@ -165,7 +165,8 @@ const SESSION_COOKIE_NAME = 'qa_session';
 const CSRF_TOKEN = 'qa-csrf-token-11x';
 
 const JUNTA_ROLES = new Set(['PRESIDENTE', 'VICEPRESIDENTE', 'TESORERO', 'SECRETARIO', 'VOCERO']);
-const BOARD_ADMIN_ROLES = new Set(['PRESIDENTE', 'VICEPRESIDENTE']);
+const BOARD_ADMIN_ROLES = new Set(['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE']);
+const DIAGNOSTICS_ROLES = new Set(['ADMINISTRADOR']);
 const TREASURY_ROLES = new Set(['TESORERO', 'PRESIDENTE']);
 const QR_VERIFIER_ROLES = new Set(['CONSERJE', 'PRESIDENTE', 'VOCERO']);
 const PARCEL_MANAGER_ROLES = new Set(['CONSERJE', 'PRESIDENTE']);
@@ -179,6 +180,18 @@ const VOTING_ROLES = new Set([
 ]);
 
 const PROFILES = {
+  ADMINISTRADOR: {
+    id: 100,
+    nombre: 'Administrador Técnico Día 0',
+    cedula: 'V-00000001',
+    correo: 'admin@condominio.test',
+    telefono: '0412-0000000',
+    es_activo: true,
+    rol: 'ADMINISTRADOR',
+    debe_cambiar_password: false,
+    unidad_activa_id: null,
+    unidades_ocupadas: [],
+  },
   PROPIETARIO: {
     id: 101,
     nombre: 'Ana Propietaria',
@@ -303,6 +316,8 @@ const PROFILES = {
 };
 
 const EMAIL_TO_ROLE = {
+  'admin@condominio.test': 'ADMINISTRADOR',
+  'administrador@condominio.test': 'ADMINISTRADOR',
   'presidente@condominio.test': 'PRESIDENTE',
   'vicepresidente@condominio.test': 'VICEPRESIDENTE',
   'tesorero@condominio.test': 'TESORERO',
@@ -343,6 +358,7 @@ function createInitialState() {
     idempotencyCache: {},
     estacionamientos: [],
     maleteros: [],
+    diagnosticUiEvents: [],
     unidades: [
       {
         id: 1,
@@ -1949,7 +1965,7 @@ function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
     const err = requireRole(user, BOARD_ADMIN_ROLES);
     if (err) return err;
     const activos = Object.values(PROFILES)
-      .filter((u) => u.es_activo)
+      .filter((u) => u.es_activo && u.rol !== 'ADMINISTRADOR')
       .map((u) => hydrateProfile(u, state));
     return jsonResp(200, activos);
   }
@@ -1997,12 +2013,135 @@ function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
     });
   }
   if (pathname === '/api/junta/cargos' && method === 'PUT') {
-    const err = requireRole(user, new Set(['PRESIDENTE']));
+    const err = requireRole(user, new Set(['ADMINISTRADOR', 'PRESIDENTE']));
     if (err) return err;
     return jsonResp(200, {
       ...PROFILES.PROPIETARIO,
       id: Number(body.usuario_id ?? 101),
       rol: String(body.cargo ?? 'TESORERO'),
+    });
+  }
+  return null;
+}
+
+function handleDiagnosticsRoutes(ctx) {
+  const { method, pathname, body, user, state, searchParams } = ctx;
+  if (pathname === '/api/sistema/diagnostico/ui-eventos' && method === 'POST') {
+    if (!user || !user.es_activo || user.rol === 'FANTASMA') {
+      return jsonResp(user ? 403 : 401, { detail: 'No autorizado para registrar telemetría UI.' });
+    }
+    state.diagnosticUiEvents.unshift({
+      ...body,
+      reportado_por: user.correo,
+      rol_origen: user.rol,
+    });
+    state.diagnosticUiEvents = state.diagnosticUiEvents.slice(0, 500);
+    return jsonResp(200, {
+      registrado: true,
+      total_en_buffer: state.diagnosticUiEvents.length,
+    });
+  }
+  if (pathname === '/api/sistema/diagnostico/resumen' && method === 'GET') {
+    const err = requireRole(user, DIAGNOSTICS_ROLES);
+    if (err) return err;
+    const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
+    return jsonResp(200, {
+      estado_general: 'HEALTHY',
+      version: '1.2.0',
+      entorno: 'qa_mock',
+      condominio_id: 1,
+      generado_en: new Date().toISOString(),
+      limite_lineas: limite,
+      componentes: [
+        {
+          componente: 'api',
+          nombre: 'API FastAPI',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: 0.4,
+          detalle: 'v1.2.0 · Python 3.13 · qa_mock',
+          lineas_disponibles: 14,
+        },
+        {
+          componente: 'worker',
+          nombre: 'Worker Asíncrono (SMTP/AVIF/LPH)',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: null,
+          detalle: 'Latido hace 2s · tareas_ok=True · colas=0 · dlq=0.',
+          lineas_disponibles: 8,
+        },
+        {
+          componente: 'postgres',
+          nombre: 'Base de Datos (PostgreSQL 17)',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: 1.8,
+          detalle: 'Motor activo (postgresql) respondió SELECT 1 correctamente.',
+          lineas_disponibles: null,
+        },
+        {
+          componente: 'keydb',
+          nombre: 'KeyDB (Caché, Pub/Sub y Colas)',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: 0.9,
+          detalle: 'PING respondido correctamente por KeyDB.',
+          lineas_disponibles: null,
+        },
+        {
+          componente: 'minio',
+          nombre: 'Almacenamiento MinIO S3',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: 2.3,
+          detalle: 'Sonda HTTP 200 OK.',
+          lineas_disponibles: null,
+        },
+        {
+          componente: 'frontend_nginx',
+          nombre: 'Frontend SPA / Nginx',
+          estado: 'healthy',
+          detectado: true,
+          latencia_ms: 0.7,
+          detalle: 'Sonda HTTP 200 OK.',
+          lineas_disponibles: state.diagnosticUiEvents.length,
+        },
+      ],
+      conteo_lineas_api: 14,
+      conteo_lineas_worker: 8,
+      conteo_eventos_frontend: state.diagnosticUiEvents.length,
+      logs_api_recientes: [
+        '2026-11-28T15:00:00Z [INFO] condominio.diagnostico: Colector circular INFO+ de API inicializado.',
+      ],
+      logs_worker_recientes: [
+        '2026-11-28T15:00:01Z [INFO] condominio.worker: Supervisor QA-HEALTH-01 saludable.',
+      ],
+      eventos_frontend_recientes: state.diagnosticUiEvents.slice(0, 50),
+    });
+  }
+  if (pathname === '/api/sistema/diagnostico/paquete' && method === 'POST') {
+    const err = requireRole(user, DIAGNOSTICS_ROLES);
+    if (err) return err;
+    const formato = body.formato === 'tar.gz' ? 'tar.gz' : 'zip';
+    const contentType = formato === 'tar.gz' ? 'application/gzip' : 'application/zip';
+    const ext = formato === 'tar.gz' ? 'tar.gz' : 'zip';
+    const rawPayload = Buffer.from('PK\x03\x04CONDOMINIO-DIAGNOSTIC-QA-BUNDLE');
+    return jsonResp(200, {
+      filename: `condominio-soporte-diagnostico-20261128-150000.${ext}`,
+      formato,
+      content_type: contentType,
+      tamano_bytes: rawPayload.length,
+      secretos_redactados: 1,
+      archivos_incluidos: [
+        'metadata.json',
+        'components/components_status.json',
+        'backend/api_logs.log',
+        'worker/worker_logs.log',
+        'frontend/ui_logs.json',
+      ],
+      generado_en: new Date().toISOString(),
+      paquete_base64: rawPayload.toString('base64'),
     });
   }
   return null;
@@ -2022,6 +2161,7 @@ const ROUTE_HANDLERS = [
   handleAmenitiesRoutes,
   handleStructureRoutes,
   handleUsersAndBoardRoutes,
+  handleDiagnosticsRoutes,
 ];
 
 function routeRequest(ctx) {

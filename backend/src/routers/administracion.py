@@ -62,13 +62,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Administracion"], route_class=IdempotentAPIRoute)
 
-_ROLES_DIRECTIVA = ("PRESIDENTE", "VICEPRESIDENTE")
-_ROLES_ALICUOTA = ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO")
+_ROLES_DIRECTIVA = ("ADMINISTRADOR", "PRESIDENTE", "VICEPRESIDENTE")
+_ROLES_ALICUOTA = ("ADMINISTRADOR", "PRESIDENTE", "VICEPRESIDENTE", "TESORERO")
+_ROLES_CARGOS_JUNTA = ("ADMINISTRADOR", "PRESIDENTE")
 _ROLES_JUNTA_LPH = ROLES_JUNTA_LPH
 
 
 def _es_miembro_junta(usuario_activo: Usuario | None) -> bool:
-    return usuario_activo is not None and getattr(usuario_activo, "rol", "") in _ROLES_JUNTA_LPH
+    rol = getattr(usuario_activo, "rol", "")
+    return usuario_activo is not None and (rol in _ROLES_JUNTA_LPH or rol == "ADMINISTRADOR")
 
 
 def _serializar_unidades_segun_rol(
@@ -220,6 +222,7 @@ async def listar_usuarios_activos(
             Usuario.condominio_id == condo_id,
             Usuario.es_activo.is_(True),
             Usuario.rol != "FANTASMA",
+            Usuario.rol != "ADMINISTRADOR",
         )
         .order_by(Usuario.id.asc())
         .limit(limit)
@@ -256,7 +259,7 @@ async def asignar_y_activar_usuario(
 @router.put(
     "/junta/cargos",
     response_model=UsuarioResponse,
-    dependencies=[Depends(exigir_idempotencia("junta_cargos", roles=("PRESIDENTE",)))],
+    dependencies=[Depends(exigir_idempotencia("junta_cargos", roles=_ROLES_CARGOS_JUNTA))],
     responses={
         400: {"description": "El usuario no cumple el requisito de ser propietario activo"},
         401: {"description": "No autenticado"},
@@ -271,12 +274,17 @@ async def asignar_cargo_junta(
     usuario_actual: Usuario = Depends(get_current_user),
 ) -> Usuario:
     """Asigna un cargo de Junta validando que el residente sea PROPIETARIO activo con unidad asignada."""
-    verificar_roles(usuario_actual, ("PRESIDENTE",))
+    verificar_roles(usuario_actual, _ROLES_CARGOS_JUNTA)
 
     res_u = await db.execute(select(Usuario).where(Usuario.id == datos.usuario_id))
     objetivo = res_u.scalars().first()
     if not objetivo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuario no encontrado.")
+    if getattr(objetivo, "rol", "") == "ADMINISTRADOR":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No se permite asignar cargos de Junta a la cuenta técnica ADMINISTRADOR.",
+        )
 
     res_prop = await db.execute(
         select(ContratoOcupacion).where(
@@ -333,12 +341,17 @@ async def actualizar_alicuota_unidad(
 
 
 def _validar_jerarquia_reset_temporal(usuario_actual: Usuario, objetivo: Usuario) -> None:
-    if getattr(usuario_actual, "rol", "") == "PRESIDENTE":
+    if getattr(objetivo, "rol", "") == "ADMINISTRADOR":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No se permite restablecer la contraseña de la cuenta técnica ADMINISTRADOR desde esta vista.",
+        )
+    if getattr(usuario_actual, "rol", "") in _ROLES_CARGOS_JUNTA:
         return
     if getattr(objetivo, "rol", "") == "PRESIDENTE":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Solo el Presidente puede restablecer la contraseña del Presidente.",
+            detail="Solo el Presidente o Administrador puede restablecer la contraseña del Presidente.",
         )
 
 

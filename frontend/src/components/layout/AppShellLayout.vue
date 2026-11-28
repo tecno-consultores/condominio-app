@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { RouterView, useRoute, useRouter } from 'vue-router';
+import { useDiagnosticsCollector } from '../../composables/useDiagnosticsCollector';
 import {
   getEventTypeLabel,
   useRealtimeNotifications,
@@ -12,6 +13,7 @@ import {
 } from '../../composables/useRealtimeNotifications';
 import { useAccessAmenitiesStore } from '../../stores/accessAmenitiesStore';
 import { useAuthStore } from '../../stores/authStore';
+import { useDiagnosticsStore } from '../../stores/diagnosticsStore';
 import { useFinanceStore } from '../../stores/financeStore';
 import { useGovernanceStore } from '../../stores/governanceStore';
 import { useOperationsStore } from '../../stores/operationsStore';
@@ -24,12 +26,15 @@ import StaleDataBanner from './StaleDataBanner.vue';
 import ThemeToggleButton from './ThemeToggleButton.vue';
 
 const authStore = useAuthStore();
+const diagnosticsStore = useDiagnosticsStore();
 const financeStore = useFinanceStore();
 const operationsStore = useOperationsStore();
 const governanceStore = useGovernanceStore();
 const accessAmenitiesStore = useAccessAmenitiesStore();
 const route = useRoute();
 const router = useRouter();
+
+useDiagnosticsCollector();
 
 const isHelpOpen = ref(false);
 const isMobileMenuOpen = ref(false);
@@ -99,6 +104,7 @@ const activeUnitIdentificador = computed<string>(() => {
 const anyStoreStale = computed(
   () =>
     authStore.isStale ||
+    diagnosticsStore.isStale ||
     financeStore.isStale ||
     operationsStore.isStale ||
     governanceStore.isStale ||
@@ -108,6 +114,7 @@ const anyStoreStale = computed(
 const staleBannerMessage = computed(
   () =>
     (authStore.isStale ? authStore.errorMessage : null) ??
+    (diagnosticsStore.isStale ? diagnosticsStore.errorMessage : null) ??
     (financeStore.isStale ? financeStore.errorMessage : null) ??
     (operationsStore.isStale ? operationsStore.errorMessage : null) ??
     (governanceStore.isStale ? governanceStore.error : null) ??

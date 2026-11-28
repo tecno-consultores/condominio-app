@@ -58,11 +58,11 @@ condominio-app/
 ├── .github/workflows/      # Pipelines CI/CD con pinning SHA-40 y publicación Docker Hub Multi-Arch
 ├── architecture/           # Modelo FINOS CALM 1.2 (qa-11x.calm.json, 7 controles obligatorios 11X)
 ├── artifacts/sbom/         # Inventario CycloneDX generado por scripts/generar-sbom-cyclonedx.sh (ignorado en git)
-├── backend/                # API FastAPI (10 routers + WS, 29 tablas ORM) + Worker Unificado + README.md / TESTING.md
-├── frontend/               # GUI Vue 3 Mobile-First (46 componentes .vue, Screenplay E2E) + README.md / TESTING.md
+├── backend/                # API FastAPI (11 routers + WS, 29 tablas ORM) + Worker Unificado + README.md / TESTING.md
+├── frontend/               # GUI Vue 3 Mobile-First (47 componentes .vue, Screenplay E2E) + README.md / TESTING.md
 ├── docs/
 │   ├── qa/                 # Guía Thin-Repo de la pirámide de 13 capas QA 11X (README.md)
-│   ├── specs/              # Especificaciones técnicas de Dominio, Seguridad, UX/UI y Remediación (01..13)
+│   ├── specs/              # Especificaciones técnicas de Dominio, Seguridad, UX/UI y Diagnóstico (01..14)
 │   ├── ARCHITECTURE.md     # Visión general de roles y máquinas de estado
 │   ├── API_ROUTES.md       # Mapa de vistas GUI y endpoints REST
 │   ├── MANUAL_ADMINISTRADOR_E_INSTALADOR.md

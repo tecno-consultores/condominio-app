@@ -969,3 +969,97 @@ class EvidenciaUploadResponse(BaseModel):
     formato_destino: str
     bytes_recibidos: int
     estado: str
+
+
+# ==============================================================================
+# ESQUEMAS DE DIAGNÓSTICO MULTI-COMPONENTE Y PAQUETE DE SOPORTE (HITO 27)
+# ==============================================================================
+
+FormatoPaqueteDiagnostico = Literal["zip", "tar.gz"]
+CategoriaEventoUi = Literal[
+    "HTTP_ERROR",
+    "VUE_EXCEPTION",
+    "UNHANDLED_REJECTION",
+    "NAVIGATION",
+    "INFO",
+    "MANUAL_NOTE",
+]
+EstadoComponenteDiagnostico = Literal[
+    "healthy",
+    "degraded",
+    "unhealthy",
+    "not_configured",
+    "not_detected",
+]
+EstadoGlobalDiagnostico = Literal["HEALTHY", "DEGRADED", "CRITICAL"]
+
+
+class UiEventoDiagnosticoRequest(_SchemaEstricto):
+    """Evento individual capturado en el Ring Buffer del navegador (hasta 500 líneas INFO+)."""
+
+    timestamp: str = Field(..., min_length=1, max_length=64)
+    categoria: CategoriaEventoUi = "HTTP_ERROR"
+    mensaje: str = Field(..., min_length=1, max_length=1000)
+    ruta: str = Field(default="/", max_length=255)
+    status_code: int | None = Field(default=None, ge=0, le=599)
+    url: str | None = Field(default=None, max_length=500)
+    latencia_ms: float | None = Field(default=None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+
+
+class UiEventoDiagnosticoResponse(BaseModel):
+    """Respuesta tras registrar un evento de telemetría de UI en KeyDB."""
+
+    registrado: bool
+    total_en_buffer: int
+
+
+class ComponenteSaludResponse(BaseModel):
+    """Resultado honesto de sonda en vivo de un componente del despliegue."""
+
+    componente: str
+    nombre: str
+    estado: EstadoComponenteDiagnostico
+    detectado: bool
+    latencia_ms: float | None = None
+    detalle: str
+    lineas_disponibles: int | None = None
+
+
+class DiagnosticoResumenResponse(BaseModel):
+    """Resumen consolidado de salud multi-componente y vista previa sanitizada de logs."""
+
+    estado_general: EstadoGlobalDiagnostico
+    version: str
+    entorno: str
+    condominio_id: int
+    generado_en: datetime
+    limite_lineas: int
+    componentes: list[ComponenteSaludResponse]
+    conteo_lineas_api: int
+    conteo_lineas_worker: int
+    conteo_eventos_frontend: int
+    logs_api_recientes: list[str]
+    logs_worker_recientes: list[str]
+    eventos_frontend_recientes: list[dict[str, Any]]
+
+
+class DiagnosticoPaqueteRequest(_SchemaEstricto):
+    """Solicitud de generación del paquete de diagnóstico sanitizado (.zip o .tar.gz)."""
+
+    formato: FormatoPaqueteDiagnostico = "zip"
+    limite_lineas: int = Field(default=500, ge=50, le=2000)
+    notas_operador: str | None = Field(default=None, max_length=2000)
+    eventos_frontend: list[UiEventoDiagnosticoRequest] = Field(default_factory=list, max_length=500)
+
+
+class DiagnosticoPaqueteResponse(BaseModel):
+    """Respuesta con el archivo comprimido de soporte sanitizado listo para descarga."""
+
+    filename: str
+    formato: FormatoPaqueteDiagnostico
+    content_type: str
+    tamano_bytes: int
+    secretos_redactados: int
+    archivos_incluidos: list[str]
+    generado_en: datetime
+    paquete_base64: str

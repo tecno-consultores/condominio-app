@@ -273,6 +273,7 @@ async def _entorno_sqlite_sin_seed() -> AsyncIterator[tuple[async_sessionmaker[A
 def test_roles_activos_validos_catalogo() -> None:
     assert ROLES_ACTIVOS_VALIDOS == frozenset(
         {
+            "ADMINISTRADOR",
             "PROPIETARIO",
             "INQUILINO",
             "CONSERJE",

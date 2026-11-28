@@ -4899,3 +4899,97 @@ Feature: Validación BDD de Caja Negra Fase 8 — PropTech v1.2.0 (Hitos 24, 25 
     When method get
     Then status 200
     And match header Permissions-Policy contains 'camera=()'
+
+  # ==============================================================================
+  # HITO 27: Rol Técnico ADMINISTRADOR Día 0 y Diagnóstico Multi-Componente (sin SIEM)
+  # ==============================================================================
+
+  @tier1 @hito27
+  Scenario: 78. ADMINISTRADOR consulta resumen de 6 componentes y descarga paquetes sanitizados .zip y .tar.gz (500 líneas INFO+)
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    And match response.rol == 'ADMINISTRADOR'
+    And match response.unidad_activa_id == null
+    And match response.unidades_ocupadas == []
+    * def adminCsrf = response.csrf_token
+
+    Given path '/api/sistema/diagnostico/resumen'
+    And param lineas = 500
+    When method get
+    Then status 200
+    And match response.limite_lineas == 500
+    And match response.componentes == '#[6]'
+    And match response.componentes[*].componente contains only ['api', 'worker', 'postgres', 'keydb', 'minio', 'frontend_nginx']
+
+    Given path '/api/sistema/diagnostico/paquete'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-zip-' + java.util.UUID.randomUUID()
+    And request
+      """
+      {
+        "formato": "zip",
+        "limite_lineas": 500,
+        "notas_operador": "Soporte técnico con password=fake-karate-secret-99",
+        "eventos_frontend": [
+          {
+            "timestamp": "2026-11-28T15:00:00Z",
+            "categoria": "HTTP_ERROR",
+            "mensaje": "Fallo simulado Bearer fake_karate_bearer_tok",
+            "ruta": "/admin/diagnostico",
+            "status_code": 500
+          }
+        ]
+      }
+      """
+    When method post
+    Then status 200
+    And match response.formato == 'zip'
+    And match response.content_type == 'application/zip'
+    And match response.tamano_bytes == '#? _ > 0'
+    And match response.secretos_redactados == '#? _ >= 2'
+    And match response.archivos_incluidos contains only ['metadata.json', 'components/components_status.json', 'backend/api_logs.log', 'worker/worker_logs.log', 'frontend/ui_logs.json']
+
+    Given path '/api/sistema/diagnostico/paquete'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-tgz-' + java.util.UUID.randomUUID()
+    And request { formato: 'tar.gz', limite_lineas: 500 }
+    When method post
+    Then status 200
+    And match response.formato == 'tar.gz'
+    And match response.content_type == 'application/gzip'
+    And match response.filename contains '.tar.gz'
+
+  @tier2 @hito27
+  Scenario: 79. PRESIDENTE es bloqueado (403) al consultar/descargar diagnóstico y no puede asignar rol ADMINISTRADOR (422)
+    Given path '/api/auth/login'
+    And request { correo: 'presidente.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def presCsrf = response.csrf_token
+
+    Given path '/api/sistema/diagnostico/ui-eventos'
+    And header X-CSRF-Token = presCsrf
+    And request { timestamp: '2026-11-28T15:05:00Z', categoria: 'INFO', mensaje: 'Evento UI reportado por presidente', ruta: '/dashboard' }
+    When method post
+    Then status 200
+    And match response.registrado == true
+
+    Given path '/api/sistema/diagnostico/resumen'
+    When method get
+    Then status 403
+
+    Given path '/api/sistema/diagnostico/paquete'
+    And header X-CSRF-Token = presCsrf
+    And header Idempotency-Key = 'h27-deny-' + java.util.UUID.randomUUID()
+    And request { formato: 'zip', limite_lineas: 500 }
+    When method post
+    Then status 403
+
+    Given path '/api/usuarios/1/asignar'
+    And header X-CSRF-Token = presCsrf
+    And header Idempotency-Key = 'h27-badrol-' + java.util.UUID.randomUUID()
+    And request { unidad_id: 1, tipo_ocupante: 'PROPIETARIO', rol: 'ADMINISTRADOR' }
+    When method put
+    Then status 422

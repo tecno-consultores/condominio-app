@@ -4,7 +4,7 @@
 
 Paraleliza mutantes AST de Mutmut por shards en un pool persistente de workers usando
 ``os.fork()`` y ``pytest.main(...)`` sobre un sandbox único por worker en ``/tmp``.
-Evalúa los 21 módulos ejecutables de lógica/seguridad/worker en ``backend/src/`` y
+Evalúa los 24 módulos ejecutables de lógica/seguridad/worker en ``backend/src/`` y
 verifica clasificación exhaustiva de todo módulo bajo ``src/``.
 """
 
@@ -62,13 +62,16 @@ _PYTEST_BASE_FLAGS: tuple[str, ...] = (
 TARGETS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
     (
         "src/asignacion_service.py",
-        ("tests/test_administracion.unit.py",),
+        ("tests/test_administracion.unit.py", "tests/test_diagnostico.unit.py"),
         False,
     ),
     ("src/bootstrap.py", ("tests/test_bootstrap_cli.unit.py",), True),
     ("src/complementos_service.py", ("tests/test_administracion.unit.py",), False),
     ("src/database.py", ("tests/test_database.unit.py",), True),
     ("src/dependencies.py", ("tests/test_dependencies.unit.py",), False),
+    ("src/diagnostico_sanitizador.py", ("tests/test_diagnostico.unit.py",), True),
+    ("src/diagnostico_service.py", ("tests/test_diagnostico.unit.py",), False),
+    ("src/diagnostico_sondas.py", ("tests/test_diagnostico.unit.py",), False),
     ("src/facturacion_complementos.py", ("tests/test_facturacion_lph.unit.py",), True),
     ("src/facturacion_lph.py", ("tests/test_facturacion_lph.unit.py",), True),
     ("src/finanzas.py", ("tests/test_finanzas_core.unit.py",), True),
@@ -88,6 +91,7 @@ TARGETS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
             "tests/test_hito18_worker_prod.unit.py",
             "tests/test_hito21_contabilidad_idempotencia_worker.unit.py",
             "tests/test_worker_smtp_pdf.unit.py",
+            "tests/test_diagnostico.unit.py",
         ),
         False,
     ),
@@ -109,6 +113,7 @@ EXCLUDED_DECLARATIVE_AND_TRANSPORT: frozenset[str] = frozenset(
         "src/routers/administracion.py",
         "src/routers/auth.py",
         "src/routers/consultas.py",
+        "src/routers/diagnostico.py",
         "src/routers/finanzas.py",
         "src/routers/incidencias.py",
         "src/routers/notificaciones.py",

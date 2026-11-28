@@ -876,6 +876,74 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"mensaje": "Recibo PDF encolado para envío por correo SMTP.", "estado": "ENCOLADO"},
         {"mensaje": "Recibo PDF encolado", "estado": "OTRO"},
     ),
+    "UiEventoDiagnosticoRequest": (
+        {
+            "timestamp": "2026-11-28T12:00:00Z",
+            "categoria": "HTTP_ERROR",
+            "mensaje": "HTTP 500 en /api/finanzas/resumen",
+            "ruta": "/dashboard",
+            "status_code": 500,
+            "url": "/api/finanzas/resumen",
+            "latencia_ms": 12.5,
+        },
+        {"timestamp": "", "mensaje": ""},
+    ),
+    "UiEventoDiagnosticoResponse": (
+        {"registrado": True, "total_en_buffer": 3},
+        {"registrado": "invalido"},
+    ),
+    "ComponenteSaludResponse": (
+        {
+            "componente": "api",
+            "nombre": "API FastAPI",
+            "estado": "healthy",
+            "detectado": True,
+            "latencia_ms": 0.5,
+            "detalle": "OK",
+            "lineas_disponibles": 120,
+        },
+        {"componente": "api", "nombre": "API", "estado": "OTRO", "detectado": True, "detalle": "x"},
+    ),
+    "DiagnosticoResumenResponse": (
+        {
+            "estado_general": "HEALTHY",
+            "version": "1.2.0",
+            "entorno": "production",
+            "condominio_id": 1,
+            "generado_en": "2026-11-28T12:00:00Z",
+            "limite_lineas": 500,
+            "componentes": [],
+            "conteo_lineas_api": 10,
+            "conteo_lineas_worker": 5,
+            "conteo_eventos_frontend": 2,
+            "logs_api_recientes": [],
+            "logs_worker_recientes": [],
+            "eventos_frontend_recientes": [],
+        },
+        {"estado_general": "INVALIDO"},
+    ),
+    "DiagnosticoPaqueteRequest": (
+        {
+            "formato": "zip",
+            "limite_lineas": 500,
+            "notas_operador": "Prueba de diagnóstico",
+            "eventos_frontend": [],
+        },
+        {"formato": "rar", "limite_lineas": 10},
+    ),
+    "DiagnosticoPaqueteResponse": (
+        {
+            "filename": "condominio-soporte-diagnostico-20261128-120000.zip",
+            "formato": "zip",
+            "content_type": "application/zip",
+            "tamano_bytes": 1024,
+            "secretos_redactados": 2,
+            "archivos_incluidos": ["metadata.json"],
+            "generado_en": "2026-11-28T12:00:00Z",
+            "paquete_base64": "UEsDBAoAAAAA",
+        },
+        {"filename": "x.zip", "formato": "rar"},
+    ),
 }
 
 

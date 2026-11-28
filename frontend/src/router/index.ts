@@ -11,6 +11,7 @@ import {
   getActiveConsultationTransition,
   setActiveConsultationTransition,
 } from '../composables/useViewTransition';
+import { recordNavigationDiagnostic } from '../composables/useDiagnosticsCollector';
 import { isSafeRedirectUrl } from '../utils/security';
 import AppShellLayout from '../components/layout/AppShellLayout.vue';
 
@@ -161,20 +162,32 @@ export const routes: RouteRecordRaw[] = [
         path: 'admin/estructura',
         name: 'admin-estructura',
         component: () => import('../views/admin/AdminStructureView.vue'),
-        meta: { requiresActive: true, roles: ['PRESIDENTE', 'VICEPRESIDENTE'] as RolUsuario[] },
+        meta: {
+          requiresActive: true,
+          roles: ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'] as RolUsuario[],
+        },
       },
       {
         path: 'admin/usuarios',
         alias: ['/admin/usuarios-pendientes'],
         name: 'admin-usuarios',
         component: () => import('../views/admin/AdminGhostUsersView.vue'),
-        meta: { requiresActive: true, roles: ['PRESIDENTE', 'VICEPRESIDENTE'] as RolUsuario[] },
+        meta: {
+          requiresActive: true,
+          roles: ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'] as RolUsuario[],
+        },
       },
       {
         path: 'admin/junta',
         name: 'admin-junta',
         component: () => import('../views/admin/AdminBoardRolesView.vue'),
-        meta: { requiresActive: true, roles: ['PRESIDENTE'] as RolUsuario[] },
+        meta: { requiresActive: true, roles: ['ADMINISTRADOR', 'PRESIDENTE'] as RolUsuario[] },
+      },
+      {
+        path: 'admin/diagnostico',
+        name: 'admin-diagnostico',
+        component: () => import('../views/admin/AdminDiagnosticsView.vue'),
+        meta: { requiresActive: true, roles: ['ADMINISTRADOR'] as RolUsuario[] },
       },
     ],
   },
@@ -320,7 +333,8 @@ export function buildAppRouter(useMemory = false): Router {
     return decision;
   });
 
-  router.afterEach(() => {
+  router.afterEach((to) => {
+    recordNavigationDiagnostic(to.path);
     if (getActiveConsultationTransition() !== null) {
       queueMicrotask(() => setActiveConsultationTransition(null));
     }

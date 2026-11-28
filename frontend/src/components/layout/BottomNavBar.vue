@@ -47,6 +47,14 @@ const items = computed<NavItem[]>(() => {
       { id: 'nav-incidencias', label: 'Incidencias', to: '/incidencias', icon: 'alert-circle' },
     ];
   }
+  if (props.role === 'ADMINISTRADOR') {
+    return [
+      { id: 'nav-diagnostico', label: 'Diagnóstico', to: '/admin/diagnostico', icon: 'activity' },
+      { id: 'nav-estructura', label: 'Estructura', to: '/admin/estructura', icon: 'building' },
+      { id: 'nav-usuarios', label: 'Usuarios', to: '/admin/usuarios', icon: 'user-check' },
+      { id: 'nav-junta', label: 'Junta', to: '/admin/junta', icon: 'award' },
+    ];
+  }
   if (props.role === 'PRESIDENTE' || props.role === 'VICEPRESIDENTE') {
     return [
       { id: 'nav-inicio', label: 'Inicio', to: '/dashboard', icon: 'home' },

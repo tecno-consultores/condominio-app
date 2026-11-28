@@ -1,7 +1,7 @@
 # Mapa de Vistas (GUI) y Rutas API
 **Proyecto:** Condominio App
-**Versión:** 1.2.0 (Lanzamiento Oficial — Fase 8 Completada)
-**Inventario Verificado:** `25` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `78` endpoints HTTP REST (`77` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `10` routers FastAPI
+**Versión:** 1.2.0+ (Fase 9 — Hito 27: Rol `ADMINISTRADOR` y Diagnóstico Multi-Componente)
+**Inventario Verificado:** `26` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `81` endpoints HTTP REST (`80` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `11` routers FastAPI
 
 Este documento integra la navegación del Frontend (Vue 3), el diseño de la Interfaz Gráfica (UI/UX) y los Endpoints del Backend (FastAPI) requeridos para cada pantalla.
 
@@ -200,20 +200,30 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 
 ---
 
-## 12. Notificaciones en Vivo (WebSocket), Observabilidad y Vista Comodín 404
+## 12. Notificaciones en Vivo (WebSocket), Diagnóstico Multi-Componente y Vista Comodín 404
 
-### 🖥️ Vista Comodín 404, Tiempo Real y Shell Autenticado (`AppShellLayout`)
-* **Rutas Vue:** Todas las rutas autenticadas viven bajo el padre `<AppShellLayout>` (`/` con redirección vacía hacia `/dashboard`, integrando `useRealtimeNotifications` + `#ws-connection-badge` + selector multi-inmueble), más la ruta comodín pública `/:pathMatch(.*)*` (`NotFoundView.vue`, `#not-found-card`).
-* **Endpoints FastAPI de Sistema y Tiempo Real:**
+### 🖥️ Vista: Diagnóstico del Sistema y Paquete de Soporte (`AdminDiagnosticsView.vue` — Hito 27)
+* **Ruta Vue:** `/admin/diagnostico` *(exclusivo `ADMINISTRADOR`; cualquier otro rol, incluido `PRESIDENTE`, es redirigido por el guardia RBAC)*
+* **Diseño GUI (Sin SIEM, WCAG 2.1/2.2 AA):**
+  * **Tabla Responsiva de 6 Sondas en Vivo (`@container (width < 600px)`):** Estado, latencia y detalle técnico de `API FastAPI`, `Worker Asíncrono`, `PostgreSQL 17`, `KeyDB`, `MinIO S3` y `Frontend SPA / Nginx`.
+  * **Descarga 1-Click Sanitizada (`.zip` / `.tar.gz`):** Selector de formato mediante `<fieldset>`/`<legend>` con radios visibles, límite de líneas (`50..2000`, recomendado `500`, validado en `@blur` y `@input` con `String(val).trim()`), notas opcionales y descarga binaria `Blob` con protección `Idempotency-Key`.
+  * **Vista Previa Sanitizada por Pestañas (`role="tablist"`):** Navegación por teclado (`ArrowLeft`/`ArrowRight`) sobre los registros recientes `INFO+` de API, Worker y navegador (`useDiagnosticsCollector.ts`).
+* **Endpoints FastAPI de Sistema, Diagnóstico y Tiempo Real:**
   * `GET /health`: Sonda liveness pública (`{"status": "healthy"}`), utilizada por el `HEALTHCHECK` del contenedor `api` y por Nginx (`/health`).
   * `GET /metrics`: Métricas RED de `prometheus_fastapi_instrumentator` (`text/plain`, excluido de `/openapi.json`); protegido en producción mediante `METRICS_AUTH_TOKEN` (`X-Metrics-Token` o `Authorization: Bearer`) y en desarrollo por `TRUSTED_PROXY_IPS`.
+  * `GET /api/sistema/diagnostico/resumen`: Exclusivo `ADMINISTRADOR` (`403` para `PRESIDENTE` y demás roles); retorna las 6 sondas en vivo y vista previa sanitizada de hasta `lineas` (`50..2000`, defecto `500`) de API, Worker y Frontend.
+  * `POST /api/sistema/diagnostico/ui-eventos`: Habilitado para cualquier usuario activo autenticado; ingesta silenciosa y sanitizada de errores/eventos del navegador hacia el ring buffer de `500` eventos en KeyDB.
+  * `POST /api/sistema/diagnostico/paquete`: Exclusivo `ADMINISTRADOR` + `Idempotency-Key`; ensambla en memoria un paquete `.zip` o `.tar.gz` de `5` artefactos con sanitización *Zero-Leak* (`secretos_redactados`, sin SIEM).
   * `WS /ws/notificaciones`: Canal WebSocket autenticado (`notificaciones.py` + `realtime_pubsub.py`) con validación Anti-CSWSH (`4403`), revocación `user`/`sid`/`session_epoch` (`4401`), suscripción Pub/Sub KeyDB `ws:{condominio_id}:events` filtrada por `unidad_ids`, heartbeat `ping`/`pong` y eventos en vivo de comunicados, pagos, paquetería, pases QR, consultas e incidencias.
+
+### 🖥️ Vista Comodín 404 y Shell Autenticado (`AppShellLayout`)
+* **Rutas Vue:** Todas las rutas autenticadas viven bajo el padre `<AppShellLayout>` (`/` con redirección vacía hacia `/dashboard`, integrando `useRealtimeNotifications` + `#ws-connection-badge` + selector multi-inmueble + `useDiagnosticsCollector`), más la ruta comodín pública `/:pathMatch(.*)*` (`NotFoundView.vue`, `#not-found-card`).
 
 ---
 
-## 13. Inventario Verificado (`25` Rutas Vue 3 + `78` HTTP REST + `1` WebSocket FastAPI)
+## 13. Inventario Verificado (`26` Rutas Vue 3 + `81` HTTP REST + `1` WebSocket FastAPI)
 
-### 13.1. Catálogo Completo de `25` Rutas Nombradas Vue 3 (`frontend/src/router/index.ts`)
+### 13.1. Catálogo Completo de `26` Rutas Nombradas Vue 3 (`frontend/src/router/index.ts`)
 
 | # | Ruta (`path`) | Nombre (`name`) | Alias | Acceso / Roles (`meta`) |
 | :---: | :--- | :--- | :--- | :--- |
@@ -238,12 +248,13 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 19 | `/operaciones/garita-qr` | `operaciones-garita-qr` | — | `CONSERJE`, `PRESIDENTE`, `VOCERO` |
 | 20 | `/operaciones/paqueteria` | `operaciones-paqueteria` | — | Activo |
 | 21 | `/reservas/areas` | `reservas-areas` | — | Activo |
-| 22 | `/admin/estructura` | `admin-estructura` | — | `PRESIDENTE`, `VICEPRESIDENTE` |
-| 23 | `/admin/usuarios` | `admin-usuarios` | `/admin/usuarios-pendientes` | `PRESIDENTE`, `VICEPRESIDENTE` |
-| 24 | `/admin/junta` | `admin-junta` | — | `PRESIDENTE` |
-| 25 | `/:pathMatch(.*)*` | `not-found` | — | Comodín 404 (`publicNotFound: true`) |
+| 22 | `/admin/estructura` | `admin-estructura` | — | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` |
+| 23 | `/admin/usuarios` | `admin-usuarios` | `/admin/usuarios-pendientes` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` |
+| 24 | `/admin/junta` | `admin-junta` | — | `ADMINISTRADOR`, `PRESIDENTE` |
+| 25 | `/admin/diagnostico` | `admin-diagnostico` | — | Exclusivo `ADMINISTRADOR` |
+| 26 | `/:pathMatch(.*)*` | `not-found` | — | Comodín 404 (`publicNotFound: true`) |
 
-### 13.2. Catálogo Completo de `78` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
+### 13.2. Catálogo Completo de `81` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
 
 | # | Método | Ruta | Origen | RBAC / Idempotencia |
 | :---: | :---: | :--- | :--- | :--- |
@@ -325,4 +336,7 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 76 | `POST` | `/api/reservas/solicitar` | `reservas.py` | Activo (titular solvente `$0.00`) + `Idempotency-Key` |
 | 77 | `PUT` | `/api/reservas/{reserva_id}/cancelar` | `reservas.py` | Activo (titular o Junta) + `Idempotency-Key` |
 | 78 | `PUT` | `/api/reservas/{reserva_id}/inspeccionar` | `reservas.py` | `CONSERJE`, `PRESIDENTE`, `TESORERO` + `Idempotency-Key` |
-| 79 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub) |
+| 79 | `GET` | `/api/sistema/diagnostico/resumen` | `diagnostico.py` | Exclusivo `ADMINISTRADOR` (`6` sondas vivas + vista previa `INFO+` sanitizada) |
+| 80 | `POST` | `/api/sistema/diagnostico/ui-eventos` | `diagnostico.py` | Usuario activo autenticado (ingesta silenciosa de errores de navegador hacia KeyDB `500` eventos) |
+| 81 | `POST` | `/api/sistema/diagnostico/paquete` | `diagnostico.py` | Exclusivo `ADMINISTRADOR` + `Idempotency-Key` (descarga `.zip` / `.tar.gz` *Zero-Leak* sin SIEM, `50..2000` líneas) |
+| 82 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub) |

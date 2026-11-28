@@ -646,4 +646,56 @@ describe('Cliente HTTP Resiliente (apiClient.ts)', () => {
     expect((forgotInit.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined();
     expect((resetInit.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined();
   });
+
+  it('emite condominio:api-diagnostic-event ante errores HTTP/red y excluye ui-eventos', async () => {
+    const events: CustomEvent[] = [];
+    const listener = (evt: Event) => {
+      events.push(evt as CustomEvent);
+    };
+    window.addEventListener('condominio:api-diagnostic-event', listener);
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ detail: 'Fallo interno' }),
+        }),
+      );
+      await expect(apiClient.get('/api/finanzas/resumen?periodo=2026-11')).rejects.toMatchObject({
+        status: 500,
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0].detail).toMatchObject({
+        ok: false,
+        status: 500,
+        url: '/api/finanzas/resumen',
+      });
+
+      // Fallo de red emite status 0
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
+      await expect(apiClient.get('/api/incidencias')).rejects.toMatchObject({ status: 0 });
+      expect(events).toHaveLength(2);
+      expect(events[1].detail).toMatchObject({ ok: false, status: 0, url: '/api/incidencias' });
+
+      // Errores en /api/sistema/diagnostico/ui-eventos no re-emiten evento ni llevan Idempotency-Key
+      const uiFetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ detail: 'Temporal' }),
+      });
+      vi.stubGlobal('fetch', uiFetch);
+      await expect(
+        apiClient.post('/api/sistema/diagnostico/ui-eventos', { mensaje: 'x' }),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(events).toHaveLength(2);
+      const [, uiInit] = uiFetch.mock.calls[0] as [string, RequestInit];
+      expect((uiInit.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined();
+    } finally {
+      window.removeEventListener('condominio:api-diagnostic-event', listener);
+    }
+  });
 });

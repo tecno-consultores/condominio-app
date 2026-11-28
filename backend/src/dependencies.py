@@ -33,6 +33,7 @@ from src.security import decode_access_token
 
 ROLES_ACTIVOS_VALIDOS: frozenset[str] = frozenset(
     {
+        "ADMINISTRADOR",
         "PROPIETARIO",
         "INQUILINO",
         "CONSERJE",

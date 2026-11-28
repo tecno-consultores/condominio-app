@@ -26,6 +26,12 @@ describe('BottomNavBar.vue (Ergonomía Mobile-First <= 4 ítems por rol + SVG)',
     });
     expect(presWrapper.text()).toContain('Usuarios');
 
+    const adminWrapper = mount(BottomNavBar, {
+      props: { role: 'ADMINISTRADOR', currentPath: '/admin/diagnostico' },
+    });
+    expect(adminWrapper.findAll('button').length).toBe(4);
+    expect(adminWrapper.text()).toContain('Diagnóstico');
+
     const consWrapper = mount(BottomNavBar, {
       props: { role: 'CONSERJE', currentPath: '/operaciones/tareas' },
     });

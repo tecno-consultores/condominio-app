@@ -486,4 +486,40 @@ describe('Guardias de Navegación Vue Router (router/index.ts)', () => {
     await router.push('/cambiar-clave-obligatorio');
     expect(router.currentRoute.value.path).toBe('/dashboard');
   });
+
+  it('restringe /admin/diagnostico exclusivamente a ADMINISTRADOR y bloquea a PRESIDENTE', async () => {
+    const authStore = useAuthStore();
+    const router = buildAppRouter(true);
+
+    authStore.setProfileForTesting({
+      id: 10,
+      nombre: 'Presidente',
+      cedula: 'V-10',
+      correo: 'pres@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'PRESIDENTE',
+    });
+    await router.push('/admin/diagnostico');
+    expect(router.currentRoute.value.path).toBe('/dashboard');
+    expect(authStore.rbacNotice).toContain('permisos');
+
+    authStore.setProfileForTesting({
+      id: 99,
+      nombre: 'Administrador Técnico',
+      cedula: 'V-99',
+      correo: 'admin@test.com',
+      telefono: '0412',
+      es_activo: true,
+      rol: 'ADMINISTRADOR',
+    });
+    await router.push('/admin/diagnostico');
+    expect(router.currentRoute.value.path).toBe('/admin/diagnostico');
+    await router.push('/admin/estructura');
+    expect(router.currentRoute.value.path).toBe('/admin/estructura');
+    await router.push('/admin/usuarios');
+    expect(router.currentRoute.value.path).toBe('/admin/usuarios');
+    await router.push('/admin/junta');
+    expect(router.currentRoute.value.path).toBe('/admin/junta');
+  });
 });

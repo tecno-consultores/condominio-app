@@ -171,12 +171,13 @@ Siguiendo el estándar de calidad corporativo **QA Nivel 11X**, ningún servicio
    docker compose exec -e BOOTSTRAP_ADMIN_PASSWORD="CHANGE_ME_CONTRASENA_SEGURA_MIN_12" api \
      python -m src.bootstrap \
        --condominio-id 1 \
-       --nombre "Presidente Junta Inicial" \
+       --nombre "Administrador Técnico Inicial" \
        --cedula "V-00000001" \
-       --correo "presidente@mi-comunidad.com" \
+       --correo "admin@mi-comunidad.com" \
        --telefono "+584120000000" \
-       --rol PRESIDENTE
+       --rol ADMINISTRADOR
    ```
+   > **Rol Técnico `ADMINISTRADOR` (Día 0):** No requiere asignación de inmueble (`ContratoOcupacion`), no participa en votaciones LPH y es el único perfil autorizado para abrir `/admin/diagnostico` y descargar el paquete de logs/diagnóstico de soporte. Si necesita crear adicionalmente una cuenta inicial de `PRESIDENTE`, ejecute `bootstrap` nuevamente con `--rol PRESIDENTE` o promueva un propietario desde `/admin/usuarios`.
 5. Compruebe la salud y conectividad de todos los servicios (API, Frontend Nginx y Worker `QA-HEALTH-01`):
    ```bash
    curl -i http://127.0.0.1:8080/health
@@ -350,6 +351,10 @@ El repositorio incluye herramientas automáticas de mantenimiento:
   ./scripts/verificar-secretos.sh
   ```
   Certifica que no existan puertos innecesarios expuestos ni secretos confidenciales expuestos en el código fuente.
+- **Panel de Diagnóstico y Descarga de Paquete de Soporte (Exclusivo `ADMINISTRADOR`, sin SIEM):**
+  - **Ruta en el Sistema:** Menú Lateral $\rightarrow$ **Administración** $\rightarrow$ **Diagnóstico y Logs** (`/admin/diagnostico`).
+  - **Alcance:** Muestra en vivo el estado y latencia de los `6` componentes del despliegue (**API FastAPI**, **Worker Asíncrono**, **PostgreSQL 17**, **KeyDB**, **MinIO S3** y **Frontend SPA / Nginx**), junto con la vista previa sanitizada de los últimos registros `INFO+` (`500` líneas por defecto, configurable entre `50` y `2000`).
+  - **Descarga 1-Click (`.zip` / `.tar.gz`):** Permite descargar un archivo comprimido sanitizado (`metadata.json`, `components/components_status.json`, `backend/api_logs.log`, `worker/worker_logs.log` y `frontend/ui_logs.json`) donde todas las contraseñas, tokens JWT, cookies y credenciales en URLs son redactadas automáticamente (`[REDACTED]`). Ningún otro rol (incluyendo `PRESIDENTE`) puede ver esta pantalla ni invocar `/api/sistema/diagnostico/resumen` o `/api/sistema/diagnostico/paquete` (`HTTP 403`).
 
 ---
 

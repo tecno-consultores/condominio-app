@@ -15,10 +15,19 @@ describe('Catálogo compartido de navegación RBAC (navigationCatalog.ts)', () =
 
     const presSections = getVisibleNavigationSections('PRESIDENTE');
     const presIds = presSections.flatMap((s) => s.links.map((l) => l.id));
-    expect(presIds).toHaveLength(NAVIGATION_LINKS.length);
+    expect(presIds).toHaveLength(NAVIGATION_LINKS.length - 1);
+    expect(presIds).not.toContain('side-diagnostico');
+
+    const adminSections = getVisibleNavigationSections('ADMINISTRADOR');
+    const adminIds = adminSections.flatMap((s) => s.links.map((l) => l.id));
+    expect(adminIds).toContain('side-diagnostico');
+    expect(adminIds).toContain('side-estructura');
+    expect(adminIds).toContain('side-usuarios');
+    expect(adminIds).toContain('side-junta');
 
     const anonSections = getVisibleNavigationSections(null);
     const anonIds = anonSections.flatMap((s) => s.links.map((l) => l.id));
     expect(anonIds).not.toContain('side-junta');
+    expect(anonIds).not.toContain('side-diagnostico');
   });
 });

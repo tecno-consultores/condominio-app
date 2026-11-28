@@ -9,6 +9,7 @@ export interface ScreenHelpData {
 }
 
 export type RolUsuarioAyuda =
+  | 'ADMINISTRADOR'
   | 'PROPIETARIO'
   | 'INQUILINO'
   | 'CONSERJE'
@@ -468,6 +469,22 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
         tips: [
           'Por disposición legal, sólo los copropietarios con contrato activo de PROPIETARIO pueden integrar la Junta de Condominio.',
           'El sistema adapta automáticamente los permisos y menús según el cargo asignado.',
+        ],
+      };
+
+    case '/admin/diagnostico':
+      return {
+        title: 'Diagnóstico del Sistema y Paquete de Soporte',
+        purpose:
+          'Panel exclusivo del rol técnico ADMINISTRADOR para verificar la salud en vivo de todos los componentes y descargar un paquete sanitizado de logs (.zip o .tar.gz).',
+        steps: [
+          'Revise la tabla de componentes (API FastAPI, Worker, PostgreSQL 17, KeyDB, MinIO y Nginx) y pulse Refrescar para actualizar las sondas.',
+          'Seleccione el formato del archivo (.zip o .tar.gz), el límite de líneas por componente (por defecto 500 INFO+) y añada notas opcionales.',
+          'Pulse "Descargar Paquete de Diagnóstico" para obtener el archivo listo para soporte técnico sin contraseñas ni tokens expuestos.',
+        ],
+        tips: [
+          'Todas las contraseñas, tokens JWT, cookies y credenciales en URLs se redactan automáticamente antes de empaquetar el archivo.',
+          'El acceso y la descarga están restringidos estrictamente al rol ADMINISTRADOR aprovisionado en Día 0.',
         ],
       };
 

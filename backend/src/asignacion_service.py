@@ -118,12 +118,17 @@ def _validar_jerarquia_directiva_asignacion(
     objetivo: Usuario,
     rol_destino: str,
 ) -> None:
-    if getattr(usuario_actual, "rol", "") == "PRESIDENTE":
+    if getattr(objetivo, "rol", "") == "ADMINISTRADOR":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No se permite modificar cuentas con rol técnico ADMINISTRADOR desde la gestión vecinal.",
+        )
+    if getattr(usuario_actual, "rol", "") in {"ADMINISTRADOR", "PRESIDENTE"}:
         return
     if rol_destino == "PRESIDENTE" or getattr(objetivo, "rol", "") == "PRESIDENTE":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Solo el Presidente puede asignar o modificar el cargo de Presidente.",
+            detail="Solo el Presidente o Administrador puede asignar o modificar el cargo de Presidente.",
         )
 
 

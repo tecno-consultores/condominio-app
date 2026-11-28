@@ -256,4 +256,24 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
     expect(await mobileActor.asks(IsElementVisible.matching('#mobile-nav-drawer'))).toBe(true);
     await assertOpenModalLightAndDark(mobileActor, '#mobile-nav-drawer');
   });
+
+  test('6. Hito 27: Vista /admin/diagnostico exclusiva de ADMINISTRADOR cumple WCAG 2.1 AA, cero overflow y bloquea a PRESIDENTE', async ({
+    page,
+  }) => {
+    await installCondominioApiMock(page, { initialProfile: 'PRESIDENTE' });
+    const presidente = Actor.named('DiagDeniedPresidente').whoCan(BrowseTheWeb.using(page));
+    await presidente.attemptsTo(NavigateTo.path('/admin/diagnostico'));
+    expect(await presidente.asks(CurrentPathname.value())).toBe('/dashboard');
+
+    await installCondominioApiMock(page, { initialProfile: 'ADMINISTRADOR' });
+    const admin = Actor.named('A11yAdministrador').whoCan(BrowseTheWeb.using(page));
+    await assertViewA11yAndOverflow(admin, '/admin/diagnostico');
+    expect(await admin.asks(IsElementVisible.matching('#table-components-status'))).toBe(true);
+    expect(await admin.asks(ElementCount.matching('#table-components-status tbody tr'))).toBe(6);
+
+    await page.fill('#textarea-operator-notes', 'Verificación E2E de paquete de soporte');
+    await page.click('#btn-download-support-bundle');
+    await expect(page.locator('#diag-bundle-success')).toBeVisible();
+    await expect(page.locator('#diag-bundle-summary')).toContainText('worker/worker_logs.log');
+  });
 });

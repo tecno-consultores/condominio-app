@@ -537,6 +537,11 @@ async def votar_en_consulta(
 ) -> ReciboVotoResponse:
     """Registra el voto inmutable de una unidad ponderado por su alícuota y emite recibo HMAC-SHA256."""
     verificar_usuario_activo(usuario)
+    if getattr(usuario, "rol", "") == "ADMINISTRADOR":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="El rol técnico ADMINISTRADOR no tiene derecho a voto en Cartas Consulta LPH.",
+        )
 
     consulta = await _validar_consulta_abierta_en_plazo(db, consulta_id)
     opcion = await _obtener_opcion_consulta_o_404(db, consulta_id, datos.opcion_id)

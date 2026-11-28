@@ -4,6 +4,7 @@
 import { vi } from 'vitest';
 
 const appMock = {
+  config: {} as { errorHandler?: (err: unknown, instance: unknown, info: string) => void },
   use: vi.fn(),
   mount: vi.fn(),
 };
@@ -13,6 +14,7 @@ const createAppMock = vi.fn(() => appMock);
 const createPiniaMock = vi.fn(() => ({ __pinia: true }));
 const initThemeModeMock = vi.fn();
 const buildAppRouterMock = vi.fn(() => ({ __router: true }));
+const captureVueAppErrorMock = vi.fn();
 
 vi.mock('vue', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue')>();
@@ -38,12 +40,16 @@ vi.mock('./composables/useThemeMode', () => ({
   initThemeMode: initThemeModeMock,
 }));
 
+vi.mock('./composables/useDiagnosticsCollector', () => ({
+  captureVueAppError: captureVueAppErrorMock,
+}));
+
 vi.mock('./router', () => ({
   buildAppRouter: buildAppRouterMock,
 }));
 
 describe('main.ts', () => {
-  it('inicializa el tema, registra Pinia/Router y monta la aplicación en #app', async () => {
+  it('inicializa el tema, registra Pinia/Router, conecta errorHandler y monta la aplicación en #app', async () => {
     vi.resetModules();
     await import('./main');
 
@@ -51,6 +57,9 @@ describe('main.ts', () => {
     expect(createAppMock).toHaveBeenCalledTimes(1);
     expect(createPiniaMock).toHaveBeenCalledTimes(1);
     expect(buildAppRouterMock).toHaveBeenCalledTimes(1);
+    expect(typeof appMock.config.errorHandler).toBe('function');
+    appMock.config.errorHandler?.(new Error('boom'), null, 'render');
+    expect(captureVueAppErrorMock).toHaveBeenCalledWith(expect.any(Error), 'render');
     expect(appMock.use).toHaveBeenCalledTimes(2);
     expect(appMock.mount).toHaveBeenCalledWith('#app');
   });

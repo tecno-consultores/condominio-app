@@ -24,7 +24,8 @@ import httpx
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.database import AsyncSessionLocal
+from src.database import DEFAULT_CONDOMINIO_ID, AsyncSessionLocal
+from src.diagnostico_service import instalar_handler_logs_worker, volcar_telemetria_worker_keydb
 from src.realtime_pubsub import build_realtime_event_from_dict, publish_realtime_event
 from src.redis_client import get_redis_client
 from src.security import validate_production_security_settings
@@ -387,11 +388,23 @@ def _alcanzo_max_ticks(ticks: int, max_ticks: int | None) -> bool:
     return max_ticks is not None and ticks >= max_ticks
 
 
+async def _publicar_telemetria_worker_tick(
+    redis_getter: Callable[[], Any] | None,
+    tareas_saludables: bool,
+) -> None:
+    redis_fn = redis_getter or get_redis_client
+    client: Any = None
+    with contextlib.suppress(RedisError, OSError, RuntimeError, AttributeError, TypeError):
+        client = redis_fn()
+    await volcar_telemetria_worker_keydb(client, DEFAULT_CONDOMINIO_ID, tareas_saludables)
+
+
 async def _supervisar_ciclo_worker(
     cfg: WorkerSettings,
     evento_parada: asyncio.Event,
     tasks: dict[str, asyncio.Task[None]],
     max_ticks: int | None,
+    redis_getter: Callable[[], Any] | None = None,
 ) -> int:
     ticks = 0
     while not evento_parada.is_set():
@@ -399,8 +412,10 @@ async def _supervisar_ciclo_worker(
         if not is_supervisor_healthy(tasks):
             logger.error("Supervisor worker detectó estado no saludable.")
             cfg.heartbeat_path.unlink(missing_ok=True)
+            await _publicar_telemetria_worker_tick(redis_getter, False)
             return 1
         write_worker_heartbeat(cfg.heartbeat_path)
+        await _publicar_telemetria_worker_tick(redis_getter, True)
         ticks += 1
         if _alcanzo_max_ticks(ticks, max_ticks):
             break
@@ -418,11 +433,12 @@ async def run_worker_orchestrator(
 ) -> int:
     """Arranca los loops del worker bajo supervisión QA-HEALTH-01 y emite heartbeat físico."""
     validate_production_security_settings()
+    instalar_handler_logs_worker()
     cfg = settings or WorkerSettings.from_env()
     evento_parada = stop_event or asyncio.Event()
     tasks = _crear_tareas_supervisor(cfg, evento_parada, session_factory, redis_getter)
     try:
-        return await _supervisar_ciclo_worker(cfg, evento_parada, tasks, max_ticks)
+        return await _supervisar_ciclo_worker(cfg, evento_parada, tasks, max_ticks, redis_getter)
     finally:
         evento_parada.set()
         await _cancelar_tareas(tasks)

@@ -111,6 +111,10 @@ describe('screenHelpCatalog.ts (Ayuda Contextual Responsiva por Ruta y Rol)', ()
 
     const junta = getScreenHelp('/admin/junta');
     expect(junta.title).toBe('Asignación de Cargos de la Junta de Condominio');
+
+    const diagnostico = getScreenHelp('/admin/diagnostico', 'ADMINISTRADOR');
+    expect(diagnostico.title).toBe('Diagnóstico del Sistema y Paquete de Soporte');
+    expect(diagnostico.purpose).toContain('ADMINISTRADOR');
   });
 
   it('retorna la ayuda fallback ante rutas desconocidas o vacías', () => {

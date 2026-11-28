@@ -22,10 +22,11 @@ const EXPECTED_NAV_ICON_KEYS: readonly NavIconKey[] = [
   'building',
   'user-check',
   'award',
+  'activity',
 ];
 
 describe('navIcons', () => {
-  it('expone trazados SVG válidos no vacíos para las 18 claves del catálogo', () => {
+  it('expone trazados SVG válidos no vacíos para las 19 claves del catálogo', () => {
     const keys = Object.keys(NAV_ICON_PATHS).sort();
     expect(keys).toEqual([...EXPECTED_NAV_ICON_KEYS].sort());
     for (const key of EXPECTED_NAV_ICON_KEYS) {

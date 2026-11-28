@@ -44,6 +44,7 @@ function runRegisteredResetters(): void {
 }
 
 export type RolUsuario =
+  | 'ADMINISTRADOR'
   | 'FANTASMA'
   | 'PROPIETARIO'
   | 'INQUILINO'

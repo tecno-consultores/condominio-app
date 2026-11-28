@@ -19,7 +19,8 @@ export type NavIconKey =
   | 'clipboard-check'
   | 'building'
   | 'user-check'
-  | 'award';
+  | 'award'
+  | 'activity';
 
 export const NAV_ICON_PATHS: Record<NavIconKey, readonly string[]> = {
   home: ['M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V9.5Z'],
@@ -92,4 +93,5 @@ export const NAV_ICON_PATHS: Record<NavIconKey, readonly string[]> = {
     'm17 11 2 2 4-4',
   ],
   award: ['M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', 'm9 14-1 7 4-2 4 2-1-7'],
+  activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
 };
