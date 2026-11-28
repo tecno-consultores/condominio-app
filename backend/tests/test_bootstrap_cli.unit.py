@@ -1392,10 +1392,32 @@ async def test_bootstrap_rol_administrador_sin_inmueble_ni_contrato_voto() -> No
             session_factory=factory,
             target_engine=engine,
         )
+        assert res_con_unidad.status == "updated"
         assert res_con_unidad.rol == "ADMINISTRADOR"
         assert res_con_unidad.unidad_id is not None
 
+        res_repetido = await bootstrap_initial_admin(
+            BootstrapConfig(
+                condominio_id=1,
+                nombre="Administrador Técnico Día 0",
+                cedula="V-00000900",
+                correo="admin.dia0@condominio.test",
+                telefono="+584120000900",
+                password="ClaveSeguraAdminDia02026!",
+                rol="ADMINISTRADOR",
+                estructura_nombre="Torre Inicial",
+                unidad_inicial="A-101",
+            ),
+            session_factory=factory,
+            target_engine=engine,
+        )
+        assert res_repetido.status == "unchanged"
+        assert res_repetido.unidad_id == res_con_unidad.unidad_id
+
         async with factory() as session:
+            unidad_persistida = await session.get(Unidad, res_con_unidad.unidad_id)
+            assert unidad_persistida is not None
+            assert unidad_persistida.identificador == "A-101"
             contratos = (
                 (
                     await session.execute(

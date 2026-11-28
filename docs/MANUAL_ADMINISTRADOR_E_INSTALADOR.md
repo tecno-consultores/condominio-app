@@ -130,12 +130,13 @@ BACKUP_PASSPHRASE=
 
 # Bootstrap Inicial Día 0 (opcional)
 BOOTSTRAP_CONDOMINIO_ID=1
-BOOTSTRAP_ADMIN_NOMBRE="Presidente Junta Inicial"
+BOOTSTRAP_ADMIN_NOMBRE="Administrador Técnico Día 0"
 BOOTSTRAP_ADMIN_CEDULA="V-00000001"
 BOOTSTRAP_ADMIN_CORREO=
 BOOTSTRAP_ADMIN_TELEFONO="+584120000000"
 BOOTSTRAP_ADMIN_PASSWORD=
-BOOTSTRAP_ADMIN_ROL=PRESIDENTE
+BOOTSTRAP_ADMIN_ROL=ADMINISTRADOR
+FRONTEND_HEALTH_URL=http://frontend:8080/nginx-health
 ```
 
 > [!IMPORTANT]
@@ -166,7 +167,7 @@ Siguiendo el estándar de calidad corporativo **QA Nivel 11X**, ningún servicio
    ```bash
    docker compose exec api alembic upgrade head
    ```
-4. Inicialice de forma idempotente el primer usuario administrativo ("Día 0", rol `PRESIDENTE`) evitando pasar la contraseña por argumentos de línea de comandos:
+4. Inicialice de forma idempotente el primer usuario técnico administrativo ("Día 0", rol `ADMINISTRADOR`) evitando pasar la contraseña por argumentos de línea de comandos:
    ```bash
    docker compose exec -e BOOTSTRAP_ADMIN_PASSWORD="CHANGE_ME_CONTRASENA_SEGURA_MIN_12" api \
      python -m src.bootstrap \

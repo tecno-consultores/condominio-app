@@ -297,4 +297,46 @@ describe('AdminDiagnosticsView.vue (Exclusivo ADMINISTRADOR, sin SIEM, WCAG 2.2 
       'Empaquetando y sanitizando...',
     );
   });
+
+  it('deduplica eventos frontend locales ya sincronizados en KeyDB y rota Idempotency-Key al editar', async () => {
+    const store = useDiagnosticsStore();
+    vi.spyOn(store, 'fetchResumen').mockImplementation(async () => {
+      store.resumen = SAMPLE_RESUMEN;
+      return SAMPLE_RESUMEN;
+    });
+    const bundleSpy = vi.spyOn(store, 'generarPaqueteSoporte').mockImplementation(async () => {
+      store.lastBundleResult = SAMPLE_BUNDLE;
+      return SAMPLE_BUNDLE;
+    });
+    vi.spyOn(diagnosticsStoreModule, 'triggerBinaryBlobDownload').mockReturnValue(true);
+
+    // Simula un evento local idéntico al ya presente en SAMPLE_RESUMEN.eventos_frontend_recientes
+    const dupEvent = pushDiagnosticEvent({
+      categoria: 'HTTP_ERROR',
+      mensaje: 'HTTP 500 en /api/finanzas/resumen',
+      ruta: '/dashboard',
+    });
+    dupEvent.timestamp = '2026-11-28T14:55:00Z';
+
+    const wrapper = mount(AdminDiagnosticsView);
+    await flushPromises();
+
+    // No debe doble-contar el evento duplicado en el KPI ni repetirlo en la vista previa
+    expect(wrapper.find('#kpi-frontend-events').text()).toBe('2');
+    await wrapper.find('#tab-log-frontend').trigger('click');
+    const lines = wrapper.find('#diag-log-output').text().split('\n');
+    expect(lines.filter((l) => l.includes('HTTP 500 en /api/finanzas/resumen'))).toHaveLength(1);
+
+    // Cambiar formato o líneas rota el Idempotency-Key para evitar colisiones 409
+    await wrapper.find('#form-support-bundle').trigger('submit');
+    await flushPromises();
+    const firstKey = bundleSpy.mock.calls[0]?.[1];
+    await wrapper.find('#radio-format-targz').setValue();
+    await wrapper.find('#form-support-bundle').trigger('submit');
+    await flushPromises();
+    const secondKey = bundleSpy.mock.calls[1]?.[1];
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
+  });
 });

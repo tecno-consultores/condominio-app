@@ -435,6 +435,12 @@ async def run_worker_orchestrator(
     validate_production_security_settings()
     instalar_handler_logs_worker()
     cfg = settings or WorkerSettings.from_env()
+    logger.info(
+        "Supervisor worker iniciado (poll=%.1fs, media_enabled=%s, smtp_enabled=%s).",
+        cfg.poll_seconds,
+        cfg.media_enabled,
+        cfg.smtp_enabled,
+    )
     evento_parada = stop_event or asyncio.Event()
     tasks = _crear_tareas_supervisor(cfg, evento_parada, session_factory, redis_getter)
     try:

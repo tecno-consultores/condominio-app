@@ -24,8 +24,8 @@ from src.diagnostico_sanitizador import (
     construir_nombre_y_mime_paquete,
     crear_archivo_targz_bytes,
     crear_archivo_zip_bytes,
+    redactar_estructura_diagnostico,
     redactar_texto_diagnostico,
-    sanitizar_mapa_archivos,
 )
 from src.diagnostico_sondas import (
     APP_VERSION,
@@ -65,6 +65,8 @@ WORKER_HEARTBEAT_TTL_SECONDS = 180
 _API_STARTED_AT = time.monotonic()
 _API_LOG_RING_BUFFER: deque[str] = deque(maxlen=MAX_DIAGNOSTIC_LOG_LINES)
 _API_HANDLER_INSTALLED = False
+_API_LOG_HANDLER: _ApiDiagnosticLogHandler | None = None
+_UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn.error", "uvicorn.access")
 
 _WORKER_PENDING_LOGS: deque[str] = deque(maxlen=WORKER_LOG_RING_SIZE)
 _WORKER_HANDLER_INSTALLED = False
@@ -126,22 +128,41 @@ class _WorkerDiagnosticLogHandler(logging.Handler):
             _WORKER_PENDING_LOGS.append(linea)
 
 
+def _asegurar_nivel_info(target_logger: logging.Logger) -> None:
+    """Ajusta el umbral del logger a INFO si está en NOTSET o superior a INFO (evita pérdida de INFO)."""
+    if target_logger.level == logging.NOTSET or target_logger.level > logging.INFO:
+        target_logger.setLevel(logging.INFO)
+
+
+def _vincular_loggers_uvicorn(handler: logging.Handler) -> None:
+    """Adjunta el colector a loggers uvicorn cuando no propagan al logger raíz."""
+    for nombre in _UVICORN_LOGGERS:
+        uv_logger = logging.getLogger(nombre)
+        if not uv_logger.propagate and handler not in uv_logger.handlers:
+            uv_logger.addHandler(handler)
+
+
 def instalar_handler_logs_api() -> None:
-    """Instala de forma idempotente el colector circular INFO+ en el logger raíz de la API."""
-    global _API_HANDLER_INSTALLED
-    if _API_HANDLER_INSTALLED:
-        return
-    logging.getLogger().addHandler(_ApiDiagnosticLogHandler())
-    _API_HANDLER_INSTALLED = True
-    registrar_linea_log_api("INFO", "condominio.diagnostico", "Colector circular INFO+ de API inicializado.")
+    """Instala de forma idempotente el colector circular INFO+ en el logger raíz y loggers uvicorn."""
+    global _API_HANDLER_INSTALLED, _API_LOG_HANDLER
+    root = logging.getLogger()
+    _asegurar_nivel_info(root)
+    if not _API_HANDLER_INSTALLED or _API_LOG_HANDLER is None:
+        _API_LOG_HANDLER = _ApiDiagnosticLogHandler()
+        root.addHandler(_API_LOG_HANDLER)
+        _API_HANDLER_INSTALLED = True
+        registrar_linea_log_api("INFO", "condominio.diagnostico", "Colector circular INFO+ de API inicializado.")
+    _vincular_loggers_uvicorn(_API_LOG_HANDLER)
 
 
 def instalar_handler_logs_worker() -> None:
     """Instala de forma idempotente el colector circular INFO+ en el logger raíz del Worker."""
     global _WORKER_HANDLER_INSTALLED
+    root = logging.getLogger()
+    _asegurar_nivel_info(root)
     if _WORKER_HANDLER_INSTALLED:
         return
-    logging.getLogger().addHandler(_WorkerDiagnosticLogHandler())
+    root.addHandler(_WorkerDiagnosticLogHandler())
     _WORKER_HANDLER_INSTALLED = True
 
 
@@ -367,23 +388,25 @@ def _huella_evento_ui(ev: dict[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
-def _preparar_candidatos_frontend(
+def _sanitizar_candidatos_frontend(
     eventos_navegador: list[UiEventoDiagnosticoRequest],
     eventos_keydb: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    desde_nav = [{**item.model_dump(), "origen": "navegador"} for item in eventos_navegador]
-    desde_kdb = [{**item, "origen": item.get("origen", "keydb")} for item in eventos_keydb]
-    return [*desde_nav, *desde_kdb]
+) -> tuple[list[dict[str, Any]], int]:
+    crudos = [
+        *({**item.model_dump(), "origen": "navegador"} for item in eventos_navegador),
+        *({**item, "origen": item.get("origen", "keydb")} for item in eventos_keydb),
+    ]
+    limpios, redactados = redactar_estructura_diagnostico(crudos)
+    return list(limpios), redactados
 
 
-def _combinar_eventos_frontend(
-    eventos_navegador: list[UiEventoDiagnosticoRequest],
-    eventos_keydb: list[dict[str, Any]],
+def _deduplicar_eventos_frontend(
+    candidatos: list[dict[str, Any]],
     limite: int,
 ) -> list[dict[str, Any]]:
     combinados: list[dict[str, Any]] = []
     vistos: set[tuple[str, str, str, str]] = set()
-    for ev in _preparar_candidatos_frontend(eventos_navegador, eventos_keydb):
+    for ev in candidatos:
         huella = _huella_evento_ui(ev)
         if huella in vistos:
             continue
@@ -392,6 +415,15 @@ def _combinar_eventos_frontend(
         if len(combinados) >= limite:
             break
     return combinados
+
+
+def _combinar_eventos_frontend(
+    eventos_navegador: list[UiEventoDiagnosticoRequest],
+    eventos_keydb: list[dict[str, Any]],
+    limite: int,
+) -> list[dict[str, Any]]:
+    candidatos, _ = _sanitizar_candidatos_frontend(eventos_navegador, eventos_keydb)
+    return _deduplicar_eventos_frontend(candidatos, limite)
 
 
 def _armar_archivos_paquete(
@@ -403,6 +435,7 @@ def _armar_archivos_paquete(
     logs_api: list[str],
     logs_worker: list[str],
     eventos_frontend: list[dict[str, Any]],
+    secretos_redactados: int = 0,
 ) -> dict[str, str]:
     ahora_iso = datetime.now(UTC).isoformat()
     api_texto = (
@@ -415,6 +448,10 @@ def _armar_archivos_paquete(
         if logs_worker
         else f"{ahora_iso} [INFO] condominio.worker: Sin líneas recientes reportadas en KeyDB."
     )
+    notas_limpias, _ = redactar_texto_diagnostico((solicitud.notas_operador or "").strip())
+    correo_limpio, _ = redactar_texto_diagnostico(str(usuario.correo))
+    estado_componentes, _ = redactar_estructura_diagnostico([c.model_dump() for c in componentes])
+    eventos_limpios, _ = redactar_estructura_diagnostico(eventos_frontend)
     metadatos = {
         "producto": "Condominio App",
         "version": APP_VERSION,
@@ -422,25 +459,25 @@ def _armar_archivos_paquete(
         "generado_en": ahora_iso,
         "condominio_id": condominio_id,
         "solicitado_por_rol": usuario.rol,
-        "solicitado_por_correo": usuario.correo,
+        "solicitado_por_correo": correo_limpio,
         "plataforma": platform.platform(),
         "python_version": platform.python_version(),
         "limite_lineas_por_componente": solicitud.limite_lineas,
-        "notas_operador": (solicitud.notas_operador or "").strip(),
+        "notas_operador": notas_limpias,
         "estado_general": evaluar_estado_global(componentes),
+        "secretos_redactados": secretos_redactados,
         "conteos": {
             "api_logs": len(logs_api),
             "worker_logs": len(logs_worker),
-            "frontend_eventos": len(eventos_frontend),
+            "frontend_eventos": len(eventos_limpios),
         },
     }
-    estado_componentes = [c.model_dump() for c in componentes]
     return {
         "metadata.json": json.dumps(metadatos, indent=2, ensure_ascii=False),
         "components/components_status.json": json.dumps(estado_componentes, indent=2, ensure_ascii=False),
         "backend/api_logs.log": api_texto,
         "worker/worker_logs.log": worker_texto,
-        "frontend/ui_logs.json": json.dumps(eventos_frontend, indent=2, ensure_ascii=False),
+        "frontend/ui_logs.json": json.dumps(eventos_limpios, indent=2, ensure_ascii=False),
     }
 
 
@@ -459,21 +496,23 @@ async def construir_paquete_soporte(
         condo_id,
         solicitud.limite_lineas,
     )
-    eventos_combinados = _combinar_eventos_frontend(
-        solicitud.eventos_frontend,
-        eventos_keydb,
-        solicitud.limite_lineas,
-    )
-    crudos = _armar_archivos_paquete(
+    candidatos_ui, cnt_ui = _sanitizar_candidatos_frontend(solicitud.eventos_frontend, eventos_keydb)
+    eventos_combinados = _deduplicar_eventos_frontend(candidatos_ui, solicitud.limite_lineas)
+    logs_api_limpios, cnt_api = redactar_estructura_diagnostico(logs_api)
+    logs_worker_limpios, cnt_worker = redactar_estructura_diagnostico(logs_worker)
+    _, cnt_notas = redactar_texto_diagnostico((solicitud.notas_operador or "").strip())
+    _, cnt_comps = redactar_estructura_diagnostico([c.model_dump() for c in componentes])
+    redactados = cnt_ui + cnt_api + cnt_worker + cnt_notas + cnt_comps
+    limpios = _armar_archivos_paquete(
         condominio_id=condo_id,
         usuario=usuario,
         solicitud=solicitud,
         componentes=componentes,
-        logs_api=logs_api,
-        logs_worker=logs_worker,
+        logs_api=list(logs_api_limpios),
+        logs_worker=list(logs_worker_limpios),
         eventos_frontend=eventos_combinados,
+        secretos_redactados=redactados,
     )
-    limpios, redactados = sanitizar_mapa_archivos(crudos)
     momento = datetime.now(UTC)
     filename, content_type = construir_nombre_y_mime_paquete(solicitud.formato, momento)
     archivo_bytes = (

@@ -37,6 +37,7 @@ from src.diagnostico_sanitizador import (
     construir_nombre_y_mime_paquete,
     crear_archivo_targz_bytes,
     crear_archivo_zip_bytes,
+    redactar_estructura_diagnostico,
     redactar_texto_diagnostico,
     sanitizar_mapa_archivos,
 )
@@ -307,6 +308,17 @@ def test_sanitizador_expurga_todos_los_patrones_y_literales(monkeypatch: pytest.
         1,
     )
 
+    # Extracción de contraseñas embebidas en DSNs (ADMIN_DATABASE_URL / REDIS_URL) aun sin POSTGRES_PASSWORD
+    monkeypatch.setenv("ADMIN_DATABASE_URL", "postgresql+asyncpg://admin:FakeDsn%40Pass99@postgres:5432/condo")
+    monkeypatch.setenv("REDIS_URL", "redis://:FakeKeydbBare77@keydb:6379/0")
+    monkeypatch.setenv("DATABASE_URL", "http://[invalid-ipv6")
+    dsn_limpio, dsn_cnt = redactar_texto_diagnostico("Fuga bare FakeDsn@Pass99 y FakeDsn%40Pass99 y FakeKeydbBare77")
+    assert dsn_limpio == "Fuga bare [REDACTED] y [REDACTED] y [REDACTED]"
+    assert dsn_cnt == 3
+    monkeypatch.delenv("ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
     monkeypatch.setenv("SECRET_KEY", "fake-super-secret-master-key-12345")
     monkeypatch.delenv("KEYDB_PASSWORD", raising=False)
     fake_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkB0ZXN0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
@@ -349,6 +361,78 @@ def test_sanitizador_expurga_todos_los_patrones_y_literales(monkeypatch: pytest.
     assert "minio_root_password=[REDACTED]" in limpio
     assert "smtp_password: [REDACTED]" in limpio
     assert "short: xy" in limpio
+
+    # Idempotencia estricta: una segunda pasada sobre texto ya redactado no debe sumar falsos positivos
+    limpio_2, conteo_2 = redactar_texto_diagnostico(limpio, secretos_extra=("fake-extra-token-77", "xy"))
+    assert limpio_2 == limpio
+    assert conteo_2 == 0
+
+    # Query-strings sensibles (?token=, &api_key=), cookies con comillas y sanitización estructural JSON-safe
+    url_q, cnt_q = redactar_texto_diagnostico("GET /ws?token=tok_q_1&api_key=key_q_2#frag")
+    assert url_q == "GET /ws?token=[REDACTED]&api_key=[REDACTED]#frag"
+    assert cnt_q == 2
+    assert redactar_texto_diagnostico(url_q) == (url_q, 0)
+
+    cookie_q, cnt_cq = redactar_texto_diagnostico('Set-Cookie: sid="quoted_secret"; HttpOnly | ok')
+    assert cookie_q == "Set-Cookie: [REDACTED] | ok"
+    assert cnt_cq == 1
+    assert redactar_texto_diagnostico(cookie_q) == (cookie_q, 0)
+
+    estruct_limpia, cnt_est = redactar_estructura_diagnostico(
+        {
+            "password": "raw-pwd-val",
+            "token": "[REDACTED]",
+            "secret": "",
+            "nota": 'Error con Cookie: sid="abc_999" y Bearer tok_abc',
+            "items": [{"api_key": "raw-api-k", "ok": 42, "flag": True}],
+        }
+    )
+    assert cnt_est == 4
+    assert estruct_limpia == {
+        "password": "[REDACTED]",
+        "token": "[REDACTED]",
+        "secret": "",
+        "nota": "Error con Cookie: [REDACTED]",
+        "items": [{"api_key": "[REDACTED]", "ok": 42, "flag": True}],
+    }
+    assert redactar_estructura_diagnostico(estruct_limpia) == (estruct_limpia, 0)
+
+    # Oráculo completo de claves sensibles JSON en redactar_estructura_diagnostico (case-insensitive)
+    for clave_sensible in (
+        "password",
+        "passwd",
+        "passphrase",
+        "password_hash",
+        "password_temporal",
+        "nueva_password",
+        "password_actual",
+        "secret",
+        "secret_key",
+        "api_key",
+        "apikey",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "csrf_token",
+        "x-csrf-token",
+        "metrics_auth_token",
+        "private_key",
+        "minio_root_password",
+        "keydb_password",
+        "postgres_password",
+        "postgres_app_password",
+        "smtp_password",
+        "backup_passphrase",
+        "bootstrap_admin_password",
+        "token",
+    ):
+        res_k, cnt_k = redactar_estructura_diagnostico({clave_sensible.upper(): "raw-val-123"})
+        assert res_k == {clave_sensible.upper(): "[REDACTED]"}
+        assert cnt_k == 1
+        assert redactar_estructura_diagnostico({clave_sensible: "[REDACTED_JWT]"}) == (
+            {clave_sensible: "[REDACTED_JWT]"},
+            0,
+        )
 
 
 def test_sanitizador_mapa_y_archivos_zip_y_targz() -> None:
@@ -410,26 +494,61 @@ def test_handlers_logs_api_y_worker_capturan_info_y_ignoran_errores_formato(monk
     assert HTTP_PROBE_TIMEOUT_SECONDS == 2.0
 
     monkeypatch.setattr(diag_svc, "_API_HANDLER_INSTALLED", False)
+    monkeypatch.setattr(diag_svc, "_API_LOG_HANDLER", None)
     monkeypatch.setattr(diag_svc, "_WORKER_HANDLER_INSTALLED", False)
     root_logger = logging.getLogger()
     prev_handlers = list(root_logger.handlers)
+    prev_level = root_logger.level
+    uv_access = logging.getLogger("uvicorn.access")
+    uv_error = logging.getLogger("uvicorn.error")
+    prev_uv_access = (list(uv_access.handlers), uv_access.propagate, uv_access.level)
+    prev_uv_error = (list(uv_error.handlers), uv_error.propagate, uv_error.level)
     try:
+        root_logger.setLevel(logging.WARNING)
+        uv_access.propagate = False
+        uv_access.setLevel(logging.INFO)
+        uv_error.propagate = False
+        uv_error.setLevel(logging.INFO)
         base_count = len(root_logger.handlers)
         instalar_handler_logs_api()
         assert diag_svc._API_HANDLER_INSTALLED is True
+        assert root_logger.level == logging.INFO
         assert len(root_logger.handlers) == base_count + 1
-        instalar_handler_logs_api()  # Idempotente: no agrega segundo handler
+        instalar_handler_logs_api()  # Idempotente: no agrega segundo handler en raíz ni uvicorn
         assert len(root_logger.handlers) == base_count + 1
+        assert diag_svc._API_LOG_HANDLER in uv_access.handlers
+        assert diag_svc._API_LOG_HANDLER in uv_error.handlers
+        assert uv_access.handlers.count(diag_svc._API_LOG_HANDLER) == 1
 
+        # Verifica captura real vía pipeline logging.getLogger().info() y uvicorn.access (propagate=False)
+        logging.getLogger("src.test_real_info").info("Evento INFO real en API Bearer tok_real_api")
+        uv_access.info("127.0.0.1 - GET /health 200")
+        capturadas_real = obtener_lineas_log_api(20)
+        assert any("Evento INFO real en API Bearer [REDACTED]" in line for line in capturadas_real)
+        assert any("GET /health 200" in line for line in capturadas_real)
+
+        root_logger.setLevel(logging.WARNING)
         instalar_handler_logs_worker()
         assert diag_svc._WORKER_HANDLER_INSTALLED is True
+        assert root_logger.level == logging.INFO
         assert len(root_logger.handlers) == base_count + 2
         instalar_handler_logs_worker()  # Idempotente
         assert len(root_logger.handlers) == base_count + 2
 
+        logging.getLogger("src.test_real_worker").info("Evento INFO real en Worker password=fake-w-real")
+        assert any("Evento INFO real en Worker password=[REDACTED]" in line for line in diag_svc._WORKER_PENDING_LOGS)
+        diag_svc._WORKER_PENDING_LOGS.clear()
+
+        # Preserva DEBUG si ya estaba configurado un nivel más detallado
+        root_logger.setLevel(logging.DEBUG)
+        diag_svc._asegurar_nivel_info(root_logger)
+        assert root_logger.level == logging.DEBUG
+
         lineas_init = obtener_lineas_log_api(10)
-        assert len(lineas_init) == 1
-        assert "[INFO] condominio.diagnostico: Colector circular INFO+ de API inicializado." in lineas_init[0]
+        assert any(
+            "[INFO] condominio.diagnostico: Colector circular INFO+ de API inicializado." in line
+            for line in lineas_init
+        )
 
         handler_api = _ApiDiagnosticLogHandler()
         assert handler_api.level == logging.INFO
@@ -475,6 +594,13 @@ def test_handlers_logs_api_y_worker_capturan_info_y_ignoran_errores_formato(monk
         assert len(obtener_lineas_log_api(MAX_DIAGNOSTIC_LOG_LINES + 500)) <= MAX_DIAGNOSTIC_LOG_LINES
     finally:
         root_logger.handlers[:] = prev_handlers
+        root_logger.setLevel(prev_level)
+        uv_access.handlers[:] = prev_uv_access[0]
+        uv_access.propagate = prev_uv_access[1]
+        uv_access.setLevel(prev_uv_access[2])
+        uv_error.handlers[:] = prev_uv_error[0]
+        uv_error.propagate = prev_uv_error[1]
+        uv_error.setLevel(prev_uv_error[2])
 
 
 @pytest.mark.asyncio
@@ -943,7 +1069,7 @@ async def test_diagnostico_endpoints_exclusivos_administrador_y_paquetes_zip_tar
             "mensaje": "Fallo 500 gestión con Bearer [REDACTED]",
             "ruta": "/dashboard",
             "status_code": 500,
-            "url": "/api/finanzas/resumen?token=fake_tok_ui",
+            "url": "/api/finanzas/resumen?token=[REDACTED]",
             "latencia_ms": 42.5,
             "reportado_por": propietario.correo,
             "rol_origen": "PROPIETARIO",
@@ -1037,19 +1163,26 @@ async def test_diagnostico_endpoints_exclusivos_administrador_y_paquetes_zip_tar
         assert "secreto_ui_987" not in json.dumps(body["eventos_frontend_recientes"])
         assert "secreto_en_api_log" not in json.dumps(body["logs_api_recientes"])
 
-        # ADMINISTRADOR descarga paquete .zip con notas y buffer navegador (con secreto a redactar)
+        # ADMINISTRADOR descarga paquete .zip con notas con Cookie:, buffer duplicado con secreto y JSON válido
         idem_headers = _headers_jwt(admin, idempotency=True)
         payload_zip = {
             "formato": "zip",
             "limite_lineas": 500,
-            "notas_operador": "Incidencia reportada con password=fake-nota-pass",
+            "notas_operador": "Incidencia reportada con password=fake-nota-pass y Cookie: sid=fake-cookie-99",
             "eventos_frontend": [
+                {
+                    "timestamp": "2026-11-28T12:01:00Z",
+                    "categoria": "HTTP_ERROR",
+                    "mensaje": "Fallo 500 gestión con Bearer secreto_ui_987",
+                    "ruta": "/dashboard",
+                    "status_code": 500,
+                },
                 {
                     "timestamp": "2026-11-28T12:02:00Z",
                     "categoria": "VUE_EXCEPTION",
-                    "mensaje": "TypeError en tabla Bearer fake_front_tok",
+                    "mensaje": "TypeError en tabla Bearer fake_front_tok Cookie: session=tok123",
                     "ruta": "/admin/estructura",
-                }
+                },
             ],
         }
         r_zip = await client.post("/api/sistema/diagnostico/paquete", headers=idem_headers, json=payload_zip)
@@ -1060,7 +1193,7 @@ async def test_diagnostico_endpoints_exclusivos_administrador_y_paquetes_zip_tar
         assert data_zip["filename"].endswith(".zip")
         raw_zip = base64.b64decode(data_zip["paquete_base64"])
         assert data_zip["tamano_bytes"] == len(raw_zip)
-        assert data_zip["secretos_redactados"] >= 2
+        assert data_zip["secretos_redactados"] == 5
         assert sorted(data_zip["archivos_incluidos"]) == [
             "backend/api_logs.log",
             "components/components_status.json",
@@ -1073,10 +1206,15 @@ async def test_diagnostico_endpoints_exclusivos_administrador_y_paquetes_zip_tar
             assert meta["solicitado_por_rol"] == "ADMINISTRADOR"
             assert meta["solicitado_por_correo"] == admin.correo
             assert meta["limite_lineas_por_componente"] == 500
+            assert meta["secretos_redactados"] == data_zip["secretos_redactados"]
             assert "fake-nota-pass" not in meta["notas_operador"]
+            assert "fake-cookie-99" not in meta["notas_operador"]
             assert "[REDACTED]" in meta["notas_operador"]
             ui_json = zf.read("frontend/ui_logs.json").decode("utf-8")
+            ui_parsed = json.loads(ui_json)
+            assert len(ui_parsed) == 3  # Deduplicó evento 12:01:00Z pese a tener secreto en navegador vs KeyDB
             assert "fake_front_tok" not in ui_json
+            assert "tok123" not in ui_json
             assert "secreto_ui_987" not in ui_json
             assert "worker: tick ok" in zf.read("worker/worker_logs.log").decode("utf-8")
 

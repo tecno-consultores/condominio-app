@@ -20,6 +20,7 @@ from src.schemas_validators import _validar_correo as _validar_correo
 CorreoValido = Annotated[str, Field(json_schema_extra={"format": "email"}), AfterValidator(_validar_correo)]
 UrlEvidenciaSegura = Annotated[str, Field(min_length=1), AfterValidator(_validar_url_evidencia_segura)]
 EnteroEstricto = Annotated[int, BeforeValidator(_coercer_entero_json_exacto), Field(strict=True)]
+FlotanteEstricto = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 _PeriodoFiscal = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
 _TextoNoVacio = Annotated[str, Field(min_length=1)]
 _MontoUsdPositivo = Annotated[Decimal, Field(gt=0, allow_inf_nan=False, le=Decimal("9999999999.99"))]
@@ -1001,9 +1002,9 @@ class UiEventoDiagnosticoRequest(_SchemaEstricto):
     categoria: CategoriaEventoUi = "HTTP_ERROR"
     mensaje: str = Field(..., min_length=1, max_length=1000)
     ruta: str = Field(default="/", max_length=255)
-    status_code: int | None = Field(default=None, ge=0, le=599)
+    status_code: Annotated[EnteroEstricto, Field(ge=0, le=599)] | None = None
     url: str | None = Field(default=None, max_length=500)
-    latencia_ms: float | None = Field(default=None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+    latencia_ms: Annotated[FlotanteEstricto, Field(ge=0.0, le=600_000.0)] | None = None
 
 
 class UiEventoDiagnosticoResponse(BaseModel):
@@ -1047,7 +1048,7 @@ class DiagnosticoPaqueteRequest(_SchemaEstricto):
     """Solicitud de generación del paquete de diagnóstico sanitizado (.zip o .tar.gz)."""
 
     formato: FormatoPaqueteDiagnostico = "zip"
-    limite_lineas: int = Field(default=500, ge=50, le=2000)
+    limite_lineas: EnteroEstricto = Field(default=500, ge=50, le=2000)
     notas_operador: str | None = Field(default=None, max_length=2000)
     eventos_frontend: list[UiEventoDiagnosticoRequest] = Field(default_factory=list, max_length=500)
 

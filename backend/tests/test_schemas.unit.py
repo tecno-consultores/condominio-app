@@ -1145,3 +1145,36 @@ def test_schemas_validators_exhaustivo_anti_mutacion() -> None:
     )
     with pytest.raises(ValueError, match=r"^El campo codigo no admite valor nulo\.$"):
         sv._validar_nulos_update_complemento(m_none, ("codigo",))
+
+
+def test_esquemas_diagnostico_rechazan_booleanos_y_cadenas_numericas() -> None:
+    """Rechaza bool y str en campos numéricos estrictos de diagnóstico (cumplimiento Schemathesis ST201)."""
+    from pydantic import ValidationError
+
+    from src.schemas import DiagnosticoPaqueteRequest, UiEventoDiagnosticoRequest
+
+    # Acepta int JSON en FlotanteEstricto (0 y 42 son JSON number válidos)
+    ok_ev = UiEventoDiagnosticoRequest(
+        timestamp="2026-11-28T12:00:00Z",
+        mensaje="ok",
+        status_code=200,
+        latencia_ms=0,
+    )
+    assert ok_ev.latencia_ms == 0.0
+
+    for bad_ev in (
+        {"timestamp": "2026-11-28T12:00:00Z", "mensaje": "x", "latencia_ms": False},
+        {"timestamp": "2026-11-28T12:00:00Z", "mensaje": "x", "latencia_ms": True},
+        {"timestamp": "2026-11-28T12:00:00Z", "mensaje": "x", "latencia_ms": "12.5"},
+        {"timestamp": "2026-11-28T12:00:00Z", "mensaje": "x", "status_code": False},
+        {"timestamp": "2026-11-28T12:00:00Z", "mensaje": "x", "status_code": "500"},
+    ):
+        with pytest.raises(ValidationError):
+            UiEventoDiagnosticoRequest.model_validate(bad_ev)
+
+    for bad_pkg in (
+        {"formato": "zip", "limite_lineas": False},
+        {"formato": "zip", "limite_lineas": "500"},
+    ):
+        with pytest.raises(ValidationError):
+            DiagnosticoPaqueteRequest.model_validate(bad_pkg)

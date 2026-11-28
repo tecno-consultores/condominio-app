@@ -208,15 +208,15 @@ async def _obtener_o_crear_estructura(session: AsyncSession, cfg: BootstrapConfi
 async def _asegurar_estructura_y_unidad(
     session: AsyncSession,
     cfg: BootstrapConfig,
-) -> Unidad | None:
+) -> tuple[Unidad | None, bool]:
     if cfg.unidad_inicial is None:
-        return None
+        return None, False
     res_unidad = await session.execute(select(Unidad).where(Unidad.identificador == cfg.unidad_inicial))
     unidad = res_unidad.scalars().first()
     if unidad is not None:
         if unidad.condominio_id != cfg.condominio_id:
             raise ValueError("La unidad inicial pertenece a otro condominio_id.")
-        return unidad
+        return unidad, False
 
     estructura = await _obtener_o_crear_estructura(session, cfg)
     unidad = Unidad(
@@ -229,7 +229,7 @@ async def _asegurar_estructura_y_unidad(
     )
     session.add(unidad)
     await session.flush()
-    return unidad
+    return unidad, True
 
 
 async def _asegurar_contrato_inicial(
@@ -360,14 +360,14 @@ async def _cerrar_transaccion_bootstrap(
 
 async def _persistir_bootstrap(session: AsyncSession, cfg: BootstrapConfig) -> BootstrapResult:
     user, created, changed = await _crear_o_actualizar_usuario(session, cfg)
-    unidad = await _asegurar_estructura_y_unidad(session, cfg)
+    unidad, unidad_creada = await _asegurar_estructura_y_unidad(session, cfg)
     contrato_creado = await _asegurar_contrato_inicial(session, user, unidad, cfg.condominio_id)
 
     usuario_id = user.id
     correo_usuario = user.correo
     rol_usuario = user.rol
     unidad_id = None if unidad is None else unidad.id
-    status_res = await _cerrar_transaccion_bootstrap(session, created, any((changed, contrato_creado)))
+    status_res = await _cerrar_transaccion_bootstrap(session, created, any((changed, unidad_creada, contrato_creado)))
 
     return BootstrapResult(
         status=status_res,

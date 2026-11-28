@@ -53,6 +53,7 @@ services:
     container_name: condominio_ui_e2e
     hostname: ui-e2e
     pull_policy: if_not_present
+    shm_size: "1gb"
     environment:
       TZ: 'America/Caracas'
       PNPM_HOME: /pnpm

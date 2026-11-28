@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores) -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import EmptyStateCard from '../../components/common/EmptyStateCard.vue';
 import SkeletonCard from '../../components/common/SkeletonCard.vue';
 import { useDiagnosticsCollector } from '../../composables/useDiagnosticsCollector';
@@ -70,9 +70,37 @@ const globalBadge = computed(() => {
   return GLOBAL_BADGE_MAP[estado];
 });
 
+function formatFrontendEventLine(ev: {
+  timestamp?: unknown;
+  categoria?: unknown;
+  ruta?: unknown;
+  mensaje?: unknown;
+}): string {
+  const ts = String(ev.timestamp ?? '');
+  const cat = String(ev.categoria ?? 'INFO');
+  const ruta = String(ev.ruta ?? '/');
+  const msg = String(ev.mensaje ?? '');
+  return `${ts} [${cat}] ${ruta}: ${msg}`;
+}
+
+const frontendServerEventKeys = computed<Set<string>>(() => {
+  const serverEvents = diagnosticsStore.resumen?.eventos_frontend_recientes ?? [];
+  return new Set(serverEvents.map((ev) => formatFrontendEventLine(ev)));
+});
+
+const uniqueLocalFrontendCount = computed<number>(() => {
+  let unique = 0;
+  for (const ev of uiDiagnosticBuffer.value) {
+    if (!frontendServerEventKeys.value.has(formatFrontendEventLine(ev))) {
+      unique += 1;
+    }
+  }
+  return unique;
+});
+
 const totalFrontendEvents = computed(() => {
   const serverCount = diagnosticsStore.resumen?.conteo_eventos_frontend ?? 0;
-  return serverCount + uiDiagnosticBuffer.value.length;
+  return serverCount + uniqueLocalFrontendCount.value;
 });
 
 const activeLogLines = computed<string[]>(() => {
@@ -82,17 +110,11 @@ const activeLogLines = computed<string[]>(() => {
   if (activeLogTab.value === 'worker') {
     return diagnosticsStore.resumen?.logs_worker_recientes ?? [];
   }
-  const localLines = uiDiagnosticBuffer.value.map(
-    (ev) => `${ev.timestamp} [${ev.categoria}] ${ev.ruta}: ${ev.mensaje}`,
+  const localLines = uiDiagnosticBuffer.value.map((ev) => formatFrontendEventLine(ev));
+  const serverLines = (diagnosticsStore.resumen?.eventos_frontend_recientes ?? []).map((ev) =>
+    formatFrontendEventLine(ev),
   );
-  const serverLines = (diagnosticsStore.resumen?.eventos_frontend_recientes ?? []).map((ev) => {
-    const ts = String(ev.timestamp ?? '');
-    const cat = String(ev.categoria ?? 'INFO');
-    const ruta = String(ev.ruta ?? '/');
-    const msg = String(ev.mensaje ?? '');
-    return `${ts} [${cat}] ${ruta}: ${msg}`;
-  });
-  return [...localLines, ...serverLines];
+  return Array.from(new Set([...localLines, ...serverLines]));
 });
 
 function parseBoundedLines(rawValue: unknown): number | null {
@@ -199,6 +221,10 @@ function handleClearLocalBuffer(): void {
   clearDiagnosticBuffer();
   downloadSuccessMessage.value = 'Buffer local del navegador limpiado correctamente.';
 }
+
+watch([bundleFormat, logLinesInput, operatorNotes], () => {
+  rotateKey();
+});
 
 onMounted(() => {
   void loadDiagnosticsData();

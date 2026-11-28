@@ -11,7 +11,8 @@ import tarfile
 import time
 import zipfile
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
 
 FormatoPaquete = Literal["zip", "tar.gz"]
 
@@ -30,20 +31,64 @@ _ENV_SECRET_KEYS: tuple[str, ...] = (
     "REDIS_URL",
 )
 
+_SENSITIVE_DICT_KEYS: frozenset[str] = frozenset(
+    {
+        "password",
+        "passwd",
+        "passphrase",
+        "password_hash",
+        "password_temporal",
+        "nueva_password",
+        "password_actual",
+        "secret",
+        "secret_key",
+        "api_key",
+        "apikey",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "csrf_token",
+        "x-csrf-token",
+        "metrics_auth_token",
+        "private_key",
+        "minio_root_password",
+        "keydb_password",
+        "postgres_password",
+        "postgres_app_password",
+        "smtp_password",
+        "backup_passphrase",
+        "bootstrap_admin_password",
+        "token",
+    }
+)
+
+_REDACTED_SENTINELS: frozenset[str] = frozenset({"[REDACTED]", "[REDACTED_JWT]"})
 _MIN_LITERAL_SECRET_LEN = 6
 
 _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(Bearer\s+)(?!\[REDACTED(?:_JWT)?\])[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"(?i)((?:Set-)?Cookie\s*:\s*)[^|\r\n]+"), r"\1[REDACTED]"),
-    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/@\s]*:)([^@\s]+)(@)"), r"\1[REDACTED]\3"),
+    (
+        re.compile(
+            r"(?i)((?:Set-)?Cookie\s*:\s*)(?!\s*\[REDACTED\](?:\s*[|\r\n]|$))[^\s|\r\n][^|\r\n]*?(?=\s*(?:[|\r\n]|$))"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/@\s]*:)(?!\[REDACTED\]@)([^@\s]+)(@)"), r"\1[REDACTED]\3"),
+    (
+        re.compile(
+            r"(?i)([?&](?:token|access_token|refresh_token|auth_token|api_key|apikey|password|secret)=)"
+            r"(?!\[REDACTED\](?:[&#\s\"'|]|$))[^&#\s\"'|]+"
+        ),
+        r"\1[REDACTED]",
+    ),
     (
         re.compile(
             r'(?i)("(?:password|passwd|passphrase|password_hash|password_temporal|nueva_password|'
             r"password_actual|secret|secret_key|api_key|apikey|auth_token|access_token|refresh_token|"
             r"csrf_token|x-csrf-token|metrics_auth_token|private_key|minio_root_password|"
             r"keydb_password|postgres_password|postgres_app_password|smtp_password|"
-            r'backup_passphrase|bootstrap_admin_password|token)"\s*:\s*")[^"]*(")'
+            r'backup_passphrase|bootstrap_admin_password|token)"\s*:\s*")(?!\[REDACTED\]")[^"]+(")'
         ),
         r"\1[REDACTED]\2",
     ),
@@ -53,20 +98,41 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"password_actual|secret|secret_key|api_key|apikey|auth_token|access_token|refresh_token|"
             r"csrf_token|x-csrf-token|metrics_auth_token|private_key|minio_root_password|"
             r"keydb_password|postgres_password|postgres_app_password|smtp_password|"
-            r"backup_passphrase|bootstrap_admin_password)\s*[=:]\s*)[^\s,;\"'|&]+"
+            r"backup_passphrase|bootstrap_admin_password)\s*[=:]\s*)"
+            r"(?!\[REDACTED\](?:[\s,;\"'|&#]|$))[^\s,;\"'|&#]+"
         ),
         r"\1[REDACTED]",
     ),
 )
 
 
+def _agregar_secreto_si_valido(valores: list[str], candidato: str) -> None:
+    limpio = candidato.strip()
+    if len(limpio) >= _MIN_LITERAL_SECRET_LEN and limpio not in valores:
+        valores.append(limpio)
+
+
+def _extraer_passwords_url(valor: str) -> tuple[str, ...]:
+    if "://" not in valor:
+        return ()
+    try:
+        parsed = urlsplit(valor)
+    except ValueError:
+        return ()
+    if not parsed.password:
+        return ()
+    decodificado = unquote(parsed.password)
+    return (parsed.password, decodificado) if decodificado != parsed.password else (parsed.password,)
+
+
 def _recolectar_secretos_literales_entorno() -> tuple[str, ...]:
-    """Recopila secretos activos en variables de entorno con longitud mínima segura."""
+    """Recopila secretos activos en variables de entorno y contraseñas embebidas en DSNs."""
     valores: list[str] = []
     for nombre in _ENV_SECRET_KEYS:
         valor = os.getenv(nombre, "").strip()
-        if len(valor) >= _MIN_LITERAL_SECRET_LEN and valor not in valores:
-            valores.append(valor)
+        _agregar_secreto_si_valido(valores, valor)
+        for pwd in _extraer_passwords_url(valor):
+            _agregar_secreto_si_valido(valores, pwd)
     return tuple(valores)
 
 
@@ -103,6 +169,62 @@ def redactar_texto_diagnostico(
     literales = (*_recolectar_secretos_literales_entorno(), *_filtrar_secretos_extra(secretos_extra))
     sanitizado, lit_count = _redactar_literales(sanitizado, literales)
     return sanitizado, total + lit_count
+
+
+def _redactar_lista_diagnostico(
+    elementos: list[Any],
+    *,
+    secretos_extra: tuple[str, ...],
+) -> tuple[list[Any], int]:
+    limpios: list[Any] = []
+    total = 0
+    for item in elementos:
+        limpio, cnt = redactar_estructura_diagnostico(item, secretos_extra=secretos_extra)
+        limpios.append(limpio)
+        total += cnt
+    return limpios, total
+
+
+def _redactar_valor_dict(
+    clave: str,
+    valor: Any,
+    *,
+    secretos_extra: tuple[str, ...],
+) -> tuple[Any, int]:
+    if clave.lower() in _SENSITIVE_DICT_KEYS and isinstance(valor, str):
+        if valor and valor not in _REDACTED_SENTINELS:
+            return "[REDACTED]", 1
+        return valor, 0
+    return redactar_estructura_diagnostico(valor, secretos_extra=secretos_extra)
+
+
+def _redactar_dict_diagnostico(
+    datos: dict[str, Any],
+    *,
+    secretos_extra: tuple[str, ...],
+) -> tuple[dict[str, Any], int]:
+    limpio: dict[str, Any] = {}
+    total = 0
+    for clave, valor in datos.items():
+        val_limpio, cnt = _redactar_valor_dict(str(clave), valor, secretos_extra=secretos_extra)
+        limpio[clave] = val_limpio
+        total += cnt
+    return limpio, total
+
+
+def redactar_estructura_diagnostico(
+    valor: Any,
+    *,
+    secretos_extra: tuple[str, ...] = (),
+) -> tuple[Any, int]:
+    """Sanitiza recursivamente cadenas y claves sensibles en estructuras JSON antes de serializarlas."""
+    if isinstance(valor, str):
+        return redactar_texto_diagnostico(valor, secretos_extra=secretos_extra)
+    if isinstance(valor, list):
+        return _redactar_lista_diagnostico(valor, secretos_extra=secretos_extra)
+    if isinstance(valor, dict):
+        return _redactar_dict_diagnostico(valor, secretos_extra=secretos_extra)
+    return valor, 0
 
 
 def sanitizar_mapa_archivos(archivos: dict[str, str]) -> tuple[dict[str, str], int]:

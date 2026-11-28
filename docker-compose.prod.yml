@@ -127,6 +127,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Defina MINIO_ROOT_PASSWORD en .env}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET:-condominio-media}
       MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
+      FRONTEND_HEALTH_URL: ${FRONTEND_HEALTH_URL:-http://frontend:8080/nginx-health}
     depends_on:
       postgres:
         condition: service_healthy
