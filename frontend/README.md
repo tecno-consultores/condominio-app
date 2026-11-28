@@ -1,14 +1,14 @@
 # 🎨 Frontend Mobile-First Vue 3 — Condominio App
 
 **Componente:** `frontend/`  
-**Stack:** Vue `3.5` (`<script setup lang="ts">`) · TypeScript Strict · Vite `6` · Pinia `2` · Vue Router `4` · pnpm `12` · Nginx `1.27-alpine` No-Root  
+**Stack:** Vue `3.5` (`<script setup lang="ts">`) · TypeScript Strict · Vite `6` · Pinia `2` · Vue Router `4` · pnpm `12` · Nginx `1.30-alpine` No-Root  
 **Estándar:** Gobernanza y Calidad Nivel 11X (`Rule Zero` — 100% Docker Efímero)
 
 ---
 
 ## 1. Arquitectura e Invariantes Clave
 
-- **Imagen Productiva Endurecida (`frontend/Dockerfile` + `frontend/nginx.conf`):** Build multi-stage con `.npmrc` Zero-Trust (`ignore-scripts=true`) y servidor **Nginx `1.27-alpine` no-root** (`UID/GID 101`, puerto `8080`, `--read-only`), compresión `gzip`, cabeceras OSHP/STIG preservadas en todos los bloques `location` y proxy inverso hacia `/api/`, `/health` y `/ws/`.
+- **Imagen Productiva Endurecida (`frontend/Dockerfile` + `frontend/nginx.conf`):** Build multi-stage con `.npmrc` Zero-Trust (`ignore-scripts=true`) y servidor **Nginx `1.30-alpine` no-root** (`UID/GID 101`, puerto `8080`, `--read-only`), compresión `gzip`, cabeceras OSHP/STIG preservadas en todos los bloques `location` y proxy inverso hacia `/api/`, `/health` y `/ws/`.
 - **Sistema de Tokens `OKLCH` y `light-dark()` (`src/assets/tokens.css`):** Paleta perceptual unificada con soporte nativo para modo claro/oscuro (`ThemeToggleButton.vue`), `View Transitions API`, `@starting-style`, `calc-size()`, `@media (prefers-reduced-motion: reduce)` y `@media (forced-colors: active)`.
 - **Geometría Anti-JSDOM y Shell Unificado:** Todas las vistas autenticadas viven bajo la ruta padre `<AppShellLayout>`, con `BottomNavBar` y `MobileNavDrawer` en móvil (`< 768px`, cierre de sesión accesible y áreas táctiles `>= 44x44px`), `SidebarNav` en escritorio (`>= 768px`), footer *in-flow* y gestión unificada de `<dialog>` en Top-Layer (`useTopLayerDialog`).
 - **Stores Pinia No Destructivos y Seguridad Cliente:** Los 5 stores (`authStore`, `financeStore`, `operationsStore`, `governanceStore`, `accessAmenitiesStore`) conservan datos válidos ante fallos de red (`StaleDataBanner`), implementan refresco dual (`useDualRefresh`), idempotencia con `crypto.randomUUID()` (`useIdempotency`), cliente `apiClient.ts` con cookies `HttpOnly`, `X-CSRF-Token` y *single-flight refresh* ante `401`.
@@ -35,7 +35,7 @@ frontend/
 │   ├── fixtures/           # Mock stateful alineado 1:1 con esquemas OpenAPI y RBAC reales
 │   └── *.e2e.ts            # Flujos autenticados, Fase 8 (PDF/QR/WS/Multi-inmueble), accesibilidad @axe-core y regresión visual PNG
 ├── test/                   # Escenarios BDD UI Gherkin (Karate Labs: ui_business_flow.feature + phase8_ui_flows.feature)
-├── Dockerfile              # Build multi-stage pnpm + nginx:1.27-alpine no-root (UID 101, puerto 8080)
+├── Dockerfile              # Build multi-stage pnpm + nginx:1.30-alpine no-root (UID 101, puerto 8080)
 ├── nginx.conf              # Configuración productiva no-root con cabeceras OSHP y proxy inverso
 ├── stryker.conf.json       # Configuración de pruebas de mutación (MSI >= 80%)
 ├── lighthouserc.cjs        # Auditoría automatizada Lighthouse CI (CLS = 0)

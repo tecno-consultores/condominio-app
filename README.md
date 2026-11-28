@@ -17,7 +17,7 @@
 
 ## 🐳 Despliegue Rápido con Docker Hub (`Single-Condo`)
 
-Opere una instancia aislada por comunidad en servidores `linux/amd64` o `linux/arm64` sin compilar código fuente local, consumiendo las imágenes oficiales no-root **`sinfallas/condominio-backend`** (`CONTAINER_ROLE=api|worker`) y **`sinfallas/condominio-frontend`** (`nginx:1.27-alpine`, puerto `8080`) mediante [`docker-compose.prod.yml`](./docker-compose.prod.yml):
+Opere una instancia aislada por comunidad en servidores `linux/amd64` o `linux/arm64` sin compilar código fuente local, consumiendo las imágenes oficiales no-root **`sinfallas/condominio-backend`** (`CONTAINER_ROLE=api|worker`) y **`sinfallas/condominio-frontend`** (`nginx:1.30-alpine`, puerto `8080`) mediante [`docker-compose.prod.yml`](./docker-compose.prod.yml):
 
 ```bash
 # 1. Copiar la plantilla productiva y restringir permisos
@@ -44,7 +44,7 @@ docker compose -f docker-compose.prod.yml exec -e BOOTSTRAP_ADMIN_PASSWORD="CHAN
 | Capa | Tecnología | Documentación del Componente |
 | :--- | :--- | :--- |
 | **Backend API & Worker** | FastAPI (Python `3.13`), SQLAlchemy `2.0` Async, Alembic (`0001..0011`), Motor PDF 1.4 puro, `WS /ws/notificaciones`, Radon Grado A, Worker AVIF/SMTP (`BLMOVE` + DLQ) | [`backend/README.md`](./backend/README.md) · [`backend/TESTING.md`](./backend/TESTING.md) |
-| **Frontend GUI** | Vue `3.5` (`<script setup lang="ts">`), TypeScript Strict, Pinia `2`, Vue Router `4`, Tokens `OKLCH` + `light-dark()`, QR gráfico + cámara, WebSocket en vivo, Nginx `1.27` no-root | [`frontend/README.md`](./frontend/README.md) · [`frontend/TESTING.md`](./frontend/TESTING.md) |
+| **Frontend GUI** | Vue `3.5` (`<script setup lang="ts">`), TypeScript Strict, Pinia `2`, Vue Router `4`, Tokens `OKLCH` + `light-dark()`, QR gráfico + cámara, WebSocket en vivo, Nginx `1.30` no-root | [`frontend/README.md`](./frontend/README.md) · [`frontend/TESTING.md`](./frontend/TESTING.md) |
 | **Persistencia & Estado** | PostgreSQL `17` con `ENABLE`/`FORCE ROW LEVEL SECURITY` en `29` tablas, KeyDB Multi-Hilo (`--server-threads 2`, Pub/Sub & Colas), MinIO S3 | [`docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md`](./docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md) |
 | **Seguridad & Gobernanza** | Thin-Repo `.agents/` + `@sinfallas/mcp-qa-11x` `v3.1.0`, FINOS CALM `1.2`, Graphify AST `--code-only`, **22 vectores** mitigados | [`SECURITY.md`](./SECURITY.md) · [`docs/qa/README.md`](./docs/qa/README.md) |
 

@@ -627,14 +627,20 @@ async def test_helpers_usuario_opcional_y_override() -> None:
     activo = _nuevo_usuario(usuario_id=7, condominio_id=3, es_activo=True)
     assert _es_usuario_operativo(None) is False
     assert _es_usuario_operativo(_nuevo_usuario(es_activo=False)) is False
-    assert _es_usuario_operativo(SimpleNamespace(es_activo=1, debe_cambiar_password=False)) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=1, rol="PROPIETARIO", debe_cambiar_password=False)) is False
     assert _es_usuario_operativo(_nuevo_usuario(es_activo=True, pwd_temp=True)) is False
-    assert _es_usuario_operativo(SimpleNamespace(es_activo=True, debe_cambiar_password=1)) is True
-    assert _es_usuario_operativo(SimpleNamespace(es_activo=True)) is True
+    assert _es_usuario_operativo(_nuevo_usuario(es_activo=True, rol="FANTASMA")) is False
+    assert _es_usuario_operativo(_nuevo_usuario(es_activo=True, rol="INVITADO")) is False
+    assert _es_usuario_operativo(_nuevo_usuario(es_activo=True, rol="")) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True, rol=None)) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True)) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True, rol="PROPIETARIO", debe_cambiar_password=1)) is True
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True, rol="PROPIETARIO")) is True
     assert _es_usuario_operativo(activo) is True
     assert _validar_usuario_en_tenant(None, 3) is None
     assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=False, condominio_id=3), 3) is None
     assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=True, condominio_id=3, pwd_temp=True), 3) is None
+    assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=True, condominio_id=3, rol="FANTASMA"), 3) is None
     assert _validar_usuario_en_tenant(cast(Usuario, SimpleNamespace(es_activo=1, condominio_id=3)), 3) is None
     assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=True, condominio_id=2), 3) is None
     assert _validar_usuario_en_tenant(activo, 3) == (activo, 3)
@@ -806,6 +812,11 @@ async def test_get_optional_active_user_sqlite_y_endpoint() -> None:
 
                 local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(
                     correo="override_temp@condo.test", es_activo=True, pwd_temp=True
+                )
+                assert (await ac.get("/opcional")).json() == {"correo": None}
+
+                local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(
+                    correo="override_ghost@condo.test", es_activo=True, rol="FANTASMA"
                 )
                 assert (await ac.get("/opcional")).json() == {"correo": None}
 

@@ -26,6 +26,8 @@ from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
     _confirmar_revocacion_usuario,
+    _extraer_claim_condominio,
+    _extraer_user_condo,
     _prevalidar_revocacion_claim,
     exigir_idempotencia,
     exigir_idempotencia_anonima,
@@ -361,13 +363,16 @@ async def _verificar_usuario_sesion_vigente(
     not_found_status: int,
 ) -> tuple[Usuario, str]:
     claim_uid, sid, session_epoch = await _prevalidar_revocacion_claim(redis_conn, payload)
-    condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
+    condo_id = _extraer_claim_condominio(payload)
     await bind_rls_tenant(db, condo_id)
     result = await db.execute(select(Usuario).where(Usuario.correo == correo))
     user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=not_found_status, detail="Usuario no encontrado")
-    await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
+    user_condo = _extraer_user_condo(user, condo_id)
+    if user_condo != condo_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido para el condominio activo")
+    await bind_rls_tenant(db, user_condo)
     await _confirmar_revocacion_usuario(redis_conn, user, claim_uid, sid, session_epoch)
     return user, sid
 

@@ -6,6 +6,7 @@ from typing import Any
 
 import redis.asyncio as aioredis
 from fastapi import HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -106,10 +107,11 @@ async def ejecutar_forgot_password(
     correo: str,
 ) -> None:
     """Genera token de recuperación y encola correo SMTP solo si el usuario existe, está activo y fuera de cooldown."""
-    if not await acquire_password_reset_cooldown(redis_conn, correo):
+    correo_limpio = correo.strip().lower()
+    if not await acquire_password_reset_cooldown(redis_conn, correo_limpio):
         return
     await bind_rls_tenant(db, DEFAULT_CONDOMINIO_ID)
-    user = (await db.execute(select(Usuario).where(Usuario.correo == correo))).scalars().first()
+    user = (await db.execute(select(Usuario).where(func.lower(Usuario.correo) == correo_limpio))).scalars().first()
     if user is not None and bool(getattr(user, "es_activo", False)):
         token = await create_password_reset_token(redis_conn, user.id)
         await encolar_notificacion_correo(

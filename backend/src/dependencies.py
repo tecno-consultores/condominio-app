@@ -195,11 +195,22 @@ def _exigir_cambio_clave_completado(usuario: Usuario) -> None:
         )
 
 
+def _tiene_rol_activo(usuario: Any) -> bool:
+    return (
+        usuario is not None
+        and getattr(usuario, "es_activo", False) is True
+        and getattr(usuario, "rol", "") in ROLES_ACTIVOS_VALIDOS
+    )
+
+
+def _es_usuario_operativo(usuario: Any) -> bool:
+    """Retorna True solo si el usuario existe, está activo, tiene rol válido y sin clave temporal pendiente."""
+    return _tiene_rol_activo(usuario) and getattr(usuario, "debe_cambiar_password", False) is not True
+
+
 def verificar_usuario_activo(usuario: Usuario, *, permitir_cambio_clave_pendiente: bool = False) -> None:
     """Valida Fail-Closed que el usuario esté activo, posea rol válido y sin rotación temporal pendiente."""
-    es_activo = getattr(usuario, "es_activo", False) is True
-    rol = str(getattr(usuario, "rol", "") or "")
-    if not es_activo or rol not in ROLES_ACTIVOS_VALIDOS:
+    if not _tiene_rol_activo(usuario):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cuenta pendiente de aprobación por la Junta de Condominio.",
@@ -216,15 +227,6 @@ def verificar_roles(usuario: Usuario, roles_permitidos: tuple[str, ...]) -> None
             status_code=status.HTTP_403_FORBIDDEN,
             detail="No tiene permisos para ejecutar esta acción.",
         )
-
-
-def _es_usuario_operativo(usuario: Any) -> bool:
-    """Retorna True solo si el usuario existe, está activo y no tiene cambio de contraseña pendiente."""
-    return (
-        usuario is not None
-        and getattr(usuario, "es_activo", False) is True
-        and getattr(usuario, "debe_cambiar_password", False) is not True
-    )
 
 
 async def _resolver_override_usuario(request: Request, db: AsyncSession) -> Usuario | None:

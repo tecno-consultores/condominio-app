@@ -90,7 +90,7 @@ La suite unitaria actual cubre de forma completamente aislada (sin red ni base d
   - Nuevas suites reales con `PRAGMA foreign_keys=ON` (eliminación integral de `_mock_session` y roles ficticios): `tests/test_database.unit.py`, `tests/test_facturacion_lph.unit.py`, `tests/test_redis_client.unit.py`, `tests/test_administracion.unit.py`, `tests/test_incidencias.unit.py` y `tests/test_pg17_http_concurrency.unit.py`, además de cobertura dinámica integral de las **27 tablas ORM** (`test_models.unit.py`) y esquemas Pydantic con `extra="forbid"` (`test_schemas.unit.py` / `test_security_11x.unit.py`).
   - **Suite certificada `v1.2.0` (Fase 8 — Hitos 24, 25 y 26 + Remediación Post-Auditoría):**
     - Nuevas suites: `tests/test_pdf_service.unit.py`, `tests/test_finanzas_documentos.unit.py`, `tests/test_finanzas_pdf.unit.py`, `tests/test_worker_smtp_pdf.unit.py` y `tests/test_realtime_ws.unit.py` (con `NullPool` en SQLite para aislar los event loops de `pytest-asyncio` y `TestClient`, incluyendo revocación viva `4401`, rechazo `debe_cambiar_password` y aislamiento de contratos cerrados), más ampliaciones en `test_auth.unit.py`, `test_administracion.unit.py`, `test_dependencies.unit.py`, `test_hito18_worker_prod.unit.py` (subproceso real `python -m src.worker`), `test_facturacion_lph.unit.py`, `test_redis_client.unit.py`, `test_schemas.unit.py` y `test_pg17_http_concurrency.unit.py` cubriendo las **29 tablas ORM** (`0001..0011`).
-    - **`537 passed, 5 skipped`** en SQLite (`99.27%` cobertura global; `6.620` stmts, `48` missed; `100%` en `dependencies.py`, `auth_recovery_service.py`, `redis_reset_tokens.py`, `pdf_service.py`, `finanzas_documentos.py`, `realtime_pubsub.py`, `worker_media.py`, `worker_scheduler.py`), **`24 passed, 0 skipped`** en `qa-parity` sobre PostgreSQL 17 + KeyDB reales (`0001..0011` reversible + RLS en `29/29` tablas), **`ruff check`/`format` (`88` archivos)** + **`mypy --strict` (`35` archivos)** + **`bandit` (`0` hallazgos)**, **Radon Grado A estricto (`MAX_GRADE = 1`, `CC <= 5`, `MI >= A`)**, **Mutmut `21/21` módulos** (`90.21%` MSI global `3.391/3.759` + re-verificación de `dependencies.py` `84.68%` `199/235` -> `90.17%` consolidado `3.411/3.783`, todos `>= 81.30%`, incluyendo `auth_recovery_service.py` `91.43%` y `redis_reset_tokens.py` `85.25%`), **Schemathesis `77/77` operaciones (`11.520/11.520` casos + `142/142` escenarios stateful)**, **OWASP ZAP DAST** (`zap.yaml` no-root, `103 URLs`, **`0 WARN-NEW / 0 FAIL-NEW`**, `PASS: 62`), **Caos Pumba (`netem 500ms ± 50ms`) + Locust** (`2.397` reqs incluyendo **`228` checks autenticados `WS /ws/notificaciones [ping/pong]`**, **`0.00%` fallos**, `40.15 req/s`, `p50 1000ms`) y validación externa estricta con `pypdf` + prueba E2E viva sobre los `6` servicios de `docker-compose.yml`.
+    - **`538 passed, 5 skipped`** en SQLite (`99.28%` cobertura global; `6.625` stmts, `48` missed; `100%` en `dependencies.py`, `auth_recovery_service.py`, `redis_reset_tokens.py`, `pdf_service.py`, `finanzas_documentos.py`, `realtime_pubsub.py`, `worker_media.py`, `worker_scheduler.py`), **`24 passed, 0 skipped`** en `qa-parity` sobre PostgreSQL 17 + KeyDB reales (`0001..0011` reversible + RLS en `29/29` tablas), **`ruff check`/`format` (`88` archivos)** + **`mypy --strict` (`35` archivos)** + **`bandit` (`0` hallazgos)**, **Radon Grado A estricto (`MAX_GRADE = 1`, `CC <= 5`, `MI >= A`)**, **Mutmut íntegro `21/21` módulos** (`90.17%` MSI global `3.405/3.776`, todos `>= 81.30%`, incluyendo `auth_recovery_service.py` `91.55%`, `dependencies.py` `85.02%` y `redis_reset_tokens.py` `85.25%`), **Schemathesis `77/77` operaciones (`11.527/11.527` casos + `154/154` escenarios stateful)**, **OWASP ZAP DAST** (`zap.yaml` no-root, `103 URLs`, **`0 WARN-NEW / 0 FAIL-NEW`**, `PASS: 62`), **Caos Pumba (`netem 500ms ± 50ms`) + Locust** (`2.310` reqs incluyendo **`226` checks autenticados `WS /ws/notificaciones [ping/pong]`**, **`0.00%` fallos**, `38.72 req/s`, `p50 1000ms`) y validación externa estricta con `pypdf` + prueba E2E viva sobre los `6` servicios de `docker-compose.yml`.
 
 ---
 
@@ -98,7 +98,7 @@ La suite unitaria actual cubre de forma completamente aislada (sin red ni base d
 
 - `test/api_test.feature` + `test/phase8_api_test.feature`: **110 escenarios funcionales** (`33/33` base + `77/77` Fase 8) en Gherkin ejecutados por Karate Labs de caja negra contra la API viva (`make qa-bdd`, **110/110 pass**, `0` fallos): cubren los **10 routers**, recuperación de contraseña, cambio obligatorio, multi-inmueble, estacionamientos/maleteros, PDF `PRELIMINAR`/`OFICIAL`/solvencia, reenvío SMTP y contención RBAC/IDOR aislados por UUID.
 - `make qa-parity`: Verificación de paridad real entre `alembic upgrade head` sobre `postgres:17-alpine` y las **29 tablas** de los modelos SQLAlchemy (`../.agents/scripts/verify_alembic_orm_parity.py`) junto a pruebas de concurrencia HTTP reales contra PG17 + KeyDB (`24 passed, 0 skipped`).
-- `tests/locustfile.py`: Perfil de carga real autenticado con sesión, control `401` y tarea RFC 6455 WebSocket `WS /ws/notificaciones [ping/pong]` (`qa-chaos`: `2.397` reqs / `228` WS, `0.00%` fallos bajo Pumba `netem 500ms ± 50ms` activo gracias a validación paralela en KeyDB pre-DB y `--timeout-keep-alive 30`).
+- `tests/locustfile.py`: Perfil de carga real autenticado con sesión, control `401` y tarea RFC 6455 WebSocket `WS /ws/notificaciones [ping/pong]` (`qa-chaos`: `2.310` reqs / `226` WS, `0.00%` fallos bajo Pumba `netem 500ms ± 50ms` activo gracias a validación paralela en KeyDB pre-DB y `--timeout-keep-alive 30`).
 
 ---
 
@@ -107,7 +107,7 @@ La suite unitaria actual cubre de forma completamente aislada (sin red ni base d
 Todas las pruebas se ejecutan utilizando contenedores efímeros sin dependencias instaladas en el host mediante `backend/Makefile`:
 
 ```bash
-make qa-unit         # Pruebas unitarias + cobertura (mínimo 95% -> 99.27%, 537 passed)
+make qa-unit         # Pruebas unitarias + cobertura (mínimo 95% -> 99.28%, 538 passed)
 make qa-lint         # Ruff (88 archivos) + Mypy (--strict, 35 archivos) + Bandit (SAST)
 make qa-complexity   # Radon Grado A (CC <= 5, MI >= A en scripts/radon_gates.py)
 make qa-deps         # Auditoría de vulnerabilidades en dependencias (uv audit -> 0 CVEs)
@@ -115,9 +115,9 @@ make qa-parity       # Paridad real Alembic <-> ORM (29 tablas, 0001..0011) + PG
 make qa-bdd          # Escenarios BDD Gherkin con Karate Labs (110/110 pass)
 make qa-profile      # Perfilado de CPU con sidecar py-spy (SYS_PTRACE aislado) bajo carga Locust
 make qa-infra        # Auditoría Trivy IaC + FS (HIGH/CRITICAL = 0)
-make qa-mutation     # Pruebas de mutación (Mutmut >= 80% en 21 módulos -> 90.17% MSI consolidado)
-make qa-contracts    # Fuzzing OpenAPI (Schemathesis -> 77/77 ops, 11.520 casos, 0 fallos)
+make qa-mutation     # Pruebas de mutación (Mutmut >= 80% en 21/21 módulos -> 90.17% MSI íntegro)
+make qa-contracts    # Fuzzing OpenAPI (Schemathesis -> 77/77 ops, 11.527 casos, 0 fallos)
 make qa-dast         # Seguridad dinámica (OWASP ZAP con zap.yaml no-root -> 103 URLs, 0/0)
-make qa-chaos        # Ingeniería del Caos (Pumba + Locust + WS /ws/notificaciones -> 5.173 reqs, 0% fallos)
+make qa-chaos        # Ingeniería del Caos (Pumba + Locust + WS /ws/notificaciones -> 2.310 reqs, 0% fallos)
 make qa-all          # Pipeline integral
 ```

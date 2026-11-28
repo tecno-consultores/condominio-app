@@ -542,8 +542,8 @@ async def test_forgot_and_reset_password_anti_enumeracion_y_epoch() -> None:
         assert r_unknown.json()["mensaje"] == r_ghost.json()["mensaje"]
         assert fake_redis.lists.get("queue:notifications", []) == []
 
-        # Usuario activo con cookie previa no requiere CSRF en forgot-password y encola token
-        r_ok = await ac.post("/api/auth/forgot-password", json={"correo": "prop@condo.test"})
+        # Usuario activo con cookie previa no requiere CSRF en forgot-password y normaliza mayúsculas del correo
+        r_ok = await ac.post("/api/auth/forgot-password", json={"correo": "Prop@condo.test"})
         assert r_ok.status_code == 200
         assert r_ok.json()["mensaje"] == r_unknown.json()["mensaje"]
         encolados = fake_redis.lists.get("queue:notifications", [])
@@ -1006,7 +1006,8 @@ async def test_auth_recovery_service_unitarios_fronteras_y_dedup(monkeypatch: py
             assert session.sync_session.info["tenant_id"] == str(DEFAULT_CONDOMINIO_ID)
             assert encolados == []
 
-            await ars.ejecutar_forgot_password(session, mem_r, prop.correo)
+            # Primera solicitud con espacios y mayúsculas normaliza búsqueda y cooldown sin envenenar el envío
+            await ars.ejecutar_forgot_password(session, mem_r, f"  {prop.correo.upper()}  ")
             assert len(encolados) == 1
             correo_evt = json.loads(encolados[0])
             assert correo_evt["destinatarios"] == [prop.correo]
@@ -1061,3 +1062,31 @@ async def test_auth_recovery_service_unitarios_fronteras_y_dedup(monkeypatch: py
             assert new_epoch == 2
             await session.refresh(prop)
             assert prop.debe_cambiar_password is False
+
+
+@pytest.mark.asyncio
+async def test_auth_me_y_refresh_validan_claim_condominio_estricto() -> None:
+    """Rechaza con 401 tokens con condominio_id cruzado y tolera claim no entero cayendo al tenant por defecto."""
+    from src.security import create_access_token, create_refresh_token
+
+    async with _entorno_auth() as (_factory, ctx, ac):
+        tok_cross_me = create_access_token(
+            {"sub": "prop@condo.test", "id": ctx.propietario_id, "condominio_id": 99, "sid": "sid-cross"}
+        )
+        r_cross_me = await ac.get("/api/auth/me", headers={"Authorization": f"Bearer {tok_cross_me}"})
+        assert r_cross_me.status_code == 401
+        assert r_cross_me.json()["detail"] == "Token inválido para el condominio activo"
+
+        tok_cross_ref = create_refresh_token(
+            {"sub": "prop@condo.test", "id": ctx.propietario_id, "condominio_id": 99, "sid": "sid-cross-r"}
+        )
+        r_cross_ref = await ac.post("/api/auth/refresh", headers={"Authorization": f"Bearer {tok_cross_ref}"})
+        assert r_cross_ref.status_code == 401
+        assert r_cross_ref.json()["detail"] == "Token inválido para el condominio activo"
+
+        tok_bad_claim = create_access_token(
+            {"sub": "prop@condo.test", "id": ctx.propietario_id, "condominio_id": "no-entero", "sid": "sid-fallback"}
+        )
+        r_fallback_me = await ac.get("/api/auth/me", headers={"Authorization": f"Bearer {tok_bad_claim}"})
+        assert r_fallback_me.status_code == 200
+        assert r_fallback_me.json()["correo"] == "prop@condo.test"
