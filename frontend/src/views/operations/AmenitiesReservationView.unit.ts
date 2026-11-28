@@ -336,4 +336,74 @@ describe('AmenitiesReservationView.vue', () => {
     await flushPromises();
     expect((wrapper.find('#input-reserva-unidad').element as HTMLSelectElement).value).toBe('2');
   });
+
+  it('habilita a ADMINISTRADOR la creación inicial de áreas sociales Día 0 sin controles de inspección', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 100,
+      nombre: 'Administrador Técnico',
+      cedula: 'V-00000001',
+      correo: 'admin@test.com',
+      telefono: '0412',
+      es_activo: true,
+      rol: 'ADMINISTRADOR',
+      unidad_activa_id: null,
+      unidades_ocupadas: [],
+    });
+
+    const opsStore = useOperationsStore();
+    vi.spyOn(opsStore, 'fetchUnidades').mockResolvedValue([]);
+    const store = useAccessAmenitiesStore();
+    vi.spyOn(store, 'fetchAreasSociales').mockResolvedValue([]);
+    vi.spyOn(store, 'fetchReservas').mockImplementation(async () => {
+      const res = {
+        id: 70,
+        area_id: 1,
+        nombre_area: 'Salón Día 0',
+        unidad_id: 1,
+        identificador_unidad: 'A-101',
+        solicitante_id: 5,
+        fecha_evento: '2026-12-24',
+        motivo_evento: 'Reunión',
+        estado: 'CONFIRMADA' as const,
+        tarea_inspeccion_id: null,
+        observaciones_inspeccion: null,
+        creado_en: '2026-11-28T10:00:00Z',
+      };
+      store.reservas = [res];
+      return [res];
+    });
+    vi.spyOn(store, 'crearAreaSocial').mockImplementation(async (payload) => {
+      const created = {
+        id: 15,
+        nombre: payload.nombre,
+        aforo_maximo: payload.aforo_maximo,
+        costo_uso_usd: payload.costo_uso_usd,
+        deposito_garantia_usd: payload.deposito_garantia_usd,
+        requiere_solvencia_estricta: payload.requiere_solvencia_estricta,
+        es_activa: true,
+      };
+      store.areasSociales = [created];
+      return created;
+    });
+
+    const wrapper = mount(AmenitiesReservationView);
+    await flushPromises();
+
+    expect(wrapper.find('#form-crear-area').exists()).toBe(true);
+    expect(wrapper.find('#btn-inspect-ok-70').exists()).toBe(false);
+    expect(wrapper.find('#btn-cancelar-reserva-70').exists()).toBe(false);
+
+    await wrapper.find('#input-area-nombre').setValue('Salón Social Día 0');
+    await wrapper.find('#input-area-aforo').setValue('60');
+    await wrapper.find('#input-area-costo').setValue('20.00');
+    await wrapper.find('#input-area-deposito').setValue('80.00');
+    await wrapper.find('#form-crear-area').trigger('submit.prevent');
+    await flushPromises();
+
+    expect(store.crearAreaSocial).toHaveBeenCalledWith(
+      expect.objectContaining({ nombre: 'Salón Social Día 0', aforo_maximo: 60 }),
+    );
+    expect(wrapper.find('#amenities-success-banner').text()).toContain('Salón Social Día 0');
+  });
 });

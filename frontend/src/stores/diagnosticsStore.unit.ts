@@ -4,6 +4,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { ApiError, apiClient } from '../services/apiClient';
+import {
+  clearDiagnosticsBuffer,
+  pushDiagnosticEvent,
+  useDiagnosticsCollector,
+} from '../composables/useDiagnosticsCollector';
 import { useAuthStore } from './authStore';
 import {
   decodeBase64ToBytes,
@@ -53,10 +58,12 @@ const MOCK_BUNDLE: DiagnosticoPaqueteResponseDTO = {
 describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    clearDiagnosticsBuffer();
     vi.restoreAllMocks();
   });
 
   afterEach(() => {
+    clearDiagnosticsBuffer();
     vi.restoreAllMocks();
   });
 
@@ -97,7 +104,14 @@ describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
     expect(store.resumen?.version).toBe('1.2.0');
     expect(store.errorMessage).toBe('Servicio temporalmente no disponible');
 
-    // Reset limpia completamente el estado y se dispara también al limpiar sesión auth
+    // Reset limpia completamente el estado y el buffer local de diagnóstico UI
+    const { uiDiagnosticBuffer } = useDiagnosticsCollector();
+    pushDiagnosticEvent({
+      categoria: 'INFO',
+      mensaje: 'Evento de sesión previa antes de reset',
+      ruta: '/dashboard',
+    });
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
     store.isLoading = true;
     store.isGeneratingBundle = true;
     store.resetState();
@@ -108,6 +122,7 @@ describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
     expect(store.isStale).toBe(false);
     expect(store.errorMessage).toBeNull();
     expect(store.lastUpdatedAt).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(0);
 
     // Fallo genérico sin mensaje usa fallback en español y mantiene isStale=false sin caché
     getSpy.mockRejectedValueOnce(new Error(''));
@@ -115,12 +130,20 @@ describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
     expect(store.isStale).toBe(false);
     expect(store.errorMessage).toBe('No se pudo consultar el diagnóstico de componentes.');
 
-    // Verifica registro en registerSessionResetter (logout purga el store)
+    // Verifica registro en registerSessionResetter (logout purga el store y uiDiagnosticBuffer)
     store.resumen = MOCK_RESUMEN;
+    pushDiagnosticEvent({
+      categoria: 'HTTP_ERROR',
+      mensaje: 'Fallo 500 de sesión anterior',
+      ruta: '/admin/diagnostico',
+      status_code: 500,
+    });
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
     const authStore = useAuthStore();
     vi.spyOn(apiClient, 'post').mockResolvedValueOnce({});
     await authStore.logout();
     expect(store.resumen).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(0);
   });
 
   it('genera paquete de soporte con y sin idempotencyKey y maneja errores', async () => {

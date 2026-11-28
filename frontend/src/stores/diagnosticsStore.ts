@@ -6,7 +6,10 @@ import { defineStore } from 'pinia';
 import { apiClient } from '../services/apiClient';
 import { registerSessionResetter } from './authStore';
 import { resolveStoreError } from './storeErrors';
-import type { UiEventoDiagnosticoItem } from '../composables/useDiagnosticsCollector';
+import {
+  clearDiagnosticsBuffer,
+  type UiEventoDiagnosticoItem,
+} from '../composables/useDiagnosticsCollector';
 
 export type FormatoPaqueteDiagnostico = 'zip' | 'tar.gz';
 export type EstadoComponenteDiagnostico =
@@ -108,6 +111,7 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
     isStale.value = false;
     errorMessage.value = null;
     lastUpdatedAt.value = null;
+    clearDiagnosticsBuffer();
   }
 
   registerSessionResetter(resetState);

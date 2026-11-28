@@ -644,11 +644,109 @@ async def test_volcar_telemetria_worker_keydb_y_fallback() -> None:
     assert await volcar_telemetria_worker_keydb(None, 2, True) == 1
     assert await diag_svc._leer_logs_worker(None, 2, 10) == ["2026-11-28 [INFO] worker: local-only"]
 
-    # Error de KeyDB es fail-silent tanto al escribir como al leer
+    # Error de KeyDB es fail-silent, re-encola líneas no entregadas y mantiene fallback local
     broken_redis = _FakeKeyDb(fail_ops=True)
     diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [WARNING] worker: redis-fail")
-    assert await volcar_telemetria_worker_keydb(broken_redis, 3, True) == 1
+    assert await volcar_telemetria_worker_keydb(broken_redis, 3, True) == 0
+    assert list(diag_svc._WORKER_PENDING_LOGS) == ["2026-11-28 [WARNING] worker: redis-fail"]
     assert await diag_svc._leer_logs_worker(broken_redis, 3, 10) == ["2026-11-28 [WARNING] worker: redis-fail"]
+
+
+@pytest.mark.asyncio
+async def test_volcar_telemetria_worker_reencola_y_reintenta_ante_fallos_transitorios_keydb() -> None:
+    # 1) Fallo transitorio RedisError en heartbeat re-encola líneas al frente preservando nuevas llegadas en orden
+    class _SetFailAndAppendRedis(_FakeKeyDb):
+        async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+            del key, value, ex, nx
+            diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: L3-durante-fallo")
+            raise RedisError("transient set timeout")
+
+    diag_svc._WORKER_PENDING_LOGS.extend(
+        [
+            "2026-11-28 [INFO] worker: L1-previa",
+            "2026-11-28 [INFO] worker: L2-previa",
+        ]
+    )
+    assert await volcar_telemetria_worker_keydb(_SetFailAndAppendRedis(), 1, True) == 0
+    assert list(diag_svc._WORKER_PENDING_LOGS) == [
+        "2026-11-28 [INFO] worker: L1-previa",
+        "2026-11-28 [INFO] worker: L2-previa",
+        "2026-11-28 [INFO] worker: L3-durante-fallo",
+    ]
+
+    # Siguiente tick sano entrega las líneas re-encoladas más las nuevas en orden cronológico exacto
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: L4-nuevo-tick")
+    healthy_redis = _FakeKeyDb()
+    assert await volcar_telemetria_worker_keydb(healthy_redis, 1, True) == 4
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
+    assert await diag_svc._leer_logs_worker(healthy_redis, 1, 10) == [
+        "2026-11-28 [INFO] worker: L1-previa",
+        "2026-11-28 [INFO] worker: L2-previa",
+        "2026-11-28 [INFO] worker: L3-durante-fallo",
+        "2026-11-28 [INFO] worker: L4-nuevo-tick",
+    ]
+
+    # 2) Fallo parcial OSError en lpush re-encola únicamente las líneas no enviadas sin duplicar las ya entregadas
+    class _PartialOsErrorRedis(_FakeKeyDb):
+        def __init__(self) -> None:
+            super().__init__()
+            self._pushes = 0
+
+        async def lpush(self, key: str, value: str) -> int:
+            if self._pushes >= 1:
+                raise OSError("connection reset by peer")
+            self._pushes += 1
+            return await super().lpush(key, value)
+
+    partial_redis = _PartialOsErrorRedis()
+    diag_svc._WORKER_PENDING_LOGS.extend(
+        [
+            "2026-11-28 [INFO] worker: P1-ok",
+            "2026-11-28 [WARNING] worker: P2-retry",
+            "2026-11-28 [ERROR] worker: P3-retry",
+        ]
+    )
+    assert await volcar_telemetria_worker_keydb(partial_redis, 2, True) == 1
+    assert list(diag_svc._WORKER_PENDING_LOGS) == [
+        "2026-11-28 [WARNING] worker: P2-retry",
+        "2026-11-28 [ERROR] worker: P3-retry",
+    ]
+    # Reintento en siguiente tick sano sobre el mismo KeyDB conserva orden cronológico P1 -> P2 -> P3 sin duplicados
+    partial_redis._pushes = -10
+    assert await volcar_telemetria_worker_keydb(partial_redis, 2, True) == 2
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
+    assert await diag_svc._leer_logs_worker(partial_redis, 2, 10) == [
+        "2026-11-28 [INFO] worker: P1-ok",
+        "2026-11-28 [WARNING] worker: P2-retry",
+        "2026-11-28 [ERROR] worker: P3-retry",
+    ]
+
+    # 3) Tope exacto WORKER_LOG_RING_SIZE: si no_entregadas + nuevas superan 500, conserva las 500 más recientes
+    class _OverflowFailRedis(_FakeKeyDb):
+        async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+            del key, value, ex, nx
+            for idx in range(400, 600):
+                diag_svc._WORKER_PENDING_LOGS.append(f"linea-{idx}")
+            raise RedisError("overflow transient error")
+
+    diag_svc._WORKER_PENDING_LOGS.extend(f"linea-{idx}" for idx in range(400))
+    assert await volcar_telemetria_worker_keydb(_OverflowFailRedis(), 3, True) == 0
+    assert len(diag_svc._WORKER_PENDING_LOGS) == WORKER_LOG_RING_SIZE
+    assert diag_svc._WORKER_PENDING_LOGS[0] == "linea-100"
+    assert diag_svc._WORKER_PENDING_LOGS[-1] == "linea-599"
+
+    # 4) Buffer vacío con fallo RedisError no falla y errores no-transitorios (RuntimeError) siguen fail-silent
+    diag_svc._WORKER_PENDING_LOGS.clear()
+    assert await volcar_telemetria_worker_keydb(_FakeKeyDb(fail_ops=True), 4, True) == 0
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
+
+    class _RuntimeBrokenRedis:
+        async def set(self, *_args: Any, **_kwargs: Any) -> bool:
+            raise RuntimeError("loop closed")
+
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: runtime-err")
+    assert await volcar_telemetria_worker_keydb(_RuntimeBrokenRedis(), 5, True) == 0
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
 
 
 @pytest.mark.asyncio
@@ -1333,7 +1431,8 @@ async def test_administrador_setup_inicial_no_vota_y_protegido_de_gestion_vecina
         )
         assert r_reset_admin.status_code == 403
 
-        # 5) ADMINISTRADOR sí puede activar fantasma con rol PRESIDENTE y asignar cargos de Junta
+        # 5) ADMINISTRADOR sí puede activar fantasma con rol PRESIDENTE, asignar cargos de Junta y crear
+        #    plantillas iniciales de tareas de conserjería y áreas sociales Día 0
         r_asig_pres = await client.put(
             f"/api/usuarios/{fantasma.id}/asignar",
             headers=_headers_jwt(admin, idempotency=True),
@@ -1345,6 +1444,48 @@ async def test_administrador_setup_inicial_no_vota_y_protegido_de_gestion_vecina
         )
         assert r_asig_pres.status_code == 200
         assert r_asig_pres.json()["rol"] == "PRESIDENTE"
+
+        r_plantilla_admin = await client.post(
+            "/api/tareas/plantillas",
+            headers=_headers_jwt(admin, idempotency=True),
+            json={"titulo": "Revisión inicial de bombas", "area": "Cuarto de Bombas", "frecuencia": "DIARIA"},
+        )
+        assert r_plantilla_admin.status_code == 201
+        assert r_plantilla_admin.json()["titulo"] == "Revisión inicial de bombas"
+
+        r_area_admin = await client.post(
+            "/api/reservas/areas",
+            headers=_headers_jwt(admin, idempotency=True),
+            json={
+                "nombre": "Salón de Fiestas Día 0",
+                "aforo_maximo": 60,
+                "costo_uso_usd": "30.00",
+                "deposito_garantia_usd": "100.00",
+                "requiere_solvencia_estricta": True,
+            },
+        )
+        assert r_area_admin.status_code == 201
+        assert r_area_admin.json()["nombre"] == "Salón de Fiestas Día 0"
+
+        # 5b) Exclusiones operativas y contables/LPH intactas para ADMINISTRADOR (403)
+        r_tarea_diaria_admin = await client.post(
+            "/api/tareas/diarias",
+            headers=_headers_jwt(admin, idempotency=True),
+            json={"titulo": "Tarea puntual bloqueada", "area": "Lobby"},
+        )
+        assert r_tarea_diaria_admin.status_code == 403
+        r_aprobar_pago_admin = await client.put(
+            "/api/pagos/1/aprobar",
+            headers=_headers_jwt(admin, idempotency=True),
+            json={},
+        )
+        assert r_aprobar_pago_admin.status_code == 403
+        r_cierre_admin = await client.post(
+            "/api/finanzas/cierre-mensual",
+            headers=_headers_jwt(admin, idempotency=True),
+            json={"periodo": "2026-11"},
+        )
+        assert r_cierre_admin.status_code == 403
 
         # 6) ADMINISTRADOR nunca puede votar en Cartas Consulta LPH (403 explícito)
         async with factory() as session:

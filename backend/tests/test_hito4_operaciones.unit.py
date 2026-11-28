@@ -581,6 +581,47 @@ async def test_conserjeria_plantillas_tareas_y_cierre_automatico_incidencia() ->
         await engine.dispose()
 
 
+async def test_administrador_dia0_crea_plantillas_tareas_sin_operacion_diaria() -> None:
+    engine, factory, _ctx = await _preparar_entorno()
+    try:
+        async with factory() as seed_db:
+            admin_tecnico = Usuario(
+                condominio_id=1,
+                nombre="Admin Técnico Día 0",
+                cedula="V-10000090",
+                correo="admin_ops@condominio.test",
+                telefono="04140000090",
+                password_hash="hash",
+                es_activo=True,
+                rol="ADMINISTRADOR",
+            )
+            seed_db.add(admin_tecnico)
+            await seed_db.commit()
+            await seed_db.refresh(admin_tecnico)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            _configurar_overrides(factory, admin_tecnico)
+            r_plant = await client.post(
+                "/api/tareas/plantillas",
+                headers={"Idempotency-Key": "44444444-4444-4444-4444-444444444445"},
+                json={"titulo": "Revisión inicial de bombas", "area": "Sala de Máquinas", "frecuencia": "SEMANAL"},
+            )
+            assert r_plant.status_code == 201
+            assert r_plant.json()["frecuencia"] == "SEMANAL"
+
+            # Exclusión operativa: ADMINISTRADOR no asigna ni genera tareas diarias
+            r_td_403 = await client.post(
+                "/api/tareas/diarias",
+                headers={"Idempotency-Key": "44444444-4444-4444-4444-444444444446"},
+                json={"titulo": "Tarea diaria bloqueada", "area": "Lobby"},
+            )
+            assert r_td_403.status_code == 403
+            assert (await client.post("/api/tareas/generar-diarias")).status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
 async def test_galeria_voceros_limite_estricto_30_fotos_por_mes() -> None:
     engine, factory, ctx = await _preparar_entorno()
     try:

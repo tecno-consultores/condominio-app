@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Condominio App Contributors
 
 import { onBeforeUnmount, ref } from 'vue';
+import { pushDiagnosticEvent } from './useDiagnosticsCollector';
 
 export type WsEventTipo =
   'COMUNICADO' | 'PAGO' | 'PAQUETE' | 'PASE_QR' | 'CONSULTA' | 'INCIDENCIA' | 'SISTEMA';
@@ -120,6 +121,21 @@ export function parseRealtimeNotification(raw: unknown): RealtimeNotificationEve
   };
 }
 
+export function formatWsCloseMessage(code: number, reason: string): string {
+  const trimmedReason = reason.trim();
+  return trimmedReason
+    ? `Desconexión anómala WebSocket (código ${code}: ${trimmedReason})`
+    : `Desconexión anómala WebSocket (código ${code})`;
+}
+
+function recordWebSocketAnomaly(mensaje: string, url: string): void {
+  pushDiagnosticEvent({
+    categoria: 'HTTP_ERROR',
+    mensaje,
+    url,
+  });
+}
+
 export function useRealtimeNotifications(options: RealtimeNotificationsOptions = {}) {
   const connectionState = ref<RealtimeConnectionState>('disconnected');
   const latestEvent = ref<RealtimeNotificationEvent | null>(null);
@@ -197,6 +213,12 @@ export function useRealtimeNotifications(options: RealtimeNotificationsOptions =
     if (manualDisconnect || !isEnabled()) {
       connectionState.value = 'disconnected';
       return;
+    }
+    if (closeEvent.code !== 1000) {
+      recordWebSocketAnomaly(
+        formatWsCloseMessage(closeEvent.code, closeEvent.reason ?? ''),
+        activeSocket.url,
+      );
     }
     if (TERMINAL_WS_CLOSE_CODES.has(closeEvent.code)) {
       connectionState.value = 'polling';
@@ -276,7 +298,10 @@ export function useRealtimeNotifications(options: RealtimeNotificationsOptions =
     ws.onmessage = handleMessage;
     ws.onclose = (closeEvent) => handleClose(ws, closeEvent);
     ws.onerror = () => {
-      // El cierre subsequente en onclose gestiona degradación o reconexión con backoff
+      if (socket !== ws || manualDisconnect || !isEnabled()) {
+        return;
+      }
+      recordWebSocketAnomaly('Error de transporte en canal WebSocket en vivo', url);
     };
   }
 

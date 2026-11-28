@@ -25,7 +25,12 @@ const canCompleteTasks = computed(() => {
   return rol === 'CONSERJE' || rol === 'PRESIDENTE' || rol === 'VICEPRESIDENTE';
 });
 
-const canManageTasks = computed(() => {
+const canCreateTemplates = computed(() => {
+  const rol = authStore.userRole;
+  return rol === 'ADMINISTRADOR' || rol === 'PRESIDENTE' || rol === 'VICEPRESIDENTE';
+});
+
+const canManageDailyTasks = computed(() => {
   const rol = authStore.userRole;
   return rol === 'PRESIDENTE' || rol === 'VICEPRESIDENTE';
 });
@@ -151,7 +156,7 @@ async function handleGenerateDailyTasks(): Promise<void> {
     </div>
 
     <section
-      v-if="canManageTasks"
+      v-if="canCreateTemplates"
       id="directive-tasks-panel"
       class="management-grid"
       aria-label="Gestión directiva de rutinas y tareas"
@@ -201,6 +206,7 @@ async function handleGenerateDailyTasks(): Promise<void> {
             Guardar Plantilla
           </button>
           <button
+            v-if="canManageDailyTasks"
             id="btn-generar-tareas-diarias"
             type="button"
             class="btn-secondary"
@@ -213,6 +219,7 @@ async function handleGenerateDailyTasks(): Promise<void> {
       </form>
 
       <form
+        v-if="canManageDailyTasks"
         id="form-crear-tarea-diaria"
         class="management-card"
         @submit.prevent="handleCreateDailyTask"

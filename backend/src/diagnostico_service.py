@@ -192,18 +192,40 @@ def _guardar_worker_logs_local(condominio_id: int, lineas: list[str]) -> None:
     buf.extend(lineas)
 
 
+def _drenar_logs_worker_pendientes() -> list[str]:
+    pendientes = list(_WORKER_PENDING_LOGS)
+    _WORKER_PENDING_LOGS.clear()
+    return pendientes
+
+
+def _reencolar_logs_worker_pendientes(no_entregadas: list[str]) -> None:
+    """Re-encola líneas no entregadas al frente respetando orden cronológico y WORKER_LOG_RING_SIZE."""
+    if not no_entregadas:
+        return
+    combinadas = [*no_entregadas, *_WORKER_PENDING_LOGS]
+    _WORKER_PENDING_LOGS.clear()
+    _WORKER_PENDING_LOGS.extend(combinadas[-WORKER_LOG_RING_SIZE:])
+
+
 async def _publicar_lineas_worker_en_keydb(
     redis_client: Any,
     condominio_id: int,
     lineas: list[str],
-) -> None:
+) -> int:
     if not lineas:
-        return
+        return 0
     clave = _clave_worker_logs(condominio_id)
-    for linea in lineas:
-        await redis_client.lpush(clave, linea)
-    await redis_client.ltrim(clave, 0, WORKER_LOG_RING_SIZE - 1)
-    await redis_client.expire(clave, DIAGNOSTIC_KEYDB_TTL_SECONDS)
+    entregadas = 0
+    try:
+        for linea in lineas:
+            await redis_client.lpush(clave, linea)
+            entregadas += 1
+        await redis_client.ltrim(clave, 0, WORKER_LOG_RING_SIZE - 1)
+        await redis_client.expire(clave, DIAGNOSTIC_KEYDB_TTL_SECONDS)
+    except (RedisError, OSError):
+        _reencolar_logs_worker_pendientes(lineas[entregadas:])
+        return entregadas
+    return entregadas
 
 
 async def volcar_telemetria_worker_keydb(
@@ -211,10 +233,8 @@ async def volcar_telemetria_worker_keydb(
     condominio_id: int,
     tareas_saludables: bool,
 ) -> int:
-    """Vuelca líneas pendientes INFO+ y latido del worker hacia KeyDB de forma fail-silent."""
-    pendientes: list[str] = []
-    while _WORKER_PENDING_LOGS:
-        pendientes.append(_WORKER_PENDING_LOGS.popleft())
+    """Vuelca líneas pendientes INFO+ y latido del worker hacia KeyDB con reintento ante fallos transitorios."""
+    pendientes = _drenar_logs_worker_pendientes()
     _guardar_worker_logs_local(condominio_id, pendientes)
     if redis_client is None:
         return len(pendientes)
@@ -225,10 +245,14 @@ async def volcar_telemetria_worker_keydb(
             "actualizado_en": datetime.now(UTC).isoformat(),
         }
     )
-    with contextlib.suppress(RedisError, OSError, RuntimeError, AttributeError, TypeError):
+    try:
         await redis_client.set(clave_worker_heartbeat(condominio_id), payload_hb, ex=WORKER_HEARTBEAT_TTL_SECONDS)
-        await _publicar_lineas_worker_en_keydb(redis_client, condominio_id, pendientes)
-    return len(pendientes)
+        return await _publicar_lineas_worker_en_keydb(redis_client, condominio_id, pendientes)
+    except (RedisError, OSError):
+        _reencolar_logs_worker_pendientes(pendientes)
+        return 0
+    except (RuntimeError, AttributeError, TypeError):
+        return 0
 
 
 def _sanitizar_evento_ui(

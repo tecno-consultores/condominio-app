@@ -4961,6 +4961,37 @@ Feature: Validación BDD de Caja Negra Fase 8 — PropTech v1.2.0 (Hitos 24, 25 
     And match response.content_type == 'application/gzip'
     And match response.filename contains '.tar.gz'
 
+    * def uidSetup = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    Given path '/api/tareas/plantillas'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-tpl-' + java.util.UUID.randomUUID()
+    And request { titulo: "#('Rutina Día 0 ' + uidSetup)", area: 'Sala de Bombas', frecuencia: 'DIARIA' }
+    When method post
+    Then status 201
+    And match response.activa == true
+
+    Given path '/api/reservas/areas'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-area-' + java.util.UUID.randomUUID()
+    And request { nombre: "#('Salón Día 0 ' + uidSetup)", aforo_maximo: 60, costo_uso_usd: '25.00', deposito_garantia_usd: '100.00', requiere_solvencia_estricta: true }
+    When method post
+    Then status 201
+    And match response.es_activa == true
+
+    Given path '/api/tareas/diarias'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-td-deny-' + java.util.UUID.randomUUID()
+    And request { titulo: 'Tarea puntual no permitida', area: 'Lobby' }
+    When method post
+    Then status 403
+
+    Given path '/api/finanzas/cierre-mensual'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h27-cierre-deny-' + java.util.UUID.randomUUID()
+    And request { periodo: '2099-01' }
+    When method post
+    Then status 403
+
   @tier2 @hito27
   Scenario: 79. PRESIDENTE es bloqueado (403) al consultar/descargar diagnóstico y no puede asignar rol ADMINISTRADOR (422)
     Given path '/api/auth/login'

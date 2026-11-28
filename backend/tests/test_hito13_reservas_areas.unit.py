@@ -113,6 +113,37 @@ async def test_crear_area_social_exitosa_y_duplicada() -> None:
                 json={"nombre": "Caney Parrillero", "aforo_maximo": 25},
             )
             assert resp_rol.status_code == 403
+
+            # Rol técnico ADMINISTRADOR (Día 0) sí puede configurar áreas sociales iniciales -> 201
+            async with factory() as seed_admin:
+                admin_tecnico = Usuario(
+                    condominio_id=1,
+                    nombre="Admin Técnico Día 0",
+                    cedula="V-00000077",
+                    correo="admin.areas@condominio.test",
+                    telefono="+584120000077",
+                    password_hash="hash",
+                    es_activo=True,
+                    rol="ADMINISTRADOR",
+                )
+                seed_admin.add(admin_tecnico)
+                await seed_admin.commit()
+                await seed_admin.refresh(admin_tecnico)
+
+            _configurar_overrides(factory, admin_tecnico)
+            resp_admin = await client.post(
+                "/api/reservas/areas",
+                headers={"Idempotency-Key": "018f4a13-1313-7000-8000-000000001314"},
+                json={
+                    "nombre": "Caney Parrillero Día 0",
+                    "aforo_maximo": 30,
+                    "costo_uso_usd": "20.00",
+                    "deposito_garantia_usd": "60.00",
+                    "requiere_solvencia_estricta": True,
+                },
+            )
+            assert resp_admin.status_code == 201
+            assert resp_admin.json()["nombre"] == "Caney Parrillero Día 0"
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

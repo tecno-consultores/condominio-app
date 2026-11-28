@@ -130,8 +130,8 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
   * **Galería Voceros (Modo Subida):** Botón gigante y contador *"X / 30 fotos este mes"*.
   * **Galería Voceros (Modo Público):** Cuadrícula de fotos (Grid) agrupada por áreas para que los propietarios vean el estado físico del conjunto.
 * **Endpoints FastAPI:**
-  * `POST /api/tareas/plantillas`: Presidente crea asignaciones periódicas.
-  * `POST /api/tareas/diarias` y `POST /api/tareas/generar-diarias`: Crea una tarea puntual o genera las tareas diarias a partir de plantillas activas.
+  * `POST /api/tareas/plantillas`: `ADMINISTRADOR` (configuración inicial Día 0), `PRESIDENTE` y `VICEPRESIDENTE` crean asignaciones periódicas.
+  * `POST /api/tareas/diarias` y `POST /api/tareas/generar-diarias`: `PRESIDENTE` y `VICEPRESIDENTE` crean una tarea puntual o generan las tareas diarias a partir de plantillas activas (`ADMINISTRADOR` bloqueado con `403`).
   * `GET /api/tareas/diarias`: Checklist del día en curso.
   * `PUT /api/tareas/{id}/completar`: Conserje marca como lista (acepta URL de foto opcional).
   * `POST /api/evidencias/subir`: Ingesta binaria segura (`application/octet-stream` o `multipart/form-data`, $\le 2\text{ MB}$ y verificación de *Magic Bytes* + Pillow) que encola conversión AVIF/S3 en KeyDB (`202 ENCOLADO`; conectado en `PaymentWizardView`, `IncidentsFeedView` y `SpokespersonGalleryView`, Hito 22). *[Header: Idempotency-Key]*
@@ -196,7 +196,7 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
   * `POST /api/accesos/pases`, `GET /api/accesos/pases/mios`, `DELETE /api/accesos/pases/{pase_id}`: Emisión, listado filtrado exclusivamente por el propietario/residente titular y revocación de pases QR firmados con subclave `HKDF-SHA256`. *[Header: Idempotency-Key]*
   * `POST /api/accesos/verificar-qr`: Verifica firma, vigencia y unicidad (`jti` anti-replay en KeyDB Multi-Hilo). *[Header: Idempotency-Key]*
   * `POST /api/paqueteria/registrar`, `GET /api/paqueteria`, `PUT /api/paqueteria/{paquete_id}/entregar`: Cadena de custodia de encomiendas en conserjería con registro restringido a `CONSERJE` y `PRESIDENTE`, listado global acotado a `CONSERJE` y `PRESIDENTE` (y vista filtrada a sus unidades vigentes para el resto de roles activos) y confirmación de entrega por conserjería o residente destinatario. *[Header: Idempotency-Key]*
-  * `POST /api/reservas/areas`, `GET /api/reservas/areas`, `GET /api/reservas`, `POST /api/reservas/solicitar`, `PUT /api/reservas/{reserva_id}/cancelar`, `PUT /api/reservas/{reserva_id}/inspeccionar`: Reserva de amenidades con listado global restringido a `CONSERJE`, `PRESIDENTE`, `VICEPRESIDENTE`, `SECRETARIO` y `TESORERO` (y acotado a unidades propias para residentes/voceros), índice único parcial excluyendo `CANCELADA`, bloqueo a unidades insolventes, cargo automático `USO_AREA_SOCIAL` si `costo_uso_usd > 0`, reverso o crédito al cancelar, inspección post-evento (`CONSERJE`, `PRESIDENTE`, `TESORERO`) y cargo contable `DANOS_AREA_SOCIAL` si concluye `FINALIZADA_CON_DANOS`. *[Header: Idempotency-Key]*
+  * `POST /api/reservas/areas`, `GET /api/reservas/areas`, `GET /api/reservas`, `POST /api/reservas/solicitar`, `PUT /api/reservas/{reserva_id}/cancelar`, `PUT /api/reservas/{reserva_id}/inspeccionar`: Creación de áreas sociales habilitada para `ADMINISTRADOR` (Día 0), `PRESIDENTE` y `TESORERO`; reserva de amenidades con listado global restringido a `CONSERJE`, `PRESIDENTE`, `VICEPRESIDENTE`, `SECRETARIO` y `TESORERO` (y acotado a unidades propias para residentes/voceros), índice único parcial excluyendo `CANCELADA`, bloqueo a unidades insolventes, cargo automático `USO_AREA_SOCIAL` si `costo_uso_usd > 0`, reverso o crédito al cancelar, inspección post-evento (`CONSERJE`, `PRESIDENTE`, `TESORERO`) y cargo contable `DANOS_AREA_SOCIAL` si concluye `FINALIZADA_CON_DANOS`. *[Header: Idempotency-Key]*
 
 ---
 

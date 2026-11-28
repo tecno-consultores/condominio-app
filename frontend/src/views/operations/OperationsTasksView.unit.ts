@@ -207,4 +207,46 @@ describe('OperationsTasksView.vue', () => {
     await flushPromises();
     expect(wrapper.find('.banner--error').text()).toContain('Solo Conserjería o Directiva');
   });
+
+  it('permite a ADMINISTRADOR crear plantillas Día 0 sin exponer asignación/generación diaria ni completado', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 100,
+      nombre: 'Administrador Técnico',
+      cedula: 'V-00000001',
+      correo: 'admin@test.com',
+      telefono: '0412',
+      es_activo: true,
+      rol: 'ADMINISTRADOR',
+    });
+
+    vi.spyOn(apiClient, 'get').mockResolvedValue([]);
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      id: 11,
+      titulo: 'Inspección Inicial de Bombas',
+      area: 'Sala de Máquinas',
+      frecuencia: 'DIARIA',
+      activa: true,
+    });
+
+    const wrapper = mount(OperationsTasksView);
+    await flushPromises();
+
+    expect(wrapper.find('#directive-tasks-panel').exists()).toBe(true);
+    expect(wrapper.find('#form-crear-plantilla').exists()).toBe(true);
+    expect(wrapper.find('#btn-generar-tareas-diarias').exists()).toBe(false);
+    expect(wrapper.find('#form-crear-tarea-diaria').exists()).toBe(false);
+
+    await wrapper.find('#input-plantilla-titulo').setValue('Inspección Inicial de Bombas');
+    await wrapper.find('#input-plantilla-area').setValue('Sala de Máquinas');
+    await wrapper.find('#form-crear-plantilla').trigger('submit.prevent');
+    await flushPromises();
+
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/tareas/plantillas',
+      expect.objectContaining({ titulo: 'Inspección Inicial de Bombas', area: 'Sala de Máquinas' }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+    expect(wrapper.find('.banner--success').text()).toContain('Inspección Inicial de Bombas');
+  });
 });

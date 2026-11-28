@@ -47,7 +47,7 @@ router = APIRouter(
     responses={401: {"description": "No autenticado"}},
 )
 
-_ROLES_GESTION_AREAS = ("PRESIDENTE", "TESORERO")
+_ROLES_GESTION_AREAS = ("ADMINISTRADOR", "PRESIDENTE", "TESORERO")
 _ROLES_CANCELACION_JUNTA = ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO", "SECRETARIO")
 _ROLES_INSPECCION = ("CONSERJE", "PRESIDENTE", "TESORERO")
 _ROLES_JUNTA_Y_GARITA = ("CONSERJE", "PRESIDENTE", "VICEPRESIDENTE", "SECRETARIO", "TESORERO")
@@ -177,7 +177,7 @@ def _serializar_reserva(
     dependencies=[Depends(exigir_idempotencia("crear_area", roles=_ROLES_GESTION_AREAS))],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
-        403: {"description": "Solo Presidente o Tesorero pueden configurar áreas sociales"},
+        403: {"description": "Solo Administrador, Presidente o Tesorero pueden configurar áreas sociales"},
         409: {"description": "Nombre de área duplicado o Idempotency-Key repetida"},
     },
 )

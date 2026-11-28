@@ -33,7 +33,7 @@ const validationError = ref<string | null>(null);
 
 const canManageAreas = computed(() => {
   const rol = authStore.userRole;
-  return rol === 'PRESIDENTE' || rol === 'TESORERO';
+  return rol === 'ADMINISTRADOR' || rol === 'PRESIDENTE' || rol === 'TESORERO';
 });
 
 const canInspectReservations = computed(() => {
@@ -337,7 +337,7 @@ async function handleCancelarReserva(reservaId: number): Promise<void> {
         aria-label="Configurar nueva área social"
         @submit.prevent="handleCrearArea"
       >
-        <h2 class="card__title">Configurar Área Social (Directiva / Tesorería)</h2>
+        <h2 class="card__title">Configurar Área Social (Administración / Directiva / Tesorería)</h2>
 
         <div class="field-row">
           <label class="field" for="input-area-nombre">

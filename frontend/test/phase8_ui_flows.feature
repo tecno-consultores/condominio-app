@@ -1234,6 +1234,20 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     Then waitFor('#diag-bundle-success')
     And waitFor('#diag-bundle-summary')
     And match text('#diag-bundle-summary') contains '.tar.gz'
+    When driver baseUrl + '/operaciones/tareas'
+    And waitFor('#form-crear-plantilla')
+    And match script("!document.querySelector('#form-crear-tarea-diaria')") == true
+    And match script("!document.querySelector('#btn-generar-tareas-diarias')") == true
+    And input('#input-plantilla-titulo', 'Revisión Bombas Día 0')
+    And click('#btn-submit-plantilla')
+    Then waitFor('.banner--success')
+    And match text('.banner--success') contains 'Revisión Bombas Día 0'
+    When driver baseUrl + '/reservas/areas'
+    And waitFor('#form-crear-area')
+    And input('#input-area-nombre', 'Salón Social Día 0')
+    And click('#btn-submit-area')
+    Then waitFor('#amenities-success-banner')
+    And match text('#amenities-success-banner') contains 'Salón Social Día 0'
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')
 

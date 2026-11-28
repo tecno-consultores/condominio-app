@@ -418,6 +418,7 @@ const ROLES_JUNTA_LPH: readonly ProfileKey[] = [
 ];
 const ROLES_TESORERIA: readonly ProfileKey[] = ['TESORERO', 'PRESIDENTE'];
 const ROLES_DIRECTIVA: readonly ProfileKey[] = ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE'];
+const ROLES_TAREAS_DIARIAS: readonly ProfileKey[] = ['PRESIDENTE', 'VICEPRESIDENTE'];
 const ROLES_ALICUOTA: readonly ProfileKey[] = [
   'ADMINISTRADOR',
   'PRESIDENTE',
@@ -431,7 +432,7 @@ const ROLES_GARITA: readonly ProfileKey[] = ['CONSERJE', 'PRESIDENTE', 'VOCERO']
 const ROLES_PAQUETERIA: readonly ProfileKey[] = ['CONSERJE', 'PRESIDENTE'];
 const ROLES_VOCERIA: readonly ProfileKey[] = ['VOCERO', 'PRESIDENTE'];
 const ROLES_SECRETARIA: readonly ProfileKey[] = ['SECRETARIO', 'PRESIDENTE'];
-const ROLES_GESTION_AREAS: readonly ProfileKey[] = ['PRESIDENTE', 'TESORERO'];
+const ROLES_GESTION_AREAS: readonly ProfileKey[] = ['ADMINISTRADOR', 'PRESIDENTE', 'TESORERO'];
 const ROLES_INSPECCION_RESERVA: readonly ProfileKey[] = ['CONSERJE', 'PRESIDENTE', 'TESORERO'];
 const ROLES_CANCELACION_JUNTA: readonly ProfileKey[] = [
   'PRESIDENTE',
@@ -2095,7 +2096,7 @@ function handleTareasRoute(
     );
   }
   if (path === '/api/tareas/diarias' && method === 'POST') {
-    return withRoles(state, ROLES_DIRECTIVA, () => {
+    return withRoles(state, ROLES_TAREAS_DIARIAS, () => {
       const created = {
         id: ++state.nextId,
         plantilla_id: null,
@@ -2111,7 +2112,7 @@ function handleTareasRoute(
     });
   }
   if (path === '/api/tareas/generar-diarias' && method === 'POST') {
-    return withRoles(state, ROLES_DIRECTIVA, () => jsonResp(200, { tareas_generadas: 1 }));
+    return withRoles(state, ROLES_TAREAS_DIARIAS, () => jsonResp(200, { tareas_generadas: 1 }));
   }
   const tareaMatch = /^\/api\/tareas\/(\d+)\/completar$/.exec(path);
   if (tareaMatch && method === 'PUT') {

@@ -71,6 +71,7 @@ router = APIRouter(
 
 LIMITE_FOTOS_MENSUAL_VOCEROS = 30
 _ROLES_DIRECTIVA = ("PRESIDENTE", "VICEPRESIDENTE")
+_ROLES_PLANTILLAS_TAREAS = ("ADMINISTRADOR", "PRESIDENTE", "VICEPRESIDENTE")
 _ROLES_CONSERJERIA = ("CONSERJE", "PRESIDENTE", "VICEPRESIDENTE")
 _ROLES_VOCERIA = ("VOCERO", "PRESIDENTE")
 _ROLES_SECRETARIA = ("SECRETARIO", "PRESIDENTE")
@@ -80,7 +81,7 @@ _ROLES_SECRETARIA = ("SECRETARIO", "PRESIDENTE")
     "/tareas/plantillas",
     response_model=PlantillaTareaResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("tarea_plantilla", roles=_ROLES_DIRECTIVA))],
+    dependencies=[Depends(exigir_idempotencia("tarea_plantilla", roles=_ROLES_PLANTILLAS_TAREAS))],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -92,8 +93,8 @@ async def crear_plantilla_tarea(
     db: AsyncSession = Depends(get_db),
     usuario: Usuario = Depends(get_current_user),
 ) -> PlantillaTarea:
-    """Crea una plantilla periódica de tareas para el conserje."""
-    verificar_roles(usuario, _ROLES_DIRECTIVA)
+    """Crea una plantilla periódica de tareas para el conserje (Día 0 / Directiva)."""
+    verificar_roles(usuario, _ROLES_PLANTILLAS_TAREAS)
     plantilla = PlantillaTarea(
         titulo=datos.titulo,
         area=datos.area,

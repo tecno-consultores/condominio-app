@@ -167,6 +167,7 @@ const CSRF_TOKEN = 'qa-csrf-token-11x';
 const JUNTA_ROLES = new Set(['PRESIDENTE', 'VICEPRESIDENTE', 'TESORERO', 'SECRETARIO', 'VOCERO']);
 const BOARD_ADMIN_ROLES = new Set(['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE']);
 const DIAGNOSTICS_ROLES = new Set(['ADMINISTRADOR']);
+const AMENITY_MANAGER_ROLES = new Set(['ADMINISTRADOR', 'PRESIDENTE', 'TESORERO']);
 const TREASURY_ROLES = new Set(['TESORERO', 'PRESIDENTE']);
 const QR_VERIFIER_ROLES = new Set(['CONSERJE', 'PRESIDENTE', 'VOCERO']);
 const PARCEL_MANAGER_ROLES = new Set(['CONSERJE', 'PRESIDENTE']);
@@ -1354,7 +1355,7 @@ function handleTasksRoutes({ method, pathname, body, user, state }) {
     return requireActiveUser(user) ?? jsonResp(200, state.tareas);
   }
   if (pathname === '/api/tareas/plantillas' && method === 'POST') {
-    const err = requireRole(user, JUNTA_ROLES);
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
     return (
       err ??
       jsonResp(201, {
@@ -1724,7 +1725,7 @@ function handleAmenitiesRoutes({ method, pathname, body, user, state }) {
     return requireActiveUser(user) ?? jsonResp(200, state.areasSociales);
   }
   if (pathname === '/api/reservas/areas' && method === 'POST') {
-    const err = requireRole(user, TREASURY_ROLES);
+    const err = requireRole(user, AMENITY_MANAGER_ROLES);
     if (err) return err;
     const created = {
       id: ++state.nextId,
