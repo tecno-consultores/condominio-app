@@ -14,6 +14,13 @@ export type ProfileKey =
   | 'CONSERJE'
   | 'FANTASMA';
 
+export interface UnidadOcupadaResumen {
+  id: number;
+  identificador: string;
+  tipo: string;
+  alicuota: string;
+}
+
 export interface MockUserProfile {
   id: number;
   nombre: string;
@@ -22,7 +29,9 @@ export interface MockUserProfile {
   telefono: string;
   es_activo: boolean;
   rol: ProfileKey;
+  debe_cambiar_password: boolean;
   unidad_activa_id: number | null;
+  unidades_ocupadas: UnidadOcupadaResumen[];
 }
 
 export interface CondominioMockOptions {
@@ -31,6 +40,40 @@ export interface CondominioMockOptions {
   strictSolvencyBlock?: boolean;
   omitDailyRate?: boolean;
   omitResumen?: boolean;
+  multiUnit?: boolean;
+  occupiedUnits?: UnidadOcupadaResumen[];
+  mustChangePassword?: boolean;
+  validResetToken?: string;
+  forceForgotPasswordStatus?: number | null;
+  forcePdfErrorStatus?: 403 | 404 | 500 | null;
+  forceResendErrorStatus?: 403 | 404 | 503 | null;
+}
+
+export interface PuestoComplementoState {
+  id: number;
+  condominio_id: number;
+  unidad_id: number | null;
+  identificador_unidad: string | null;
+  codigo: string;
+  ubicacion: string;
+  tipo?: string;
+  alicuota_adicional: string;
+  tarifa_fija_usd: string;
+  activo: boolean;
+}
+
+export interface CertificadoSolvenciaState {
+  id: number;
+  jti: string;
+  folio: string;
+  unidad_id: number;
+  identificador_unidad: string;
+  emitido_por_id: number;
+  fecha_emision: string;
+  fecha_vencimiento: string;
+  deuda_verificada_usd: string;
+  firma_hmac: string;
+  qr_token: string;
 }
 
 interface PagoState {
@@ -207,7 +250,39 @@ export interface CondominioMockState {
   }>;
   reservas: ReservaState[];
   nextId: number;
+  validResetToken: string;
+  forceForgotPasswordStatus: number | null;
+  forcePdfErrorStatus: 403 | 404 | 500 | null;
+  forceResendErrorStatus: 403 | 404 | 503 | null;
+  multiUnitEnabled: boolean;
+  resetTokens: Record<string, { email: string; used: boolean; expiresAt: number }>;
+  temporalPasswordsByUserId: Record<number, { password: string; debe_cambiar_password: boolean }>;
+  activeSessionsRevokedForUserIds: number[];
+  estacionamientos: PuestoComplementoState[];
+  maleteros: PuestoComplementoState[];
+  certificadosSolvencia: CertificadoSolvenciaState[];
+  smtpDispatches: Array<{
+    kind: 'forgot-password' | 'recibo-pdf' | 'solvencia-pdf';
+    target: string;
+    resourceId?: number;
+  }>;
+  pdfDownloads: Array<{ kind: 'recibo' | 'solvencia'; resourceId: number; estado: string }>;
+  activeUnitIdHistory: number[];
 }
+
+const DEFAULT_UNIT_1: UnidadOcupadaResumen = {
+  id: 1,
+  identificador: 'A-101',
+  tipo: 'PROPIETARIO',
+  alicuota: '10.0000',
+};
+
+const DEFAULT_UNIT_2: UnidadOcupadaResumen = {
+  id: 2,
+  identificador: 'A-102',
+  tipo: 'PROPIETARIO',
+  alicuota: '10.0000',
+};
 
 const PROFILES: Record<ProfileKey, MockUserProfile> = {
   PROPIETARIO: {
@@ -218,7 +293,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000001',
     es_activo: true,
     rol: 'PROPIETARIO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   INQUILINO: {
     id: 109,
@@ -228,7 +305,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000009',
     es_activo: true,
     rol: 'INQUILINO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1, tipo: 'INQUILINO' }],
   },
   TESORERO: {
     id: 102,
@@ -238,7 +317,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000002',
     es_activo: true,
     rol: 'TESORERO',
+    debe_cambiar_password: false,
     unidad_activa_id: 2,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_2 }],
   },
   VICEPRESIDENTE: {
     id: 103,
@@ -248,7 +329,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000003',
     es_activo: true,
     rol: 'VICEPRESIDENTE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   PRESIDENTE: {
     id: 104,
@@ -258,7 +341,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000004',
     es_activo: true,
     rol: 'PRESIDENTE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   SECRETARIO: {
     id: 105,
@@ -268,7 +353,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000005',
     es_activo: true,
     rol: 'SECRETARIO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   VOCERO: {
     id: 106,
@@ -278,7 +365,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000006',
     es_activo: true,
     rol: 'VOCERO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   CONSERJE: {
     id: 107,
@@ -288,7 +377,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000007',
     es_activo: true,
     rol: 'CONSERJE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ ...DEFAULT_UNIT_1 }],
   },
   FANTASMA: {
     id: 108,
@@ -298,7 +389,9 @@ const PROFILES: Record<ProfileKey, MockUserProfile> = {
     telefono: '0414-0000008',
     es_activo: false,
     rol: 'FANTASMA',
+    debe_cambiar_password: false,
     unidad_activa_id: null,
+    unidades_ocupadas: [],
   },
 };
 
@@ -342,8 +435,55 @@ function resolveProfileByEmail(email: string): ProfileKey {
   return keys.find((k) => lower.includes(k.toLowerCase())) ?? 'PROPIETARIO';
 }
 
+function cloneUserProfile(
+  profile: MockUserProfile,
+  options?: Pick<CondominioMockOptions, 'multiUnit' | 'occupiedUnits' | 'mustChangePassword'>,
+): MockUserProfile {
+  const clonedUnits = options?.occupiedUnits
+    ? options.occupiedUnits.map((u) => ({ ...u }))
+    : options?.multiUnit
+      ? [{ ...DEFAULT_UNIT_1 }, { ...DEFAULT_UNIT_2 }]
+      : profile.unidades_ocupadas.map((u) => ({ ...u }));
+  const activeId =
+    clonedUnits.length === 0
+      ? null
+      : clonedUnits.some((u) => u.id === profile.unidad_activa_id)
+        ? profile.unidad_activa_id
+        : clonedUnits[0]!.id;
+  return {
+    ...profile,
+    debe_cambiar_password: options?.mustChangePassword ?? profile.debe_cambiar_password,
+    unidad_activa_id: activeId,
+    unidades_ocupadas: clonedUnits,
+  };
+}
+
 function createInitialState(options: CondominioMockOptions): CondominioMockState {
-  const initialUser = options.initialProfile ? { ...PROFILES[options.initialProfile] } : null;
+  const initialUser = options.initialProfile
+    ? cloneUserProfile(PROFILES[options.initialProfile], options)
+    : null;
+  const validResetToken = options.validResetToken ?? 'mock-reset-token-qa-11x';
+  const multiUnitEnabled = Boolean(options.multiUnit);
+  const initialRecibos = [
+    {
+      recibo_id: 1,
+      unidad_id: 1,
+      periodo: '2026-10',
+      monto_usd: '50.00',
+      estado: 'PENDIENTE',
+      saldo_usd: '50.00',
+    },
+  ];
+  if (multiUnitEnabled) {
+    initialRecibos.push({
+      recibo_id: 2,
+      unidad_id: 2,
+      periodo: '2026-10',
+      monto_usd: '75.00',
+      estado: 'PENDIENTE',
+      saldo_usd: '75.00',
+    });
+  }
   return {
     currentUser: initialUser,
     closingActive: Boolean(options.closingActive),
@@ -379,16 +519,7 @@ function createInitialState(options: CondominioMockOptions): CondominioMockState
         credito_disponible_usd: '0.00',
       },
     ],
-    recibos: [
-      {
-        recibo_id: 1,
-        unidad_id: 1,
-        periodo: '2026-10',
-        monto_usd: '50.00',
-        estado: 'PENDIENTE',
-        saldo_usd: '50.00',
-      },
-    ],
+    recibos: initialRecibos,
     pagos: [
       {
         id: 1,
@@ -495,26 +626,7 @@ function createInitialState(options: CondominioMockOptions): CondominioMockState
         ],
       },
     ],
-    pases: [
-      {
-        id: 1,
-        jti: 'jti-seed-0001-abcd',
-        unidad_id: 1,
-        identificador_unidad: 'A-101',
-        creado_por_id: 101,
-        nombre_visitante: 'Tecnico Fibra Seed',
-        cedula_visitante: 'V-19000111',
-        placa_vehiculo: 'AA111BB',
-        modalidad: 'UNICO_USO',
-        valido_desde: '2026-10-30T00:00:00Z',
-        valido_hasta: '2026-12-31T23:59:00Z',
-        estado: 'ACTIVO',
-        usado_en: null,
-        verificado_por_id: null,
-        firma_hmac: 'hmac_valid_sig',
-        qr_token: 'qr-seed-token-0001.hmac_valid_sig',
-      },
-    ],
+    pases: createInitialPases(multiUnitEnabled),
     paquetes: [
       {
         id: 1,
@@ -558,13 +670,155 @@ function createInitialState(options: CondominioMockOptions): CondominioMockState
       },
     ],
     nextId: 600,
+    validResetToken,
+    forceForgotPasswordStatus: options.forceForgotPasswordStatus ?? null,
+    forcePdfErrorStatus: options.forcePdfErrorStatus ?? null,
+    forceResendErrorStatus: options.forceResendErrorStatus ?? null,
+    multiUnitEnabled,
+    resetTokens: {
+      [validResetToken]: {
+        email: 'residente@condominio.test',
+        used: false,
+        expiresAt: Date.now() + 900_000,
+      },
+    },
+    temporalPasswordsByUserId: {},
+    activeSessionsRevokedForUserIds: [],
+    estacionamientos: createInitialParking(multiUnitEnabled),
+    maleteros: createInitialStorage(multiUnitEnabled),
+    certificadosSolvencia: [
+      {
+        id: 1,
+        jti: 'jti-solv-e2e-1',
+        folio: 'SOLV-202610-0001-ABCD',
+        unidad_id: 1,
+        identificador_unidad: 'A-101',
+        emitido_por_id: 101,
+        fecha_emision: '2026-10-30T12:00:00Z',
+        fecha_vencimiento: '2026-11-30',
+        deuda_verificada_usd: '0.00',
+        firma_hmac: 'hmac_sha256_solvencia_e2e_sig_001122',
+        qr_token: 'SOLV-202610-0001-ABCD.hmac_sha256_mock_solvencia_sig_001122',
+      },
+    ],
+    smtpDispatches: [],
+    pdfDownloads: [],
+    activeUnitIdHistory: [],
   };
+}
+
+function createInitialPases(multiUnit: boolean): PaseState[] {
+  const items: PaseState[] = [
+    {
+      id: 1,
+      jti: 'jti-seed-0001-abcd',
+      unidad_id: 1,
+      identificador_unidad: 'A-101',
+      creado_por_id: 101,
+      nombre_visitante: 'Tecnico Fibra Seed',
+      cedula_visitante: 'V-19000111',
+      placa_vehiculo: 'AA111BB',
+      modalidad: 'UNICO_USO',
+      valido_desde: '2026-10-30T00:00:00Z',
+      valido_hasta: '2026-12-31T23:59:00Z',
+      estado: 'ACTIVO',
+      usado_en: null,
+      verificado_por_id: null,
+      firma_hmac: 'hmac_valid_sig',
+      qr_token: 'qr-seed-token-0001.hmac_valid_sig',
+    },
+  ];
+  if (multiUnit) {
+    items.push({
+      id: 2,
+      jti: 'jti-seed-0002-efgh',
+      unidad_id: 2,
+      identificador_unidad: 'A-102',
+      creado_por_id: 101,
+      nombre_visitante: 'Visitante Torre A102',
+      cedula_visitante: 'V-19000222',
+      placa_vehiculo: 'BB222CC',
+      modalidad: 'UNICO_USO',
+      valido_desde: '2026-10-30T00:00:00Z',
+      valido_hasta: '2026-12-31T23:59:00Z',
+      estado: 'ACTIVO',
+      usado_en: null,
+      verificado_por_id: null,
+      firma_hmac: 'hmac_valid_sig_2',
+      qr_token: 'qr-seed-token-0002.hmac_valid_sig_2',
+    });
+  }
+  return items;
+}
+
+function createInitialParking(multiUnit: boolean): PuestoComplementoState[] {
+  const items: PuestoComplementoState[] = [
+    {
+      id: 1,
+      condominio_id: 1,
+      unidad_id: 1,
+      identificador_unidad: 'A-101',
+      codigo: 'E-01',
+      ubicacion: 'Sotano 1',
+      tipo: 'TECHADO',
+      alicuota_adicional: '0.0000',
+      tarifa_fija_usd: '0.00',
+      activo: true,
+    },
+  ];
+  if (multiUnit) {
+    items.push({
+      id: 2,
+      condominio_id: 1,
+      unidad_id: 2,
+      identificador_unidad: 'A-102',
+      codigo: 'E-02',
+      ubicacion: 'Sotano 2',
+      tipo: 'DESCUBIERTO',
+      alicuota_adicional: '0.5000',
+      tarifa_fija_usd: '15.00',
+      activo: true,
+    });
+  }
+  return items;
+}
+
+function createInitialStorage(multiUnit: boolean): PuestoComplementoState[] {
+  const items: PuestoComplementoState[] = [
+    {
+      id: 1,
+      condominio_id: 1,
+      unidad_id: 1,
+      identificador_unidad: 'A-101',
+      codigo: 'M-01',
+      ubicacion: 'Nivel PB',
+      alicuota_adicional: '0.0000',
+      tarifa_fija_usd: '0.00',
+      activo: true,
+    },
+  ];
+  if (multiUnit) {
+    items.push({
+      id: 2,
+      condominio_id: 1,
+      unidad_id: 2,
+      identificador_unidad: 'A-102',
+      codigo: 'M-02',
+      ubicacion: 'Sotano 2',
+      alicuota_adicional: '0.2500',
+      tarifa_fija_usd: '10.00',
+      activo: true,
+    });
+  }
+  return items;
 }
 
 interface HttpMockResponse {
   status: number;
   body: unknown;
   headers?: Record<string, string>;
+  contentType?: string;
+  rawTextBody?: string;
 }
 
 function jsonResp(
@@ -573,6 +827,30 @@ function jsonResp(
   headers?: Record<string, string>,
 ): HttpMockResponse {
   return { status, body, headers };
+}
+
+function buildMockPdfPayload(title: string, detail: string): string {
+  const safeText = `${title} - ${detail}`.replace(/[()\\]/g, '');
+  const stream = `BT /F1 12 Tf 40 740 Td (${safeText}) Tj ET`;
+  return [
+    '%PDF-1.4',
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj',
+    `4 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+    'trailer << /Root 1 0 R >>',
+    '%%EOF\n',
+  ].join('\n');
+}
+
+function pdfResp(filename: string, title: string, detail: string): HttpMockResponse {
+  return {
+    status: 200,
+    body: null,
+    contentType: 'application/pdf',
+    headers: { 'content-disposition': `attachment; filename="${filename}"` },
+    rawTextBody: buildMockPdfPayload(title, detail),
+  };
 }
 
 function requireActive(state: CondominioMockState): HttpMockResponse | null {
@@ -609,7 +887,9 @@ function withRoles(
   return handler(user);
 }
 
-function toPublicUserResponse(user: MockUserProfile): Omit<MockUserProfile, 'unidad_activa_id'> {
+function toPublicUserResponse(
+  user: MockUserProfile,
+): Omit<MockUserProfile, 'unidad_activa_id' | 'debe_cambiar_password' | 'unidades_ocupadas'> {
   return {
     id: user.id,
     nombre: user.nombre,
@@ -623,14 +903,30 @@ function toPublicUserResponse(user: MockUserProfile): Omit<MockUserProfile, 'uni
 
 function loginUser(body: Record<string, unknown>, state: CondominioMockState): HttpMockResponse {
   const email = String(body.username ?? body.correo ?? 'residente@condominio.test');
-  if (String(body.password ?? '') === 'ClaveInvalida999') {
+  const password = String(body.password ?? '');
+  if (password === 'ClaveInvalida999' || password === 'PasswordErroneo123!') {
     return jsonResp(401, { detail: 'Credenciales inválidas' });
   }
-  const user = { ...PROFILES[resolveProfileByEmail(email)] };
+  const baseProfile = PROFILES[resolveProfileByEmail(email)];
+  const user = cloneUserProfile(baseProfile, {
+    multiUnit: state.multiUnitEnabled && baseProfile.rol === 'PROPIETARIO',
+  });
+  const temporal = state.temporalPasswordsByUserId[user.id];
+  if (temporal) {
+    if (password !== temporal.password) {
+      return jsonResp(401, { detail: 'Credenciales inválidas' });
+    }
+    user.debe_cambiar_password = temporal.debe_cambiar_password;
+  }
   state.currentUser = user;
   return jsonResp(
     200,
-    { message: 'Login exitoso', rol: user.rol, csrf_token: 'csrf-e2e-token' },
+    {
+      message: 'Login exitoso',
+      rol: user.rol,
+      debe_cambiar_password: user.debe_cambiar_password,
+      csrf_token: 'csrf-e2e-token',
+    },
     { 'x-csrf-token': 'csrf-e2e-token' },
   );
 }
@@ -644,11 +940,145 @@ function registerUser(body: Record<string, unknown>, state: CondominioMockState)
     telefono: String(body.telefono ?? '0414-0000099'),
     es_activo: false,
     rol: 'FANTASMA',
+    debe_cambiar_password: false,
     unidad_activa_id: null,
+    unidades_ocupadas: [],
   };
   state.usuariosPendientes.push(created);
   state.currentUser = created;
   return jsonResp(201, toPublicUserResponse(created), { 'x-csrf-token': 'csrf-e2e-token' });
+}
+
+function handleForgotPassword(
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const correo = String(body.correo ?? '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    return jsonResp(422, { detail: 'Debe ingresar un correo electrónico válido.' });
+  }
+  if (state.forceForgotPasswordStatus) {
+    return jsonResp(state.forceForgotPasswordStatus, {
+      detail: 'Servicio de correo SMTP temporalmente no disponible.',
+    });
+  }
+  const knownUsers = state.currentUser
+    ? [...Object.values(PROFILES), state.currentUser]
+    : Object.values(PROFILES);
+  const activeMatch = knownUsers.find(
+    (p) => p.es_activo && p.correo.toLowerCase() === correo.toLowerCase(),
+  );
+  if (activeMatch) {
+    state.smtpDispatches.push({ kind: 'forgot-password', target: activeMatch.correo });
+    state.resetTokens[state.validResetToken] = {
+      email: activeMatch.correo,
+      used: false,
+      expiresAt: Date.now() + 900_000,
+    };
+  }
+  return jsonResp(200, {
+    mensaje:
+      'Si el correo electrónico se encuentra registrado, recibirás instrucciones para restablecer tu contraseña.',
+  });
+}
+
+function handleResetPassword(
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const token = String(body.token ?? '').trim();
+  const nuevaPassword = String(body.nueva_password ?? '');
+  if (nuevaPassword.length < 8 || nuevaPassword.length > 128) {
+    return jsonResp(422, { detail: 'La contraseña debe tener entre 8 y 128 caracteres.' });
+  }
+  const tokenEntry = state.resetTokens[token];
+  if (!tokenEntry || tokenEntry.used || tokenEntry.expiresAt < Date.now()) {
+    return jsonResp(400, { detail: 'Token de recuperación inválido, expirado o ya utilizado.' });
+  }
+  tokenEntry.used = true;
+  const target = Object.values(PROFILES).find(
+    (p) => p.correo.toLowerCase() === tokenEntry.email.toLowerCase(),
+  );
+  if (target) {
+    delete state.temporalPasswordsByUserId[target.id];
+    state.activeSessionsRevokedForUserIds.push(target.id);
+  }
+  state.currentUser = null;
+  return jsonResp(200, {
+    mensaje: 'Contraseña restablecida exitosamente. Inicia sesión con tu nueva clave.',
+  });
+}
+
+function handleChangePassword(
+  user: MockUserProfile,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const actual = String(body.password_actual ?? '');
+  const nueva = String(body.nueva_password ?? '');
+  if (nueva.length < 8 || nueva.length > 128 || nueva === actual) {
+    return jsonResp(422, {
+      detail:
+        'La nueva contraseña debe tener entre 8 y 128 caracteres y ser diferente a la actual.',
+    });
+  }
+  const temporal = state.temporalPasswordsByUserId[user.id];
+  const isWrongActual =
+    actual === 'ClaveInvalida999' ||
+    actual === 'PasswordErroneo123!' ||
+    (temporal !== undefined && actual !== temporal.password);
+  if (isWrongActual) {
+    return jsonResp(401, { detail: 'La contraseña actual es incorrecta.' });
+  }
+  user.debe_cambiar_password = false;
+  delete state.temporalPasswordsByUserId[user.id];
+  return jsonResp(200, {
+    ...user,
+    mensaje: 'Contraseña actualizada correctamente.',
+  });
+}
+
+function handleSwitchActiveUnit(
+  user: MockUserProfile,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const unidadId = Number(body.unidad_id);
+  if (!Number.isInteger(unidadId) || unidadId <= 0) {
+    return jsonResp(422, { detail: 'El identificador de unidad debe ser un entero positivo.' });
+  }
+  if (!state.unidades.some((u) => u.id === unidadId)) {
+    return jsonResp(404, { detail: 'Unidad residencial no encontrada.' });
+  }
+  if (!user.unidades_ocupadas.some((u) => u.id === unidadId)) {
+    return jsonResp(403, {
+      detail: 'No posee contrato de ocupación vigente para la unidad seleccionada.',
+    });
+  }
+  user.unidad_activa_id = unidadId;
+  state.activeUnitIdHistory.push(unidadId);
+  return jsonResp(200, user);
+}
+
+function handlePhase8AuthRoute(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse | null {
+  if (path === '/api/auth/forgot-password' && method === 'POST') {
+    return handleForgotPassword(body, state);
+  }
+  if (path === '/api/auth/reset-password' && method === 'POST') {
+    return handleResetPassword(body, state);
+  }
+  if (path === '/api/auth/change-password' && method === 'POST') {
+    return withActive(state, (user) => handleChangePassword(user, body, state));
+  }
+  if (path === '/api/auth/unidad-activa' && method === 'PUT') {
+    return withActive(state, (user) => handleSwitchActiveUnit(user, body, state));
+  }
+  return null;
 }
 
 function handleAuthRoute(
@@ -668,7 +1098,7 @@ function handleAuthRoute(
     state.currentUser = null;
     return jsonResp(200, { message: 'Sesión cerrada exitosamente.' });
   }
-  return null;
+  return handlePhase8AuthRoute(method, path, body, state);
 }
 
 function handleComunicadosRoute(
@@ -703,15 +1133,36 @@ function getDailyRateResponse(state: CondominioMockState): HttpMockResponse {
   return jsonResp(200, { fecha: '2026-10-30', tasa_usd_ves: state.tasaUsdVes });
 }
 
-function getFinanceSummaryResponse(state: CondominioMockState): HttpMockResponse {
+function getFinanceSummaryResponse(
+  user: MockUserProfile,
+  state: CondominioMockState,
+): HttpMockResponse {
   if (state.omitResumen) {
     return jsonResp(503, { detail: 'Resumen financiero temporalmente no disponible.' });
   }
+  const activeUnitId = user.unidad_activa_id ?? 1;
+  const activeRecibo = state.recibos.find((r) => r.unidad_id === activeUnitId) ?? state.recibos[0];
+  const parkingForUnit = state.estacionamientos.filter((e) => e.unidad_id === activeUnitId);
+  const storageForUnit = state.maleteros.filter((m) => m.unidad_id === activeUnitId);
+  const extraCharges = [...parkingForUnit, ...storageForUnit].reduce(
+    (sum, item) => sum + Number(item.tarifa_fija_usd),
+    0,
+  );
+  const baseDeuda = Number(activeRecibo?.saldo_usd ?? '0.00');
+  const deudaTotal = (baseDeuda + extraCharges).toFixed(2);
+  const filteredCobranza =
+    user.unidades_ocupadas.length > 1
+      ? state.recibos.filter((r) => r.unidad_id === activeUnitId)
+      : state.recibos;
   return jsonResp(200, {
-    deuda_total_usd: state.recibos[0]?.saldo_usd ?? '0.00',
+    deuda_total_usd: deudaTotal,
     total_egresos_usd: '450.00',
     gastos_por_categoria: { 'Bombas de Agua': '250.00', Vigilancia: '200.00' },
-    estado_cobranza: state.recibos,
+    estado_cobranza: filteredCobranza,
+    complementos_activos: {
+      estacionamientos: parkingForUnit,
+      maleteros: storageForUnit,
+    },
   });
 }
 
@@ -734,7 +1185,7 @@ function handleFinanceCore(
     });
   }
   if (path === '/api/finanzas/resumen' && method === 'GET') {
-    return withActive(state, () => getFinanceSummaryResponse(state));
+    return withActive(state, (user) => getFinanceSummaryResponse(user, state));
   }
   if (path === '/api/finanzas/egresos' && method === 'POST') {
     return withRoles(state, ROLES_TESORERIA, () =>
@@ -859,29 +1310,91 @@ function handleFondosRoute(
   return null;
 }
 
+function buildComplementItemsForReceipt(
+  reciboId: number,
+  unidadId: number,
+  state: CondominioMockState,
+): {
+  items: Array<{
+    id: number;
+    recibo_id: number;
+    tipo_item: string;
+    descripcion: string;
+    monto_usd: string;
+  }>;
+  extraTotal: number;
+  estacionamientos: PuestoComplementoState[];
+  maleteros: PuestoComplementoState[];
+} {
+  const estacionamientos = state.estacionamientos.filter((e) => e.unidad_id === unidadId);
+  const maleteros = state.maleteros.filter((m) => m.unidad_id === unidadId);
+  const items: Array<{
+    id: number;
+    recibo_id: number;
+    tipo_item: string;
+    descripcion: string;
+    monto_usd: string;
+  }> = [];
+  let nextItemId = 10;
+  let extraTotal = 0;
+  for (const est of estacionamientos) {
+    const fee = Number(est.tarifa_fija_usd);
+    if (fee > 0) {
+      extraTotal += fee;
+      items.push({
+        id: nextItemId++,
+        recibo_id: reciboId,
+        tipo_item: 'ESTACIONAMIENTO',
+        descripcion: `Estacionamiento ${est.codigo} (${est.ubicacion})`,
+        monto_usd: fee.toFixed(2),
+      });
+    }
+  }
+  for (const mal of maleteros) {
+    const fee = Number(mal.tarifa_fija_usd);
+    if (fee > 0) {
+      extraTotal += fee;
+      items.push({
+        id: nextItemId++,
+        recibo_id: reciboId,
+        tipo_item: 'MALETERO',
+        descripcion: `Maletero ${mal.codigo} (${mal.ubicacion})`,
+        monto_usd: fee.toFixed(2),
+      });
+    }
+  }
+  return { items, extraTotal, estacionamientos, maleteros };
+}
+
 function buildReciboDesglose(reciboId: number, state: CondominioMockState): HttpMockResponse {
   const recibo = state.recibos.find((r) => r.recibo_id === reciboId) ?? state.recibos[0];
   const unidadId = recibo?.unidad_id ?? 1;
   const ident = state.unidades.find((u) => u.id === unidadId)?.identificador ?? 'A-101';
+  const comp = buildComplementItemsForReceipt(reciboId, unidadId, state);
+  const baseMonto = Number(recibo?.monto_usd ?? '50.00');
+  const montoTotal = (baseMonto + comp.extraTotal).toFixed(2);
+  const saldoPendiente = (Math.max(0, baseMonto - 5) + comp.extraTotal).toFixed(2);
   return jsonResp(200, {
     recibo_id: reciboId,
     unidad_id: unidadId,
     identificador_unidad: ident,
     alicuota_aplicada: '10.0000',
     periodo: recibo?.periodo ?? '2026-10',
-    monto_usd: '50.00',
+    monto_usd: montoTotal,
     monto_pagado_usd: '5.00',
-    saldo_pendiente_usd: '45.00',
+    saldo_pendiente_usd: saldoPendiente,
     credito_descontado_usd: '5.00',
     estado: recibo?.estado ?? 'PENDIENTE',
     bloqueado: state.closingActive,
+    estacionamientos: comp.estacionamientos,
+    maleteros: comp.maleteros,
     items: [
       {
         id: 1,
         recibo_id: reciboId,
         tipo_item: 'GASTO_COMUN',
         descripcion: 'Mantenimiento Bombas',
-        monto_usd: '55.00',
+        monto_usd: (baseMonto + 5).toFixed(2),
       },
       {
         id: 2,
@@ -890,6 +1403,7 @@ function buildReciboDesglose(reciboId: number, state: CondominioMockState): Http
         descripcion: 'Saldo previo',
         monto_usd: '-5.00',
       },
+      ...comp.items,
     ],
   });
 }
@@ -902,7 +1416,9 @@ function emitSolvencyCertificate(
   const ident = state.unidades.find((u) => u.id === uid)?.identificador ?? 'A-101';
   const folio = `SOLV-202610-000${uid}-ABCD`;
   const firma = 'hmac_sha256_solvencia_e2e_sig_001122';
-  return jsonResp(201, {
+  const estacionamientos = state.estacionamientos.filter((e) => e.unidad_id === uid);
+  const maleteros = state.maleteros.filter((m) => m.unidad_id === uid);
+  const cert: CertificadoSolvenciaState = {
     id: ++state.nextId,
     jti: `jti-solv-e2e-${uid}`,
     folio,
@@ -914,7 +1430,124 @@ function emitSolvencyCertificate(
     deuda_verificada_usd: '0.00',
     firma_hmac: firma,
     qr_token: `${folio}.${firma}`,
+  };
+  state.certificadosSolvencia.push(cert);
+  return jsonResp(201, {
+    ...cert,
+    estacionamientos,
+    maleteros,
   });
+}
+
+function canAccessUnitResource(user: MockUserProfile, unidadId: number): boolean {
+  if (ROLES_TESORERIA.includes(user.rol)) return true;
+  if (user.unidad_activa_id === unidadId) return true;
+  return user.unidades_ocupadas.some((u) => u.id === unidadId);
+}
+
+function downloadReciboPdf(
+  reciboId: number,
+  user: MockUserProfile,
+  state: CondominioMockState,
+): HttpMockResponse {
+  if (state.forcePdfErrorStatus) {
+    return jsonResp(state.forcePdfErrorStatus, { detail: 'No se pudo generar el PDF del recibo.' });
+  }
+  const recibo = state.recibos.find((r) => r.recibo_id === reciboId);
+  if (!recibo) {
+    return jsonResp(404, { detail: 'Recibo no encontrado.' });
+  }
+  if (!canAccessUnitResource(user, recibo.unidad_id)) {
+    return jsonResp(403, { detail: 'No tiene permisos para descargar este recibo.' });
+  }
+  const estado = state.closingActive ? 'OFICIAL' : 'PRELIMINAR';
+  state.pdfDownloads.push({ kind: 'recibo', resourceId: reciboId, estado });
+  return pdfResp(
+    `recibo_${reciboId}_${estado}.pdf`,
+    `RECIBO ${estado} #${reciboId}`,
+    `Unidad ${recibo.unidad_id} Periodo ${recibo.periodo} Monto ${recibo.monto_usd} USD`,
+  );
+}
+
+function downloadSolvenciaPdf(
+  certId: number,
+  user: MockUserProfile,
+  state: CondominioMockState,
+): HttpMockResponse {
+  if (state.forcePdfErrorStatus) {
+    return jsonResp(state.forcePdfErrorStatus, {
+      detail: 'No se pudo generar el PDF de solvencia.',
+    });
+  }
+  const cert = state.certificadosSolvencia.find((c) => c.id === certId);
+  if (!cert) {
+    return jsonResp(404, { detail: 'Certificado de solvencia no encontrado.' });
+  }
+  if (!canAccessUnitResource(user, cert.unidad_id)) {
+    return jsonResp(403, { detail: 'No tiene permisos para descargar este certificado.' });
+  }
+  state.pdfDownloads.push({ kind: 'solvencia', resourceId: certId, estado: 'SOLVENCIA' });
+  return pdfResp(
+    `solvencia_${cert.folio}.pdf`,
+    `SOLVENCIA ${cert.folio}`,
+    `Unidad ${cert.identificador_unidad} Deuda ${cert.deuda_verificada_usd} USD`,
+  );
+}
+
+function resendPdfDocument(
+  kind: 'recibo-pdf' | 'solvencia-pdf',
+  resourceId: number,
+  user: MockUserProfile,
+  state: CondominioMockState,
+): HttpMockResponse {
+  if (state.forceResendErrorStatus) {
+    return jsonResp(state.forceResendErrorStatus, {
+      detail: 'Error al encolar el envío SMTP del documento.',
+    });
+  }
+  const unidadId =
+    kind === 'recibo-pdf'
+      ? state.recibos.find((r) => r.recibo_id === resourceId)?.unidad_id
+      : state.certificadosSolvencia.find((c) => c.id === resourceId)?.unidad_id;
+  if (unidadId === undefined) {
+    return jsonResp(404, { detail: 'Documento no encontrado para reenvío.' });
+  }
+  if (!canAccessUnitResource(user, unidadId)) {
+    return jsonResp(403, { detail: 'No tiene permisos para reenviar este documento.' });
+  }
+  state.smtpDispatches.push({ kind, target: user.correo, resourceId });
+  return jsonResp(200, {
+    mensaje: 'Documento PDF encolado para envío por correo SMTP.',
+    estado: 'ENCOLADO',
+  });
+}
+
+function handleBillingPdfAndResend(
+  method: string,
+  path: string,
+  state: CondominioMockState,
+): HttpMockResponse | null {
+  const reciboPdfMatch = /^\/api\/finanzas\/recibos\/(\d+)\/pdf$/.exec(path);
+  if (reciboPdfMatch && method === 'GET') {
+    return withActive(state, (user) => downloadReciboPdf(Number(reciboPdfMatch[1]), user, state));
+  }
+  const reciboResendMatch = /^\/api\/finanzas\/recibos\/(\d+)\/reenviar-pdf$/.exec(path);
+  if (reciboResendMatch && method === 'POST') {
+    return withActive(state, (user) =>
+      resendPdfDocument('recibo-pdf', Number(reciboResendMatch[1]), user, state),
+    );
+  }
+  const solvPdfMatch = /^\/api\/finanzas\/solvencia\/(\d+)\/pdf$/.exec(path);
+  if (solvPdfMatch && method === 'GET') {
+    return withActive(state, (user) => downloadSolvenciaPdf(Number(solvPdfMatch[1]), user, state));
+  }
+  const solvResendMatch = /^\/api\/finanzas\/solvencia\/(\d+)\/reenviar-pdf$/.exec(path);
+  if (solvResendMatch && method === 'POST') {
+    return withActive(state, (user) =>
+      resendPdfDocument('solvencia-pdf', Number(solvResendMatch[1]), user, state),
+    );
+  }
+  return null;
 }
 
 function handleBillingAndSolvency(
@@ -923,6 +1556,8 @@ function handleBillingAndSolvency(
   body: Record<string, unknown>,
   state: CondominioMockState,
 ): HttpMockResponse | null {
+  const pdfOrResend = handleBillingPdfAndResend(method, path, state);
+  if (pdfOrResend) return pdfOrResend;
   if (path === '/api/finanzas/facturar-periodo' && method === 'POST') {
     return withRoles(state, ROLES_TESORERIA, () =>
       jsonResp(201, {
@@ -1020,12 +1655,144 @@ function listUnitsByRole(state: CondominioMockState): HttpMockResponse {
   );
 }
 
+function validateComplementFields(body: Record<string, unknown>): string | null {
+  const codigo = String(body.codigo ?? '').trim();
+  const alicuota = Number(body.alicuota_adicional ?? 0);
+  const tarifa = Number(body.tarifa_fija_usd ?? 0);
+  if (!codigo || Number.isNaN(alicuota) || Number.isNaN(tarifa) || alicuota < 0 || tarifa < 0) {
+    return 'El código es obligatorio y los montos/alícuotas deben ser >= 0.';
+  }
+  return null;
+}
+
+function createComplementItem(
+  list: PuestoComplementoState[],
+  isParking: boolean,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const validationErr = validateComplementFields(body);
+  if (validationErr) return jsonResp(422, { detail: validationErr });
+  const codigo = String(body.codigo ?? '').trim();
+  if (list.some((item) => item.codigo.toLowerCase() === codigo.toLowerCase())) {
+    return jsonResp(409, { detail: `Ya existe un complemento con código ${codigo}.` });
+  }
+  const unidadId = body.unidad_id ? Number(body.unidad_id) : null;
+  const unit = unidadId ? state.unidades.find((u) => u.id === unidadId) : undefined;
+  if (unidadId !== null && !unit) {
+    return jsonResp(404, { detail: 'Unidad asociada no encontrada.' });
+  }
+  const created: PuestoComplementoState = {
+    id: ++state.nextId,
+    condominio_id: 1,
+    unidad_id: unidadId,
+    identificador_unidad: unit?.identificador ?? null,
+    codigo,
+    ubicacion: String(body.ubicacion ?? 'Sotano 1'),
+    ...(isParking ? { tipo: String(body.tipo ?? 'TECHADO') } : {}),
+    alicuota_adicional: Number(body.alicuota_adicional ?? 0).toFixed(4),
+    tarifa_fija_usd: Number(body.tarifa_fija_usd ?? 0).toFixed(2),
+    activo: true,
+  };
+  list.push(created);
+  return jsonResp(201, created);
+}
+
+function updateComplementItem(
+  list: PuestoComplementoState[],
+  itemId: number,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const existing = list.find((item) => item.id === itemId);
+  if (!existing) return jsonResp(404, { detail: 'Complemento no encontrado.' });
+  const merged = {
+    codigo: body.codigo ?? existing.codigo,
+    alicuota_adicional: body.alicuota_adicional ?? existing.alicuota_adicional,
+    tarifa_fija_usd: body.tarifa_fija_usd ?? existing.tarifa_fija_usd,
+  };
+  const validationErr = validateComplementFields(merged);
+  if (validationErr) return jsonResp(422, { detail: validationErr });
+  const newCodigo = String(merged.codigo).trim();
+  if (list.some((i) => i.id !== itemId && i.codigo.toLowerCase() === newCodigo.toLowerCase())) {
+    return jsonResp(409, { detail: `Código duplicado: ${newCodigo}` });
+  }
+  const unidadId =
+    body.unidad_id === undefined
+      ? existing.unidad_id
+      : body.unidad_id
+        ? Number(body.unidad_id)
+        : null;
+  const unit = unidadId !== null ? state.unidades.find((u) => u.id === unidadId) : undefined;
+  if (unidadId !== null && !unit) {
+    return jsonResp(404, { detail: 'Unidad asociada no encontrada.' });
+  }
+  existing.codigo = newCodigo;
+  existing.ubicacion = String(body.ubicacion ?? existing.ubicacion);
+  existing.unidad_id = unidadId;
+  existing.identificador_unidad = unit?.identificador ?? null;
+  existing.alicuota_adicional = Number(merged.alicuota_adicional).toFixed(4);
+  existing.tarifa_fija_usd = Number(merged.tarifa_fija_usd).toFixed(2);
+  return jsonResp(200, existing);
+}
+
+function deleteComplementItem(list: PuestoComplementoState[], itemId: number): HttpMockResponse {
+  const idx = list.findIndex((item) => item.id === itemId);
+  if (idx < 0) return jsonResp(404, { detail: 'Complemento no encontrado.' });
+  list.splice(idx, 1);
+  return jsonResp(200, { deleted: true, id: itemId });
+}
+
+function handleComplementosRoute(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+  searchParams?: URLSearchParams,
+): HttpMockResponse | null {
+  if (path === '/api/estructura/complementos' && method === 'GET') {
+    return withActive(state, () => {
+      const uidRaw = searchParams?.get('unidad_id');
+      const uid = uidRaw ? Number(uidRaw) : null;
+      const filterFn = (i: PuestoComplementoState): boolean => uid === null || i.unidad_id === uid;
+      return jsonResp(200, {
+        puestos_estacionamiento: state.estacionamientos.filter(filterFn),
+        maleteros: state.maleteros.filter(filterFn),
+      });
+    });
+  }
+  if (path === '/api/estructura/estacionamientos' && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      createComplementItem(state.estacionamientos, true, body, state),
+    );
+  }
+  if (path === '/api/estructura/maleteros' && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      createComplementItem(state.maleteros, false, body, state),
+    );
+  }
+  const itemMatch = /^\/api\/estructura\/(estacionamientos|maleteros)\/(\d+)$/.exec(path);
+  if (!itemMatch) return null;
+  const list = itemMatch[1] === 'estacionamientos' ? state.estacionamientos : state.maleteros;
+  const itemId = Number(itemMatch[2]);
+  if (method === 'PUT') {
+    return withRoles(state, ROLES_DIRECTIVA, () => updateComplementItem(list, itemId, body, state));
+  }
+  if (method === 'DELETE') {
+    return withRoles(state, ROLES_DIRECTIVA, () => deleteComplementItem(list, itemId));
+  }
+  return null;
+}
+
 function handleStructureRoute(
   method: string,
   path: string,
   body: Record<string, unknown>,
   state: CondominioMockState,
+  searchParams?: URLSearchParams,
 ): HttpMockResponse | null {
+  const complementResp = handleComplementosRoute(method, path, body, state, searchParams);
+  if (complementResp) return complementResp;
   if (path === '/api/estructura/unidades' && method === 'GET') {
     return listUnitsByRole(state);
   }
@@ -1044,17 +1811,63 @@ function handleStructureRoute(
   return null;
 }
 
+function assignTemporalPassword(
+  targetId: number,
+  actor: MockUserProfile,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse {
+  const pwd = String(body.password_temporal ?? '');
+  if (pwd.length < 8 || pwd.length > 128) {
+    return jsonResp(422, { detail: 'La contraseña temporal debe tener entre 8 y 128 caracteres.' });
+  }
+  const allUsers = [...Object.values(PROFILES), ...state.usuariosPendientes];
+  const target = allUsers.find((u) => u.id === targetId);
+  if (!target) {
+    return jsonResp(404, { detail: 'Usuario no encontrado.' });
+  }
+  if (actor.rol === 'VICEPRESIDENTE' && target.rol === 'PRESIDENTE') {
+    return jsonResp(403, {
+      detail: 'Un Vicepresidente no puede asignar clave temporal al Presidente.',
+    });
+  }
+  state.temporalPasswordsByUserId[targetId] = { password: pwd, debe_cambiar_password: true };
+  state.activeSessionsRevokedForUserIds.push(targetId);
+  return jsonResp(200, {
+    usuario_id: targetId,
+    debe_cambiar_password: true,
+    mensaje: 'Contraseña temporal asignada y sesiones activas revocadas.',
+  });
+}
+
 function handleAdminRoute(
   method: string,
   path: string,
   body: Record<string, unknown>,
   state: CondominioMockState,
+  searchParams?: URLSearchParams,
 ): HttpMockResponse | null {
-  const structureResp = handleStructureRoute(method, path, body, state);
+  const structureResp = handleStructureRoute(method, path, body, state, searchParams);
   if (structureResp) return structureResp;
+  if ((path === '/api/usuarios' || path === '/api/usuarios/activos') && method === 'GET') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      jsonResp(
+        200,
+        Object.values(PROFILES)
+          .filter((u) => u.es_activo)
+          .map(toPublicUserResponse),
+      ),
+    );
+  }
   if (path === '/api/usuarios/pendientes' && method === 'GET') {
     return withRoles(state, ROLES_DIRECTIVA, () =>
       jsonResp(200, state.usuariosPendientes.map(toPublicUserResponse)),
+    );
+  }
+  const tempResetMatch = /^\/api\/usuarios\/(\d+)\/reset-password-temporal$/.exec(path);
+  if (tempResetMatch && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, (user) =>
+      assignTemporalPassword(Number(tempResetMatch[1]), user, body, state),
     );
   }
   const asignarMatch = /^\/api\/usuarios\/(\d+)\/asignar$/.exec(path);
@@ -1451,7 +2264,13 @@ function handlePassesRoute(
   state: CondominioMockState,
 ): HttpMockResponse | null {
   if (path === '/api/accesos/pases/mios' && method === 'GET') {
-    return withActive(state, () => jsonResp(200, state.pases));
+    return withActive(state, (user) => {
+      const items =
+        user.unidades_ocupadas.length > 1
+          ? state.pases.filter((p) => p.unidad_id === user.unidad_activa_id)
+          : state.pases;
+      return jsonResp(200, items);
+    });
   }
   if (path === '/api/accesos/pases' && method === 'POST') {
     return withActive(state, (user) => createVisitorPass(user, body, state));
@@ -1643,6 +2462,7 @@ function dispatchMockRoute(
   path: string,
   body: Record<string, unknown>,
   state: CondominioMockState,
+  searchParams: URLSearchParams,
 ): HttpMockResponse {
   const handlers = [
     handleAuthRoute,
@@ -1661,7 +2481,7 @@ function dispatchMockRoute(
     handleReservasRoute,
   ];
   for (const handler of handlers) {
-    const response = handler(method, path, body, state);
+    const response = handler(method, path, body, state, searchParams);
     if (response) return response;
   }
   return jsonResp(404, { detail: `Ruta no simulada en fixture: ${method} ${path}` });
@@ -1697,12 +2517,12 @@ export async function installCondominioApiMock(
       state.capturedIdempotencyKeys.push(idempKey);
     }
     const body = parseRequestBody(route);
-    const result = dispatchMockRoute(request.method(), url.pathname, body, state);
+    const result = dispatchMockRoute(request.method(), url.pathname, body, state, url.searchParams);
     await route.fulfill({
       status: result.status,
-      contentType: 'application/json',
+      contentType: result.contentType ?? 'application/json',
       headers: result.headers,
-      body: JSON.stringify(result.body),
+      body: result.rawTextBody ?? JSON.stringify(result.body),
     });
   });
   return state;

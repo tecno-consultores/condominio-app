@@ -132,5 +132,24 @@ describe('LoginView.vue', () => {
 
     await wrapper.find('#btn-close-help').trigger('click');
     expect(wrapper.find('#dialog-contextual-help').exists()).toBe(false);
+    expect(wrapper.find('#link-forgot-password').exists()).toBe(true);
+
+    // Usuario con debe_cambiar_password=true redirige a /cambiar-clave-obligatorio
+    const store = useAuthStore();
+    vi.spyOn(store, 'login').mockResolvedValueOnce({
+      id: 2,
+      nombre: 'Temporal',
+      cedula: 'V-2',
+      correo: 'temp@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'INQUILINO',
+      debe_cambiar_password: true,
+    });
+    await wrapper.find('#login-correo').setValue('temp@test.com');
+    await wrapper.find('#login-password').setValue('TempClave123!');
+    await wrapper.find('#login-form').trigger('submit.prevent');
+    await flushPromises();
+    expect(pushMock).toHaveBeenCalledWith('/cambiar-clave-obligatorio');
   });
 });

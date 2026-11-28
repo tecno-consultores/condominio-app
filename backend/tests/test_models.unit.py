@@ -22,11 +22,13 @@ from src.models import (
     FotoVocero,
     Incidencia,
     IncidenciaAdhesion,
+    Maletero,
     OpcionConsulta,
     PagoReportado,
     PaqueteRecibido,
     PaseVisita,
     PlantillaTarea,
+    PuestoEstacionamiento,
     Recibo,
     ReciboItem,
     ReporteMensual,
@@ -162,7 +164,7 @@ def test_modelo_reporte_mensual_instanciacion() -> None:
     assert reporte.cerrado_en is None
 
 
-MODELOS_ORM_27: tuple[type[Base], ...] = (
+MODELOS_ORM_29: tuple[type[Base], ...] = (
     Usuario,
     Estructura,
     Unidad,
@@ -190,6 +192,8 @@ MODELOS_ORM_27: tuple[type[Base], ...] = (
     PaqueteRecibido,
     AreaSocial,
     ReservaAreaSocial,
+    PuestoEstacionamiento,
+    Maletero,
 )
 
 
@@ -430,13 +434,32 @@ async def _poblar_gobernanza_y_accesos(
                 estado="CONFIRMADA",
                 tarea_inspeccion_id=tarea_id,
             ),
+            PuestoEstacionamiento(
+                condominio_id=1,
+                unidad_id=ctx.unidad_a_id,
+                codigo="E-01",
+                ubicacion="Sótano 1",
+                tipo="TECHADO",
+                alicuota_adicional=Decimal("0.5000"),
+                tarifa_fija_usd=Decimal("10.00"),
+                activo=True,
+            ),
+            Maletero(
+                condominio_id=1,
+                unidad_id=ctx.unidad_a_id,
+                codigo="M-01",
+                ubicacion="Sótano 1",
+                alicuota_adicional=Decimal("0.2500"),
+                tarifa_fija_usd=Decimal("5.00"),
+                activo=True,
+            ),
         ]
     )
 
 
 @pytest.mark.asyncio
-async def test_persistencia_sqlite_fk_todas_las_27_tablas() -> None:
-    """Persiste y consulta filas reales en las 27 tablas ORM sobre SQLite con FK activas."""
+async def test_persistencia_sqlite_fk_todas_las_29_tablas() -> None:
+    """Persiste y consulta filas reales en las 29 tablas ORM sobre SQLite con FK activas."""
     engine, factory = await create_sqlite_fk_factory()
     try:
         ctx = await seed_condo_base(factory)
@@ -447,7 +470,7 @@ async def test_persistencia_sqlite_fk_todas_las_27_tablas() -> None:
 
         tablas_verificadas: set[str] = set()
         async with factory() as verify_session:
-            for modelo in MODELOS_ORM_27:
+            for modelo in MODELOS_ORM_29:
                 conteo = (await verify_session.execute(select(func.count()).select_from(modelo))).scalar_one()
                 assert conteo >= 1, f"La tabla {modelo.__tablename__} no registró filas persistidas"
                 tablas_verificadas.add(modelo.__tablename__)
@@ -456,7 +479,7 @@ async def test_persistencia_sqlite_fk_todas_las_27_tablas() -> None:
             assert len(consulta_db.opciones) == 1
             assert len(consulta_db.votos) == 1
 
-        assert len(tablas_verificadas) == 27
+        assert len(tablas_verificadas) == 29
         assert set(Base.metadata.tables.keys()) == tablas_verificadas
     finally:
         await engine.dispose()
@@ -479,6 +502,45 @@ async def test_sqlite_foreign_key_rechaza_huerfano_y_checks() -> None:
             await session.rollback()
 
             session.add(TasaCambio(condominio_id=1, fecha=date(2026, 10, 13), tasa_usd_ves=Decimal("0.0000")))
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+
+            session.add(
+                PuestoEstacionamiento(
+                    condominio_id=1,
+                    codigo="E-BAD",
+                    ubicacion="Sótano",
+                    alicuota_adicional=Decimal("-0.1000"),
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+
+            session.add(
+                Maletero(
+                    condominio_id=1,
+                    codigo="M-BAD",
+                    ubicacion="Sótano",
+                    tarifa_fija_usd=Decimal("-1.00"),
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+
+            session.add(
+                Usuario(
+                    condominio_id=1,
+                    nombre="Huerfano Unidad",
+                    cedula="V-9990001",
+                    correo="huerfano@example.com",
+                    telefono="0414",
+                    password_hash="hashed_pw_placeholder",
+                    unidad_activa_id=999_999,
+                )
+            )
             with pytest.raises(IntegrityError):
                 await session.commit()
             await session.rollback()

@@ -262,7 +262,7 @@ def _assert_oshp_headers(headers: Any, *, is_docs: bool = False, expect_hsts: bo
 def test_app_metadata_y_es_produccion(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifica metadatos de FastAPI, exclusión de /metrics en OpenAPI y detección de _es_produccion."""
     assert app.title == "Condominio App API"
-    assert app.version == "1.0.0"
+    assert app.version == "1.2.0"
     assert app.docs_url == "/docs"
     assert app.redoc_url == "/redoc"
     assert app.openapi_url == "/openapi.json"
@@ -471,7 +471,12 @@ def test_csrf_helpers_y_extraccion_sesion(monkeypatch: pytest.MonkeyPatch) -> No
         req_safe = _build_request(method=safe_method, cookies={"access_token": "tok"})
         assert _requires_cookie_csrf_check(req_safe) is False
 
-    for preauth in ("/api/auth/login", "/api/auth/register"):
+    for preauth in (
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/auth/forgot-password",
+        "/api/auth/reset-password",
+    ):
         assert (
             _requires_cookie_csrf_check(_build_request(method="POST", path=preauth, cookies={"access_token": "tok"}))
             is False

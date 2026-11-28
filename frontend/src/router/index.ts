@@ -28,6 +28,18 @@ export const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
+    path: '/recuperar-clave',
+    name: 'recuperar-clave',
+    component: () => import('../views/auth/ForgotResetPasswordView.vue'),
+    meta: { public: true, allowAuthenticated: true },
+  },
+  {
+    path: '/cambiar-clave-obligatorio',
+    name: 'cambiar-clave-obligatorio',
+    component: () => import('../views/auth/ForceChangePasswordView.vue'),
+    meta: { requiresActive: true, forcePasswordChange: true },
+  },
+  {
     path: '/espera-aprobacion',
     name: 'espera-aprobacion',
     component: () => import('../views/auth/PendingApprovalView.vue'),
@@ -179,6 +191,7 @@ export interface AuthGuardState {
   isGhostUser: boolean;
   isActiveUser: boolean;
   userRole: RolUsuario | null;
+  mustChangePassword?: boolean;
 }
 
 export type GuardRouteTarget = Pick<RouteLocationNormalizedLoaded, 'meta'> & {
@@ -188,11 +201,17 @@ export type GuardRouteTarget = Pick<RouteLocationNormalizedLoaded, 'meta'> & {
 };
 
 function resolvePublicRedirect(to: GuardRouteTarget, auth: AuthGuardState): true | string {
+  if (to.meta?.allowAuthenticated) {
+    return true;
+  }
   if (auth.isGhostUser) {
     return '/espera-aprobacion';
   }
   if (!auth.isActiveUser) {
     return true;
+  }
+  if (auth.mustChangePassword) {
+    return '/cambiar-clave-obligatorio';
   }
   const rawRedirect = typeof to.query?.redirect === 'string' ? to.query.redirect : null;
   if (
@@ -211,7 +230,10 @@ function resolveGhostRedirect(auth: AuthGuardState): true | string {
   if (!auth.isAuthenticated) {
     return '/login';
   }
-  return auth.isActiveUser ? '/dashboard' : true;
+  if (!auth.isActiveUser) {
+    return true;
+  }
+  return auth.mustChangePassword ? '/cambiar-clave-obligatorio' : '/dashboard';
 }
 
 function buildLoginRedirectTarget(to: GuardRouteTarget): string {
@@ -225,6 +247,16 @@ function buildLoginRedirectTarget(to: GuardRouteTarget): string {
     return `/login?redirect=${encodeURIComponent(fullPath)}`;
   }
   return '/login';
+}
+
+function resolvePasswordChangeGuard(to: GuardRouteTarget, auth: AuthGuardState): string | null {
+  if (auth.mustChangePassword && !to.meta?.forcePasswordChange) {
+    return '/cambiar-clave-obligatorio';
+  }
+  if (!auth.mustChangePassword && to.meta?.forcePasswordChange) {
+    return '/dashboard';
+  }
+  return null;
 }
 
 export function evaluateNavigationGuard(to: GuardRouteTarget, auth: AuthGuardState): true | string {
@@ -242,6 +274,10 @@ export function evaluateNavigationGuard(to: GuardRouteTarget, auth: AuthGuardSta
   }
   if (auth.isGhostUser) {
     return '/espera-aprobacion';
+  }
+  const forcedRoute = resolvePasswordChangeGuard(to, auth);
+  if (forcedRoute) {
+    return forcedRoute;
   }
   const allowedRoles = to.meta?.roles as RolUsuario[] | undefined;
   if (allowedRoles && (!auth.userRole || !allowedRoles.includes(auth.userRole))) {
@@ -269,6 +305,7 @@ export function buildAppRouter(useMemory = false): Router {
       isGhostUser: authStore.isGhostUser,
       isActiveUser: authStore.isActiveUser,
       userRole: authStore.userRole,
+      mustChangePassword: authStore.mustChangePassword,
     });
 
     const allowedRoles = to.meta?.roles as RolUsuario[] | undefined;

@@ -25,6 +25,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.database import AsyncSessionLocal
+from src.realtime_pubsub import build_realtime_event_from_dict, publish_realtime_event
 from src.redis_client import get_redis_client
 from src.security import validate_production_security_settings
 from src.worker_media import (
@@ -47,6 +48,7 @@ from src.worker_scheduler import (
     _NOTIFICATIONS_PROCESSING,
     _NOTIFICATIONS_QUEUE,
     MAX_DLQ_ITEMS,
+    adjuntar_archivos_correo,
     consumir_cola_tick,
     decodificar_json_objeto,
     encolar_notificacion_correo,
@@ -169,6 +171,7 @@ def _construir_mensaje_correo(evento: dict[str, Any], destinatarios: list[str], 
     msg["To"] = _sanitize_header(", ".join(destinatarios))
     msg["Subject"] = _sanitize_header(str(evento.get("asunto", "")))
     msg.set_content(str(evento.get("cuerpo", "")))
+    adjuntar_archivos_correo(msg, evento)
     return msg
 
 
@@ -193,6 +196,12 @@ def enviar_correo_smtp(evento: dict[str, Any], settings: WorkerSettings) -> None
     _despachar_smtp(msg, settings)
 
 
+async def _emitir_ws_evento_worker(evento: dict[str, Any], redis_client: Any) -> None:
+    ws_event = build_realtime_event_from_dict(evento.get("ws_event"))
+    if ws_event is not None:
+        await publish_realtime_event(redis_client, ws_event)
+
+
 async def procesar_mensaje_notificacion(
     raw_payload: str,
     redis_client: Any,
@@ -207,6 +216,7 @@ async def procesar_mensaje_notificacion(
 
     try:
         await asyncio.to_thread(enviar_correo_smtp, evento, settings)
+        await _emitir_ws_evento_worker(evento, redis_client)
         return True
     except (OSError, smtplib.SMTPException, ValueError) as exc:
         logger.warning("Fallo procesando notificación por correo: %s", exc)

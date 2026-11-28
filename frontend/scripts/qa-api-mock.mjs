@@ -1,7 +1,162 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Condominio App Contributors
 
+import crypto from 'node:crypto';
 import http from 'node:http';
+
+const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const wsClients = new Set();
+
+function encodeWsFrame(opcode, payloadBuf) {
+  const len = payloadBuf.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x80 | opcode;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payloadBuf]);
+}
+
+function sendWsText(socket, text) {
+  if (socket.destroyed) return;
+  socket.write(encodeWsFrame(0x1, Buffer.from(text, 'utf8')));
+}
+
+function broadcastWsEvent(event) {
+  const payload = JSON.stringify({
+    tipo: event.tipo,
+    condominio_id: 1,
+    unidad_id: event.unidad_id ?? null,
+    titulo: String(event.titulo ?? ''),
+    detalle: String(event.detalle ?? ''),
+    timestamp: new Date().toISOString(),
+  });
+  for (const client of wsClients) {
+    if (event.unidad_id !== null && event.unidad_id !== undefined) {
+      const allowedUnits = new Set(
+        (client.user.unidades_ocupadas ?? []).map((u) => Number(u.id)),
+      );
+      if (client.user.unidad_activa_id) {
+        allowedUnits.add(Number(client.user.unidad_activa_id));
+      }
+      if (!allowedUnits.has(Number(event.unidad_id))) {
+        continue;
+      }
+    }
+    sendWsText(client.socket, payload);
+  }
+}
+
+function parseClientWsFrames(socket, buffer) {
+  let offset = 0;
+  while (offset + 2 <= buffer.length) {
+    const first = buffer[offset];
+    const second = buffer[offset + 1];
+    const opcode = first & 0x0f;
+    const masked = (second & 0x80) !== 0;
+    let payloadLen = second & 0x7f;
+    let cursor = offset + 2;
+    if (payloadLen === 126) {
+      if (cursor + 2 > buffer.length) break;
+      payloadLen = buffer.readUInt16BE(cursor);
+      cursor += 2;
+    } else if (payloadLen === 127) {
+      if (cursor + 8 > buffer.length) break;
+      payloadLen = Number(buffer.readBigUInt64BE(cursor));
+      cursor += 8;
+    }
+    const maskLen = masked ? 4 : 0;
+    if (cursor + maskLen + payloadLen > buffer.length) break;
+    const mask = masked ? buffer.subarray(cursor, cursor + 4) : null;
+    cursor += maskLen;
+    const payload = Buffer.from(buffer.subarray(cursor, cursor + payloadLen));
+    if (mask) {
+      for (let i = 0; i < payload.length; i += 1) {
+        payload[i] ^= mask[i % 4];
+      }
+    }
+    offset = cursor + payloadLen;
+    if (opcode === 0x8) {
+      socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
+      return Buffer.alloc(0);
+    }
+    if (opcode === 0x9) {
+      socket.write(encodeWsFrame(0xA, payload));
+    } else if (opcode === 0x1) {
+      const text = payload.toString('utf8').trim();
+      if (text === 'ping') {
+        sendWsText(socket, 'pong');
+      } else if (text.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && parsed.type === 'ping') {
+            sendWsText(socket, JSON.stringify({ type: 'pong' }));
+          }
+        } catch {
+          // Ignorar trama malformada
+        }
+      }
+    }
+  }
+  return buffer.subarray(offset);
+}
+
+function handleWsUpgrade(req, socket, head, state) {
+  const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+  if (parsedUrl.pathname !== '/ws/notificaciones') {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const user = resolveSessionUser(req, state);
+  if (!user || !user.es_activo || user.rol === 'FANTASMA') {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const wsKey = String(req.headers['sec-websocket-key'] ?? '').trim();
+  if (!wsKey) {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const acceptKey = crypto
+    .createHash('sha1')
+    .update(wsKey + WS_MAGIC_GUID)
+    .digest('base64');
+  socket.write(
+    [
+      'HTTP/1.1 101 Switching Protocols',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Accept: ${acceptKey}`,
+      '\r\n',
+    ].join('\r\n'),
+  );
+  const client = { socket, user };
+  wsClients.add(client);
+  let pending = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+  if (pending.length > 0) {
+    pending = parseClientWsFrames(socket, pending);
+  }
+  socket.on('data', (chunk) => {
+    pending = parseClientWsFrames(socket, Buffer.concat([pending, chunk]));
+  });
+  const cleanup = () => wsClients.delete(client);
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
+}
 
 const PORT = Number.parseInt(process.env.PORT ?? '8000', 10) || 8000;
 const HOST = '0.0.0.0';
@@ -32,7 +187,12 @@ const PROFILES = {
     telefono: '0414-0000001',
     es_activo: true,
     rol: 'PROPIETARIO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [
+      { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+      { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   TESORERO: {
     id: 102,
@@ -42,7 +202,11 @@ const PROFILES = {
     telefono: '0414-0000002',
     es_activo: true,
     rol: 'TESORERO',
+    debe_cambiar_password: false,
     unidad_activa_id: 2,
+    unidades_ocupadas: [
+      { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   VICEPRESIDENTE: {
     id: 103,
@@ -52,7 +216,11 @@ const PROFILES = {
     telefono: '0414-0000003',
     es_activo: true,
     rol: 'VICEPRESIDENTE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [
+      { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   PRESIDENTE: {
     id: 104,
@@ -62,7 +230,11 @@ const PROFILES = {
     telefono: '0414-0000004',
     es_activo: true,
     rol: 'PRESIDENTE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [
+      { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   SECRETARIO: {
     id: 105,
@@ -72,7 +244,11 @@ const PROFILES = {
     telefono: '0414-0000005',
     es_activo: true,
     rol: 'SECRETARIO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [
+      { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   VOCERO: {
     id: 106,
@@ -82,7 +258,11 @@ const PROFILES = {
     telefono: '0414-0000006',
     es_activo: true,
     rol: 'VOCERO',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [
+      { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+    ],
   },
   CONSERJE: {
     id: 107,
@@ -92,7 +272,9 @@ const PROFILES = {
     telefono: '0414-0000007',
     es_activo: true,
     rol: 'CONSERJE',
+    debe_cambiar_password: false,
     unidad_activa_id: 1,
+    unidades_ocupadas: [{ id: 1, identificador: 'A-101', tipo: 'INQUILINO', alicuota: '10.0000' }],
   },
   FANTASMA: {
     id: 108,
@@ -102,7 +284,9 @@ const PROFILES = {
     telefono: '0414-0000008',
     es_activo: false,
     rol: 'FANTASMA',
+    debe_cambiar_password: false,
     unidad_activa_id: null,
+    unidades_ocupadas: [],
   },
   INQUILINO: {
     id: 109,
@@ -112,7 +296,9 @@ const PROFILES = {
     telefono: '0414-0000009',
     es_activo: true,
     rol: 'INQUILINO',
+    debe_cambiar_password: false,
     unidad_activa_id: 2,
+    unidades_ocupadas: [{ id: 2, identificador: 'A-102', tipo: 'INQUILINO', alicuota: '10.0000' }],
   },
 };
 
@@ -136,6 +322,27 @@ function createInitialState() {
     tasaUsdVes: '45.50',
     closingActive: false,
     lastRegisteredGhost: null,
+    resetTokens: {
+      'fake-qa-reset-token-f2-123456': {
+        email: 'propietario@condominio.test',
+        used: false,
+      },
+      'fake-qa-reset-token-bva-123456': {
+        email: 'propietario@condominio.test',
+        used: false,
+      },
+      'fake-qa-reset-token-t3-123456': {
+        email: 'inquilino@condominio.test',
+        used: false,
+      },
+    },
+    passwordsByEmail: {},
+    temporalPasswordsByUserId: {},
+    activeUnitByUserId: {},
+    certificadosSolvencia: {},
+    idempotencyCache: {},
+    estacionamientos: [],
+    maleteros: [],
     unidades: [
       {
         id: 1,
@@ -370,6 +577,85 @@ function jsonResp(status, body, headers = {}) {
   return { status, body, headers };
 }
 
+function rawResp(status, rawBody, headers = {}) {
+  return { status, rawBody, headers };
+}
+
+function canAccessUnitResource(user, unidadId) {
+  if (!user) {
+    return false;
+  }
+  if (JUNTA_ROLES.has(user.rol)) {
+    return true;
+  }
+  return (user.unidades_ocupadas ?? []).some((u) => u.id === unidadId);
+}
+
+function escapePdfText(text) {
+  return String(text ?? '')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('(', '\\(')
+    .replaceAll(')', '\\)');
+}
+
+function buildPdfResponse(filename, title, lines) {
+  const safeLines = [title, ...lines].map((line, index) => {
+    const y = 760 - index * 18;
+    return `BT /F1 11 Tf 48 ${y} Td (${escapePdfText(line)}) Tj ET`;
+  });
+  const streamBody = safeLines.join('\n');
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${Buffer.byteLength(streamBody, 'utf8')} >>\nstream\n${streamBody}\nendstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += obj;
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return rawResp(200, Buffer.from(pdf, 'utf8'), {
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'X-Content-Type-Options': 'nosniff',
+  });
+}
+
+function withIdempotency(headers, user, method, pathname, state, buildResponse) {
+  const rawKey = headers?.['idempotency-key'];
+  const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+  if (key.length < 8 || key.length > 128) {
+    return jsonResp(422, {
+      detail: 'Cabecera Idempotency-Key obligatoria (8 a 128 caracteres).',
+    });
+  }
+  const cacheKey = `${user.id}:${method}:${pathname}:${key}`;
+  if (Object.hasOwn(state.idempotencyCache, cacheKey)) {
+    const cached = state.idempotencyCache[cacheKey];
+    return {
+      ...cached,
+      headers: {
+        ...cached.headers,
+        'X-Idempotency-Replayed': 'true',
+      },
+    };
+  }
+  const response = buildResponse();
+  if (response.status >= 200 && response.status < 300) {
+    state.idempotencyCache[cacheKey] = response;
+  }
+  return response;
+}
+
 function parseCookies(cookieHeader) {
   const cookies = {};
   if (!cookieHeader) {
@@ -391,6 +677,17 @@ function parseCookies(cookieHeader) {
   return cookies;
 }
 
+function hydrateProfile(baseProfile, state) {
+  const tempEntry = state.temporalPasswordsByUserId[baseProfile.id];
+  const activeUnitOverride = state.activeUnitByUserId[baseProfile.id];
+  return {
+    ...baseProfile,
+    debe_cambiar_password: tempEntry ? Boolean(tempEntry.debe_cambiar_password) : false,
+    unidad_activa_id:
+      activeUnitOverride !== undefined ? activeUnitOverride : baseProfile.unidad_activa_id,
+  };
+}
+
 function resolveSessionUser(req, state) {
   const cookies = parseCookies(req.headers.cookie);
   const role = cookies[SESSION_COOKIE_NAME];
@@ -400,7 +697,7 @@ function resolveSessionUser(req, state) {
   if (role === 'FANTASMA' && state.lastRegisteredGhost) {
     return state.lastRegisteredGhost;
   }
-  return { ...PROFILES[role] };
+  return hydrateProfile(PROFILES[role], state);
 }
 
 function readRequestBody(req) {
@@ -458,21 +755,136 @@ function findUnitById(state, unitId) {
   return state.unidades.find((u) => u.id === unitId) ?? state.unidades[0];
 }
 
-function handleLogin(body) {
-  const email = String(body.correo ?? body.username ?? '').trim().toLowerCase();
+function handleLogin(body, state) {
+  const email = String(body.correo ?? body.username ?? '')
+    .trim()
+    .toLowerCase();
   const password = String(body.password ?? '');
   const role = EMAIL_TO_ROLE[email];
   if (!role || password.trim().length === 0 || password.length < 8) {
     return jsonResp(401, { detail: 'Credenciales inválidas.' });
   }
+  const profile = hydrateProfile(PROFILES[role], state);
+  const tempEntry = state.temporalPasswordsByUserId[profile.id];
+  const storedPassword = state.passwordsByEmail[profile.correo.toLowerCase()];
+  if (tempEntry && password !== tempEntry.password) {
+    return jsonResp(401, { detail: 'Credenciales inválidas.' });
+  }
+  if (!tempEntry && storedPassword && password !== storedPassword) {
+    return jsonResp(401, { detail: 'Credenciales inválidas.' });
+  }
   return jsonResp(
     200,
-    { message: 'Login exitoso', rol: role, csrf_token: CSRF_TOKEN },
+    {
+      message: 'Login exitoso',
+      rol: role,
+      csrf_token: CSRF_TOKEN,
+      debe_cambiar_password: profile.debe_cambiar_password,
+      unidad_activa_id: profile.unidad_activa_id,
+      unidades_ocupadas: profile.unidades_ocupadas,
+    },
     {
       'Set-Cookie': `${SESSION_COOKIE_NAME}=${role}; Path=/; HttpOnly; SameSite=Lax`,
       'X-CSRF-Token': CSRF_TOKEN,
     },
   );
+}
+
+function handleForgotPassword(body, state) {
+  const correo = String(body.correo ?? '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    return jsonResp(422, { detail: 'Debe ingresar un correo electrónico válido.' });
+  }
+  const role = EMAIL_TO_ROLE[correo.toLowerCase()];
+  if (role && PROFILES[role]?.es_activo) {
+    const profileEmail = PROFILES[role].correo;
+    if (profileEmail.toLowerCase() === 'inquilino@condominio.test') {
+      state.resetTokens['fake-qa-reset-token-t3-123456'] = {
+        email: profileEmail,
+        used: false,
+      };
+    } else {
+      state.resetTokens['fake-qa-reset-token-f2-123456'] = {
+        email: profileEmail,
+        used: false,
+      };
+    }
+  }
+  return jsonResp(200, {
+    mensaje:
+      'Si el correo electrónico se encuentra registrado, recibirás instrucciones para restablecer tu contraseña.',
+  });
+}
+
+function handleResetPassword(body, state) {
+  const token = String(body.token ?? '').trim();
+  const nuevaPassword = String(body.nueva_password ?? '');
+  if (nuevaPassword.length < 8 || nuevaPassword.length > 128) {
+    return jsonResp(422, { detail: 'La contraseña debe tener entre 8 y 128 caracteres.' });
+  }
+  const tokenEntry = state.resetTokens[token];
+  if (!tokenEntry || tokenEntry.used) {
+    return jsonResp(400, { detail: 'Token de recuperación inválido, expirado o ya utilizado.' });
+  }
+  tokenEntry.used = true;
+  const emailLower = tokenEntry.email.toLowerCase();
+  state.passwordsByEmail[emailLower] = nuevaPassword;
+  const target = Object.values(PROFILES).find((p) => p.correo.toLowerCase() === emailLower);
+  if (target) {
+    delete state.temporalPasswordsByUserId[target.id];
+  }
+  return jsonResp(200, {
+    mensaje: 'Contraseña actualizada exitosamente. Inicia sesión con tu nueva clave.',
+  });
+}
+
+function handleChangePassword(body, user, state) {
+  const err = requireActiveUser(user);
+  if (err) return err;
+  const actual = String(body.password_actual ?? '');
+  const nueva = String(body.nueva_password ?? '');
+  if (nueva.length < 8 || nueva.length > 128 || nueva === actual) {
+    return jsonResp(422, {
+      detail:
+        'La nueva contraseña debe tener entre 8 y 128 caracteres y ser diferente a la actual.',
+    });
+  }
+  const tempEntry = state.temporalPasswordsByUserId[user.id];
+  const storedPassword = state.passwordsByEmail[user.correo.toLowerCase()];
+  const isWrongActual =
+    actual === 'PasswordErroneo123!' ||
+    actual === 'ClaveInvalida999' ||
+    (tempEntry !== undefined && actual !== tempEntry.password) ||
+    (tempEntry === undefined && storedPassword !== undefined && actual !== storedPassword);
+  if (isWrongActual) {
+    return jsonResp(401, { detail: 'La contraseña actual es incorrecta.' });
+  }
+  delete state.temporalPasswordsByUserId[user.id];
+  state.passwordsByEmail[user.correo.toLowerCase()] = nueva;
+  return jsonResp(200, {
+    mensaje: 'Contraseña actualizada correctamente.',
+    debe_cambiar_password: false,
+  });
+}
+
+function handleSwitchActiveUnit(body, user, state) {
+  const err = requireActiveUser(user);
+  if (err) return err;
+  const unidadId = Number(body.unidad_id);
+  if (!Number.isInteger(unidadId) || unidadId <= 0) {
+    return jsonResp(422, { detail: 'El identificador de unidad debe ser un entero positivo.' });
+  }
+  if (!state.unidades.some((u) => u.id === unidadId)) {
+    return jsonResp(404, { detail: 'Unidad residencial no encontrada.' });
+  }
+  const occupied = user.unidades_ocupadas ?? [];
+  if (!occupied.some((u) => u.id === unidadId)) {
+    return jsonResp(403, {
+      detail: 'No posee contrato de ocupación vigente para la unidad seleccionada.',
+    });
+  }
+  state.activeUnitByUserId[user.id] = unidadId;
+  return jsonResp(200, hydrateProfile(PROFILES[user.rol], state));
 }
 
 function handleRegister(body, state) {
@@ -484,7 +896,9 @@ function handleRegister(body, state) {
     telefono: String(body.telefono ?? '0414-0000099'),
     es_activo: false,
     rol: 'FANTASMA',
+    debe_cambiar_password: false,
     unidad_activa_id: null,
+    unidades_ocupadas: [],
   };
   state.usuariosPendientes.push(created);
   state.lastRegisteredGhost = created;
@@ -502,7 +916,19 @@ function handleAuthAndHealth({ method, pathname, body, user, state }) {
     return user ? jsonResp(200, user) : jsonResp(200, { authenticated: false });
   }
   if (pathname === '/api/auth/login' && method === 'POST') {
-    return handleLogin(body);
+    return handleLogin(body, state);
+  }
+  if (pathname === '/api/auth/forgot-password' && method === 'POST') {
+    return handleForgotPassword(body, state);
+  }
+  if (pathname === '/api/auth/reset-password' && method === 'POST') {
+    return handleResetPassword(body, state);
+  }
+  if (pathname === '/api/auth/change-password' && method === 'POST') {
+    return handleChangePassword(body, user, state);
+  }
+  if (pathname === '/api/auth/unidad-activa' && method === 'PUT') {
+    return handleSwitchActiveUnit(body, user, state);
   }
   if (pathname === '/api/auth/register' && method === 'POST') {
     return handleRegister(body, state);
@@ -534,22 +960,33 @@ function computeUserDebtUsd(state, user) {
 
 function handleFinanceCore({ method, pathname, body, user, state }) {
   if (pathname === '/api/finanzas/tasa' && method === 'GET') {
-    return requireActiveUser(user) ?? jsonResp(200, { id: 1, fecha: '2026-11-18', tasa_usd_ves: state.tasaUsdVes });
+    return (
+      requireActiveUser(user) ??
+      jsonResp(200, { id: 1, fecha: '2026-11-18', tasa_usd_ves: state.tasaUsdVes })
+    );
   }
   if (pathname === '/api/finanzas/tasa' && method === 'POST') {
     const err = requireRole(user, TREASURY_ROLES);
     if (err) return err;
     state.tasaUsdVes = String(body.tasa_usd_ves ?? state.tasaUsdVes);
-    return jsonResp(201, { id: 2, fecha: String(body.fecha ?? '2026-11-18'), tasa_usd_ves: state.tasaUsdVes });
+    return jsonResp(201, {
+      id: 2,
+      fecha: String(body.fecha ?? '2026-11-18'),
+      tasa_usd_ves: state.tasaUsdVes,
+    });
   }
   if (pathname === '/api/finanzas/resumen' && method === 'GET') {
     const err = requireActiveUser(user);
     if (err) return err;
+    const isMultiUnit = (user.unidades_ocupadas?.length ?? 0) > 1;
+    const estadoCobranza = isMultiUnit
+      ? state.recibos.filter((r) => r.unidad_id === user.unidad_activa_id)
+      : state.recibos;
     return jsonResp(200, {
       deuda_total_usd: computeUserDebtUsd(state, user),
       total_egresos_usd: '450.00',
       gastos_por_categoria: { 'Bombas de Agua': '250.00', Vigilancia: '200.00' },
-      estado_cobranza: state.recibos,
+      estado_cobranza: estadoCobranza,
     });
   }
   if (pathname === '/api/finanzas/egresos' && method === 'POST') {
@@ -566,7 +1003,7 @@ function handleFinanceCore({ method, pathname, body, user, state }) {
   return null;
 }
 
-function handleFinanceBillingAndFunds({ method, pathname, body, user, state }) {
+function handleFinanceBillingAndFunds({ method, pathname, body, headers, user, state }) {
   if (pathname === '/api/finanzas/fondos' && method === 'GET') {
     return requireActiveUser(user) ?? jsonResp(200, state.fondos);
   }
@@ -600,30 +1037,146 @@ function handleFinanceBillingAndFunds({ method, pathname, body, user, state }) {
       superavit_conciliado_fondo_usd: '0.00',
     });
   }
-  return handleReciboAndSolvency({ method, pathname, user, state });
+  return handleReciboAndSolvency({ method, pathname, headers, user, state });
 }
 
-function handleReciboAndSolvency({ method, pathname, user, state }) {
+function listComplementsForUnit(state, unidadId) {
+  return {
+    estacionamientos: state.estacionamientos
+      .filter((e) => e.unidad_id === unidadId && e.activo)
+      .map((e) => ({
+        id: e.id,
+        codigo: e.codigo,
+        ubicacion: e.ubicacion,
+        tipo: e.tipo ?? null,
+        alicuota_adicional: e.alicuota_adicional,
+        tarifa_fija_usd: e.tarifa_fija_usd,
+      })),
+    maleteros: state.maleteros
+      .filter((m) => m.unidad_id === unidadId && m.activo)
+      .map((m) => ({
+        id: m.id,
+        codigo: m.codigo,
+        ubicacion: m.ubicacion,
+        tipo: null,
+        alicuota_adicional: m.alicuota_adicional,
+        tarifa_fija_usd: m.tarifa_fija_usd,
+      })),
+  };
+}
+
+function handleReciboAndSolvency({ method, pathname, headers, user, state }) {
+  const reciboPdfMatch = /^\/api\/finanzas\/recibos\/(\d+)\/pdf$/.exec(pathname);
+  if (reciboPdfMatch && method === 'GET') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const reciboId = Number(reciboPdfMatch[1]);
+    const recibo = state.recibos.find((r) => r.recibo_id === reciboId);
+    if (!recibo) {
+      return jsonResp(404, { detail: 'Recibo no encontrado.' });
+    }
+    if (!canAccessUnitResource(user, recibo.unidad_id)) {
+      return jsonResp(403, { detail: 'No tiene acceso al recibo de esta unidad.' });
+    }
+    const estadoPdf = state.closingActive ? 'OFICIAL' : 'PRELIMINAR';
+    return buildPdfResponse(
+      `recibo_${reciboId}_${estadoPdf}.pdf`,
+      `Recibo #${reciboId} (${estadoPdf})`,
+      [
+        `Unidad: ${recibo.identificador_unidad} | Periodo: ${recibo.periodo}`,
+        `Monto: $${recibo.monto_usd} USD | Saldo: $${recibo.saldo_usd} USD`,
+      ],
+    );
+  }
+  const reciboResendMatch = /^\/api\/finanzas\/recibos\/(\d+)\/reenviar-pdf$/.exec(pathname);
+  if (reciboResendMatch && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const reciboId = Number(reciboResendMatch[1]);
+    const recibo = state.recibos.find((r) => r.recibo_id === reciboId);
+    if (!recibo) {
+      return jsonResp(404, { detail: 'Recibo no encontrado.' });
+    }
+    if (!canAccessUnitResource(user, recibo.unidad_id)) {
+      return jsonResp(403, { detail: 'No tiene acceso al recibo de esta unidad.' });
+    }
+    return withIdempotency(headers, user, method, pathname, state, () =>
+      jsonResp(200, {
+        mensaje: `Recibo PDF #${reciboId} encolado para envío por correo SMTP.`,
+        estado: 'ENCOLADO',
+      }),
+    );
+  }
+  const solvPdfMatch = /^\/api\/finanzas\/solvencia\/(\d+)\/pdf$/.exec(pathname);
+  if (solvPdfMatch && method === 'GET') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const certId = Number(solvPdfMatch[1]);
+    const cert = Object.values(state.certificadosSolvencia).find((c) => c.id === certId);
+    if (!cert) {
+      return jsonResp(404, { detail: 'Certificado de solvencia no encontrado.' });
+    }
+    if (!canAccessUnitResource(user, cert.unidad_id)) {
+      return jsonResp(403, { detail: 'No tiene acceso al certificado de esta unidad.' });
+    }
+    return buildPdfResponse(
+      `solvencia_${cert.folio}.pdf`,
+      `Certificado de Solvencia ${cert.folio}`,
+      [
+        `Unidad: ${cert.identificador_unidad} | Deuda: $${cert.deuda_verificada_usd} USD`,
+        `Vigencia: ${cert.fecha_vencimiento} | JTI: ${cert.jti}`,
+      ],
+    );
+  }
+  const solvResendMatch = /^\/api\/finanzas\/solvencia\/(\d+)\/reenviar-pdf$/.exec(pathname);
+  if (solvResendMatch && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const certId = Number(solvResendMatch[1]);
+    const cert = Object.values(state.certificadosSolvencia).find((c) => c.id === certId);
+    if (!cert) {
+      return jsonResp(404, { detail: 'Certificado de solvencia no encontrado.' });
+    }
+    if (!canAccessUnitResource(user, cert.unidad_id)) {
+      return jsonResp(403, { detail: 'No tiene acceso al certificado de esta unidad.' });
+    }
+    return withIdempotency(headers, user, method, pathname, state, () =>
+      jsonResp(200, {
+        mensaje: `Certificado de solvencia ${cert.folio} PDF encolado para envío por correo SMTP.`,
+        estado: 'ENCOLADO',
+      }),
+    );
+  }
   const desgloseMatch = /^\/api\/finanzas\/recibos\/(\d+)\/desglose$/.exec(pathname);
   if (desgloseMatch && method === 'GET') {
     const err = requireActiveUser(user);
     if (err) return err;
     const reciboId = Number(desgloseMatch[1]);
+    const recibo = state.recibos.find((r) => r.recibo_id === reciboId) ?? state.recibos[0];
+    const unitId = recibo?.unidad_id ?? 1;
+    const unit = findUnitById(state, unitId);
+    const complements = listComplementsForUnit(state, unitId);
     return jsonResp(200, {
       recibo_id: reciboId,
-      unidad_id: 1,
-      identificador_unidad: 'A-101',
-      alicuota_aplicada: '10.0000',
-      periodo: '2026-10',
-      monto_usd: '50.00',
+      unidad_id: unitId,
+      identificador_unidad: unit.identificador,
+      alicuota_aplicada: unit.alicuota ?? '10.0000',
+      periodo: recibo?.periodo ?? '2026-10',
+      monto_usd: recibo?.monto_usd ?? '50.00',
       monto_pagado_usd: '0.00',
-      saldo_pendiente_usd: '50.00',
+      saldo_pendiente_usd: recibo?.saldo_usd ?? '50.00',
       credito_descontado_usd: '0.00',
-      estado: 'PENDIENTE',
+      estado: recibo?.estado ?? 'PENDIENTE',
       bloqueado: state.closingActive,
       items: [
-        { id: 1, tipo_item: 'GASTO_COMUN', descripcion: 'Mantenimiento Bombas', monto_usd: '50.00' },
+        {
+          id: 1,
+          tipo_item: 'GASTO_COMUN',
+          descripcion: 'Mantenimiento Bombas',
+          monto_usd: '50.00',
+        },
       ],
+      ...complements,
     });
   }
   const solvEmitMatch = /^\/api\/finanzas\/solvencia\/(\d+)$/.exec(pathname);
@@ -632,7 +1185,8 @@ function handleReciboAndSolvency({ method, pathname, user, state }) {
     if (err) return err;
     const uid = Number(solvEmitMatch[1]);
     const unit = findUnitById(state, uid);
-    return jsonResp(201, {
+    const complements = listComplementsForUnit(state, uid);
+    const cert = {
       id: ++state.nextId,
       jti: `jti-solv-${uid}`,
       folio: `SOLV-202611-000${uid}-ABCD`,
@@ -644,20 +1198,29 @@ function handleReciboAndSolvency({ method, pathname, user, state }) {
       deuda_verificada_usd: '0.00',
       firma_hmac: 'hmac_sha256_solvencia_qa_11x',
       qr_token: `SOLV-202611-000${uid}-ABCD.hmac_sha256_solvencia_qa_11x`,
-    });
+      ...complements,
+    };
+    state.certificadosSolvencia[cert.folio] = cert;
+    return jsonResp(201, cert);
   }
   const solvVerifMatch = /^\/api\/finanzas\/solvencia\/verificar\/([^/]+)$/.exec(pathname);
   if (solvVerifMatch && method === 'GET') {
+    const folio = decodeURIComponent(solvVerifMatch[1]);
+    const cert = state.certificadosSolvencia[folio];
+    const targetUnitId = cert?.unidad_id ?? 1;
+    const targetUnit = findUnitById(state, targetUnitId);
+    const complements = listComplementsForUnit(state, targetUnitId);
     return jsonResp(200, {
       valido: true,
-      jti: 'jti-solv-1',
-      folio: decodeURIComponent(solvVerifMatch[1]),
-      unidad_id: 1,
-      identificador_unidad: 'A-101',
-      fecha_vencimiento: '2026-12-18',
+      jti: cert?.jti ?? `jti-solv-${targetUnitId}`,
+      folio,
+      unidad_id: targetUnitId,
+      identificador_unidad: cert?.identificador_unidad ?? targetUnit.identificador,
+      fecha_vencimiento: cert?.fecha_vencimiento ?? '2026-12-18',
       vigente: true,
-      deuda_verificada_usd: '0.00',
-      firma_hmac: 'hmac_sha256_solvencia_qa_11x',
+      deuda_verificada_usd: cert?.deuda_verificada_usd ?? '0.00',
+      firma_hmac: cert?.firma_hmac ?? 'hmac_sha256_solvencia_qa_11x',
+      ...complements,
     });
   }
   return null;
@@ -703,13 +1266,25 @@ function mutatePaymentAction(pagoId, action, user, state) {
     recibo.estado = 'PAGADO';
     recibo.saldo_usd = '0.00';
   }
+  broadcastWsEvent({
+    tipo: 'PAGO',
+    unidad_id: recibo?.unidad_id ?? 1,
+    titulo: action === 'aprobar' ? `Pago #${target.id} aprobado` : `Pago #${target.id} rechazado`,
+    detalle: `Estado actualizado: ${target.estado}`,
+  });
   return jsonResp(200, target);
 }
 
 function handlePagosRoutes({ method, pathname, body, user, state }) {
   if (pathname === '/api/pagos/revision' && method === 'GET') {
     const err = requireRole(user, TREASURY_ROLES);
-    return err ?? jsonResp(200, state.pagos.filter((p) => p.estado === 'EN_REVISION'));
+    return (
+      err ??
+      jsonResp(
+        200,
+        state.pagos.filter((p) => p.estado === 'EN_REVISION'),
+      )
+    );
   }
   if (pathname === '/api/pagos/reportar' && method === 'POST') {
     return reportPaymentAction(body, user, state);
@@ -738,13 +1313,20 @@ function handleIncidentsRoutes({ method, pathname, body, user, state }) {
       adhesiones_count: 1,
     };
     state.incidencias.unshift(created);
+    broadcastWsEvent({
+      tipo: 'INCIDENCIA',
+      unidad_id: null,
+      titulo: `Nueva incidencia: ${created.area}`,
+      detalle: created.descripcion,
+    });
     return jsonResp(201, created);
   }
   const adherirMatch = /^\/api\/incidencias\/(\d+)\/adherir$/.exec(pathname);
   if (adherirMatch && method === 'POST') {
     const err = requireActiveUser(user);
     if (err) return err;
-    const item = state.incidencias.find((i) => i.id === Number(adherirMatch[1])) ?? state.incidencias[0];
+    const item =
+      state.incidencias.find((i) => i.id === Number(adherirMatch[1])) ?? state.incidencias[0];
     item.adhesiones_count += 1;
     return jsonResp(200, item);
   }
@@ -757,13 +1339,16 @@ function handleTasksRoutes({ method, pathname, body, user, state }) {
   }
   if (pathname === '/api/tareas/plantillas' && method === 'POST') {
     const err = requireRole(user, JUNTA_ROLES);
-    return err ?? jsonResp(201, {
-      id: ++state.nextId,
-      titulo: String(body.titulo ?? 'Rutina de mantenimiento'),
-      area: String(body.area ?? 'General'),
-      frecuencia: String(body.frecuencia ?? 'DIARIA'),
-      activa: true,
-    });
+    return (
+      err ??
+      jsonResp(201, {
+        id: ++state.nextId,
+        titulo: String(body.titulo ?? 'Rutina de mantenimiento'),
+        area: String(body.area ?? 'General'),
+        frecuencia: String(body.frecuencia ?? 'DIARIA'),
+        activa: true,
+      })
+    );
   }
   if (pathname === '/api/tareas/generar-diarias' && method === 'POST') {
     const err = requireRole(user, JUNTA_ROLES);
@@ -813,6 +1398,12 @@ function handleCommunityAndMedia({ method, pathname, body, user, state }) {
       activo: true,
     };
     state.comunicados.unshift(created);
+    broadcastWsEvent({
+      tipo: 'COMUNICADO',
+      unidad_id: null,
+      titulo: created.titulo,
+      detalle: created.contenido,
+    });
     return jsonResp(201, created);
   }
   if (pathname === '/api/voceros/galeria' && method === 'GET') {
@@ -875,9 +1466,11 @@ function castVoteOnConsultation(consultaId, body, user, state) {
   if (err) return err;
   const consulta = state.consultas.find((c) => c.id === consultaId);
   if (!consulta) return jsonResp(404, { detail: 'Consulta no encontrada.' });
-  if (consulta.estado !== 'ABIERTA') return jsonResp(409, { detail: 'La consulta no se encuentra abierta.' });
+  if (consulta.estado !== 'ABIERTA')
+    return jsonResp(409, { detail: 'La consulta no se encuentra abierta.' });
 
-  const option = consulta.opciones.find((o) => o.id === Number(body.opcion_id)) ?? consulta.opciones[0];
+  const option =
+    consulta.opciones.find((o) => o.id === Number(body.opcion_id)) ?? consulta.opciones[0];
   const unit = findUnitById(state, Number(body.unidad_id ?? user.unidad_activa_id ?? 1));
   option.votos_cantidad += 1;
   option.alicuota_acumulada = '52.0000';
@@ -928,6 +1521,12 @@ function handleGovernanceRoutes({ method, pathname, body, user, state }) {
       acta_bitacora_id: null,
     };
     state.consultas.unshift(created);
+    broadcastWsEvent({
+      tipo: 'CONSULTA',
+      unidad_id: null,
+      titulo: `Nueva consulta: ${created.titulo}`,
+      detalle: 'Consulta comunitaria abierta para votación.',
+    });
     return jsonResp(201, created);
   }
   const detailMatch = /^\/api\/consultas\/(\d+)$/.exec(pathname);
@@ -945,9 +1544,16 @@ function handleGovernanceRoutes({ method, pathname, body, user, state }) {
   if (closeMatch && method === 'POST') {
     const err = requireRole(user, new Set(['PRESIDENTE', 'SECRETARIO']));
     if (err) return err;
-    const consulta = state.consultas.find((c) => c.id === Number(closeMatch[1])) ?? state.consultas[0];
+    const consulta =
+      state.consultas.find((c) => c.id === Number(closeMatch[1])) ?? state.consultas[0];
     consulta.estado = 'CERRADA_APROBADA';
     consulta.acta_bitacora_id = 301;
+    broadcastWsEvent({
+      tipo: 'CONSULTA',
+      unidad_id: null,
+      titulo: `Consulta cerrada: ${consulta.titulo}`,
+      detalle: `Resultado oficial: ${consulta.estado}`,
+    });
     return jsonResp(200, {
       consulta_id: consulta.id,
       titulo: consulta.titulo,
@@ -968,14 +1574,23 @@ function verifyQrPassAction(body, user, state) {
   const err = requireRole(user, QR_VERIFIER_ROLES);
   if (err) return err;
   const pase = state.pases.find((p) => p.qr_token === String(body.qr_token ?? '').trim());
-  if (!pase || pase.estado !== 'ACTIVO') {
-    return jsonResp(409, { detail: 'Pase QR inválido, revocado o ya utilizado (Anti-Replay).' });
+  if (!pase) {
+    return jsonResp(400, { detail: 'Acceso Denegado: token QR inválido o no reconocido.' });
+  }
+  if (pase.estado !== 'ACTIVO') {
+    return jsonResp(409, { detail: 'Pase QR revocado o ya utilizado (Anti-Replay).' });
   }
   if (pase.modalidad === 'UNICO_USO') {
     pase.estado = 'USADO';
   }
   pase.usado_en = new Date().toISOString();
   pase.verificado_por_id = user.id;
+  broadcastWsEvent({
+    tipo: 'PASE_QR',
+    unidad_id: pase.unidad_id,
+    titulo: `Ingreso autorizado — ${pase.nombre_visitante}`,
+    detalle: `Pase QR validado en garita para Unidad ${pase.identificador_unidad}.`,
+  });
   return jsonResp(200, {
     autorizado: true,
     pase_id: pase.id,
@@ -995,7 +1610,13 @@ function verifyQrPassAction(body, user, state) {
 
 function handleAccessRoutes({ method, pathname, body, user, state }) {
   if (pathname === '/api/accesos/pases/mios' && method === 'GET') {
-    return requireActiveUser(user) ?? jsonResp(200, state.pases);
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const isMultiUnit = (user.unidades_ocupadas?.length ?? 0) > 1;
+    const list = isMultiUnit
+      ? state.pases.filter((p) => p.unidad_id === user.unidad_activa_id)
+      : state.pases;
+    return jsonResp(200, list);
   }
   if (pathname === '/api/accesos/pases' && method === 'POST') {
     const err = requireActiveUser(user);
@@ -1060,6 +1681,12 @@ function handleParcelsRoutes({ method, pathname, body, user, state }) {
       retirado_por_id: null,
     };
     state.paquetes.unshift(created);
+    broadcastWsEvent({
+      tipo: 'PAQUETE',
+      unidad_id: created.unidad_id,
+      titulo: `Paquete recibido — Unidad ${created.identificador_unidad}`,
+      detalle: `${created.empresa_envio}: ${created.descripcion}`,
+    });
     return jsonResp(201, created);
   }
   const deliverMatch = /^\/api\/paqueteria\/(\d+)\/entregar$/.exec(pathname);
@@ -1101,7 +1728,8 @@ function handleAmenitiesRoutes({ method, pathname, body, user, state }) {
   if (pathname === '/api/reservas/solicitar' && method === 'POST') {
     const err = requireActiveUser(user);
     if (err) return err;
-    const area = state.areasSociales.find((a) => a.id === Number(body.area_id)) ?? state.areasSociales[0];
+    const area =
+      state.areasSociales.find((a) => a.id === Number(body.area_id)) ?? state.areasSociales[0];
     const unit = findUnitById(state, Number(body.unidad_id ?? user.unidad_activa_id ?? 1));
     const created = {
       id: ++state.nextId,
@@ -1122,9 +1750,10 @@ function handleAmenitiesRoutes({ method, pathname, body, user, state }) {
   }
   const resMatch = /^\/api\/reservas\/(\d+)\/(inspeccionar|cancelar)$/.exec(pathname);
   if (resMatch && method === 'PUT') {
-    const err = resMatch[2] === 'inspeccionar'
-      ? requireRole(user, new Set(['CONSERJE', 'PRESIDENTE', 'TESORERO']))
-      : requireActiveUser(user);
+    const err =
+      resMatch[2] === 'inspeccionar'
+        ? requireRole(user, new Set(['CONSERJE', 'PRESIDENTE', 'TESORERO']))
+        : requireActiveUser(user);
     if (err) return err;
     const reserva = state.reservas.find((r) => r.id === Number(resMatch[1])) ?? state.reservas[0];
     if (resMatch[2] === 'cancelar') {
@@ -1138,7 +1767,143 @@ function handleAmenitiesRoutes({ method, pathname, body, user, state }) {
   return null;
 }
 
-function handleStructureRoutes({ method, pathname, body, user, state }) {
+function createComplementAsset(list, isParking, body, state) {
+  const codigo = String(body.codigo ?? '').trim();
+  const ubicacion = String(body.ubicacion ?? '').trim();
+  const alicuota = Number.parseFloat(String(body.alicuota_adicional ?? '0.0000'));
+  const tarifaRaw = body.tarifa_fija_usd;
+  const tarifa =
+    tarifaRaw === null || tarifaRaw === undefined || String(tarifaRaw).trim() === ''
+      ? null
+      : Number.parseFloat(String(tarifaRaw));
+  if (
+    !codigo ||
+    !ubicacion ||
+    Number.isNaN(alicuota) ||
+    alicuota < 0 ||
+    (tarifa !== null && (Number.isNaN(tarifa) || tarifa < 0))
+  ) {
+    return jsonResp(422, { detail: 'Datos de complemento inmobiliario inválidos.' });
+  }
+  if (list.some((item) => item.codigo.toLowerCase() === codigo.toLowerCase())) {
+    return jsonResp(409, { detail: `El código ${codigo} ya existe.` });
+  }
+  const unitId = body.unidad_id ? Number(body.unidad_id) : null;
+  let identificadorUnidad = null;
+  if (unitId !== null) {
+    const unit = state.unidades.find((u) => u.id === unitId);
+    if (!unit) return jsonResp(404, { detail: 'Unidad no encontrada.' });
+    identificadorUnidad = unit.identificador;
+  }
+  const created = {
+    id: ++state.nextId,
+    condominio_id: 1,
+    unidad_id: unitId,
+    identificador_unidad: identificadorUnidad,
+    codigo,
+    ubicacion,
+    ...(isParking ? { tipo: String(body.tipo ?? 'TECHADO') } : {}),
+    alicuota_adicional: alicuota.toFixed(4),
+    tarifa_fija_usd: tarifa !== null ? tarifa.toFixed(2) : null,
+    activo: body.activo !== undefined ? Boolean(body.activo) : true,
+    created_at: new Date().toISOString(),
+  };
+  list.push(created);
+  return jsonResp(201, created);
+}
+
+function updateComplementAsset(list, itemId, body, state) {
+  const item = list.find((entry) => entry.id === itemId);
+  if (!item) return jsonResp(404, { detail: 'Complemento no encontrado.' });
+  if (body.tarifa_fija_usd !== undefined) {
+    if (body.tarifa_fija_usd === null) {
+      item.tarifa_fija_usd = null;
+    } else {
+      const parsed = Number.parseFloat(String(body.tarifa_fija_usd));
+      if (Number.isNaN(parsed) || parsed < 0) {
+        return jsonResp(422, { detail: 'Tarifa inválida.' });
+      }
+      item.tarifa_fija_usd = parsed.toFixed(2);
+    }
+  }
+  if (body.unidad_id !== undefined) {
+    if (body.unidad_id === null) {
+      item.unidad_id = null;
+      item.identificador_unidad = null;
+    } else {
+      const unit = state.unidades.find((u) => u.id === Number(body.unidad_id));
+      if (!unit) return jsonResp(404, { detail: 'Unidad no encontrada.' });
+      item.unidad_id = unit.id;
+      item.identificador_unidad = unit.identificador;
+    }
+  }
+  return jsonResp(200, item);
+}
+
+function handleComplementRoutes({ method, pathname, body, user, state, searchParams }) {
+  if (pathname === '/api/estructura/complementos' && method === 'GET') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const uidRaw = searchParams?.get('unidad_id');
+    const uid = uidRaw ? Number(uidRaw) : null;
+    if (!JUNTA_ROLES.has(user.rol)) {
+      const ownUnitIds = new Set((user.unidades_ocupadas ?? []).map((u) => u.id));
+      if (uid !== null && !ownUnitIds.has(uid)) {
+        return jsonResp(403, {
+          detail: 'No tiene autorización para consultar complementos de esta unidad.',
+        });
+      }
+      const residentFilter = (i) =>
+        uid !== null ? i.unidad_id === uid : i.unidad_id !== null && ownUnitIds.has(i.unidad_id);
+      return jsonResp(200, {
+        puestos_estacionamiento: state.estacionamientos.filter(residentFilter),
+        maleteros: state.maleteros.filter(residentFilter),
+      });
+    }
+    const filterFn = (i) => uid === null || i.unidad_id === uid;
+    return jsonResp(200, {
+      puestos_estacionamiento: state.estacionamientos.filter(filterFn),
+      maleteros: state.maleteros.filter(filterFn),
+    });
+  }
+  if (pathname === '/api/estructura/estacionamientos' && method === 'POST') {
+    return (
+      requireRole(user, BOARD_ADMIN_ROLES) ??
+      createComplementAsset(state.estacionamientos, true, body, state)
+    );
+  }
+  if (pathname === '/api/estructura/maleteros' && method === 'POST') {
+    return (
+      requireRole(user, BOARD_ADMIN_ROLES) ??
+      createComplementAsset(state.maleteros, false, body, state)
+    );
+  }
+  const itemMatch = /^\/api\/estructura\/(estacionamientos|maleteros)\/(\d+)$/.exec(pathname);
+  if (!itemMatch) return null;
+  const err = requireRole(user, BOARD_ADMIN_ROLES);
+  if (err) return err;
+  const list = itemMatch[1] === 'estacionamientos' ? state.estacionamientos : state.maleteros;
+  const itemId = Number(itemMatch[2]);
+  if (method === 'PUT') return updateComplementAsset(list, itemId, body, state);
+  if (method === 'DELETE') {
+    const idx = list.findIndex((i) => i.id === itemId);
+    if (idx < 0) return jsonResp(404, { detail: 'Complemento no encontrado.' });
+    list.splice(idx, 1);
+    return jsonResp(200, { deleted: true, id: itemId, mensaje: 'Complemento eliminado.' });
+  }
+  return null;
+}
+
+function handleStructureRoutes({ method, pathname, body, user, state, searchParams }) {
+  const complementResp = handleComplementRoutes({
+    method,
+    pathname,
+    body,
+    user,
+    state,
+    searchParams,
+  });
+  if (complementResp) return complementResp;
   if (pathname === '/api/estructura/unidades' && method === 'GET') {
     const isJunta = Boolean(user && user.es_activo && JUNTA_ROLES.has(user.rol));
     const list = state.unidades.map((u) =>
@@ -1180,8 +1945,41 @@ function handleStructureRoutes({ method, pathname, body, user, state }) {
 }
 
 function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
+  if (pathname === '/api/usuarios/activos' && method === 'GET') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    const activos = Object.values(PROFILES)
+      .filter((u) => u.es_activo)
+      .map((u) => hydrateProfile(u, state));
+    return jsonResp(200, activos);
+  }
   if (pathname === '/api/usuarios/pendientes' && method === 'GET') {
     return requireRole(user, BOARD_ADMIN_ROLES) ?? jsonResp(200, state.usuariosPendientes);
+  }
+  const tempResetMatch = /^\/api\/usuarios\/(\d+)\/reset-password-temporal$/.exec(pathname);
+  if (tempResetMatch && method === 'POST') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    const targetId = Number(tempResetMatch[1]);
+    const pwd = String(body.password_temporal ?? '');
+    if (pwd.length < 8 || pwd.length > 128) {
+      return jsonResp(422, {
+        detail: 'La contraseña temporal debe tener entre 8 y 128 caracteres.',
+      });
+    }
+    const target = Object.values(PROFILES).find((u) => u.id === targetId);
+    if (!target) return jsonResp(404, { detail: 'Usuario no encontrado.' });
+    if (user.rol === 'VICEPRESIDENTE' && target.rol === 'PRESIDENTE') {
+      return jsonResp(403, {
+        detail: 'Un Vicepresidente no puede asignar clave temporal al Presidente.',
+      });
+    }
+    state.temporalPasswordsByUserId[targetId] = { password: pwd, debe_cambiar_password: true };
+    return jsonResp(200, {
+      usuario_id: targetId,
+      debe_cambiar_password: true,
+      mensaje: 'Contraseña temporal asignada y sesiones activas revocadas.',
+    });
   }
   const assignMatch = /^\/api\/usuarios\/(\d+)\/asignar$/.exec(pathname);
   if (assignMatch && method === 'PUT') {
@@ -1233,10 +2031,20 @@ function routeRequest(ctx) {
       return response;
     }
   }
-  return jsonResp(404, { detail: `Ruta no implementada en QA mock: ${ctx.method} ${ctx.pathname}` });
+  return jsonResp(404, {
+    detail: `Ruta no implementada en QA mock: ${ctx.method} ${ctx.pathname}`,
+  });
 }
 
-function sendJson(res, response) {
+function sendResponse(res, response) {
+  if (response.rawBody !== undefined) {
+    res.writeHead(response.status, {
+      'Cache-Control': 'no-store',
+      ...response.headers,
+    });
+    res.end(response.rawBody);
+    return;
+  }
   const payload = JSON.stringify(response.body);
   res.writeHead(response.status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -1261,10 +2069,23 @@ const server = http.createServer(async (req, res) => {
   const method = String(req.method ?? 'GET').toUpperCase();
   const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = parsedUrl.pathname;
+  const searchParams = parsedUrl.searchParams;
   const user = resolveSessionUser(req, state);
   const body = method === 'GET' || method === 'HEAD' ? {} : await readRequestBody(req);
-  const response = routeRequest({ method, pathname, body, user, state });
-  sendJson(res, response);
+  const response = routeRequest({
+    method,
+    pathname,
+    body,
+    headers: req.headers,
+    user,
+    state,
+    searchParams,
+  });
+  sendResponse(res, response);
+});
+
+server.on('upgrade', (req, socket, head) => {
+  handleWsUpgrade(req, socket, head, state);
 });
 
 setupGracefulShutdown(server);

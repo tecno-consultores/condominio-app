@@ -1,98 +1,21 @@
 """Contratos Pydantic de entrada, salida y validación de dominio para la API."""
 
-import math
-import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from datetime import date as date_type
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-import email_validator
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
-_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_ESQUEMAS_URL_PROHIBIDOS: tuple[str, ...] = ("javascript:", "data:", "vbscript:", "file:")
-_PREFIJOS_URL_RELATIVA_PROHIBIDOS: tuple[str, ...] = ("//", "/\\")
-
-
-@dataclass(frozen=True)
-class _ReglasUrlSegura:
-    """Política parametrizada de esquemas permitidos y mensajes de rechazo Anti-XSS/LFI."""
-
-    prefijos_permitidos: tuple[str, ...]
-    msg_control: str
-    msg_protocolo_relativo: str
-    msg_esquema_peligroso: str
-    msg_prefijo_invalido: str
-
-
-_REGLAS_URL_EVIDENCIA = _ReglasUrlSegura(
-    prefijos_permitidos=("https://", "http://", "s3://", "/"),
-    msg_control="La URL contiene caracteres de control no permitidos.",
-    msg_protocolo_relativo="URL relativa al protocolo ('//') no permitida por seguridad.",
-    msg_esquema_peligroso="Esquema de URL no permitido por seguridad (Anti-XSS/LFI).",
-    msg_prefijo_invalido="La URL de evidencia debe iniciar con https://, http://, s3:// o ruta relativa '/'.",
+from src.schemas_validators import (
+    _REGLAS_ENLACE_EXTERNO,
+    _coercer_entero_json_exacto,
+    _limpiar_texto_complemento,
+    _validar_nulos_update_complemento,
+    _validar_url_evidencia_segura,
+    _validar_url_opcional,
 )
-_REGLAS_ENLACE_EXTERNO = _ReglasUrlSegura(
-    prefijos_permitidos=("https://", "http://"),
-    msg_control="El enlace externo contiene caracteres de control no permitidos.",
-    msg_protocolo_relativo="Enlace externo peligroso rechazado por seguridad (Anti-XSS).",
-    msg_esquema_peligroso="Enlace externo peligroso rechazado por seguridad (Anti-XSS).",
-    msg_prefijo_invalido="El enlace externo debe iniciar con https:// o http://.",
-)
-
-
-def _coercer_entero_json_exacto(valor: Any) -> Any:
-    """Acepta floats exactos sin fracción (p. ej. 57.0 en OpenAPI 3.1) preservando rechazo de bool/str/fracciones."""
-    if isinstance(valor, float) and math.isfinite(valor) and valor.is_integer():
-        return int(valor)
-    return valor
-
-
-def _validar_correo(valor: str) -> str:
-    """Valida el correo con las mismas reglas que el contrato (format: email), permitiendo
-    dominios de prueba reservados (RFC 2606) que schemathesis envía en el fuzzing."""
-    try:
-        email_validator.validate_email(valor, check_deliverability=False, test_environment=True)
-    except email_validator.EmailNotValidError as exc:
-        raise ValueError(f"correo electrónico inválido: {exc}") from exc
-    return valor
-
-
-def _validar_url_con_reglas(limpio: str, reglas: _ReglasUrlSegura) -> str:
-    """Aplica validaciones Anti-XSS/LFI y de esquema permitido sobre una URL recortada."""
-    if limpio.startswith(_PREFIJOS_URL_RELATIVA_PROHIBIDOS):
-        raise ValueError(reglas.msg_protocolo_relativo)
-    minus = limpio.lower()
-    if minus.startswith(_ESQUEMAS_URL_PROHIBIDOS):
-        raise ValueError(reglas.msg_esquema_peligroso)
-    if not minus.startswith(reglas.prefijos_permitidos):
-        raise ValueError(reglas.msg_prefijo_invalido)
-    return limpio
-
-
-def _validar_url_opcional(valor: str | None, reglas: _ReglasUrlSegura) -> str | None:
-    """Normaliza una URL opcional retornando None si es vacía o validándola contra la política."""
-    if valor is None:
-        return None
-    if _CTRL_CHAR_RE.search(valor) is not None:
-        raise ValueError(reglas.msg_control)
-    limpio = valor.strip()
-    if not limpio:
-        return None
-    return _validar_url_con_reglas(limpio, reglas)
-
-
-def _validar_url_evidencia_segura(valor: str) -> str:
-    """Bloquea esquemas peligrosos (XSS/LFI), protocol-relative '//' y caracteres de control en URLs."""
-    if _CTRL_CHAR_RE.search(valor) is not None:
-        raise ValueError(_REGLAS_URL_EVIDENCIA.msg_control)
-    limpio = valor.strip()
-    if not limpio:
-        raise ValueError("La URL de evidencia no puede estar vacía.")
-    return _validar_url_con_reglas(limpio, _REGLAS_URL_EVIDENCIA)
-
+from src.schemas_validators import _validar_correo as _validar_correo
 
 CorreoValido = Annotated[str, Field(json_schema_extra={"format": "email"}), AfterValidator(_validar_correo)]
 UrlEvidenciaSegura = Annotated[str, Field(min_length=1), AfterValidator(_validar_url_evidencia_segura)]
@@ -140,6 +63,37 @@ class UsuarioResponse(UsuarioBase):
     id: int
     es_activo: bool
     rol: str
+
+
+class ForgotPasswordRequest(_SchemaEstricto):
+    correo: CorreoValido
+
+
+class ResetPasswordRequest(_SchemaEstricto):
+    token: str = Field(..., min_length=16, max_length=256)
+    nueva_password: str = Field(..., min_length=8, max_length=128)
+
+
+class ChangePasswordRequest(_SchemaEstricto):
+    password_actual: str = Field(..., min_length=8, max_length=128)
+    nueva_password: str = Field(..., min_length=8, max_length=128)
+
+
+class TemporalPasswordResetRequest(_SchemaEstricto):
+    password_temporal: str = Field(..., min_length=8, max_length=128)
+
+
+class UnidadActivaUpdateRequest(_SchemaEstricto):
+    unidad_id: _IdPositivo
+
+
+class UnidadOcupadaResumen(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: int
+    identificador: str
+    tipo: str
+    alicuota: Decimal = Decimal("0.0000")
 
 
 # ==============================================================================
@@ -304,11 +258,115 @@ class UsuarioAsignarRequest(_SchemaEstricto):
     tipo_ocupante: TipoOcupante
     rol: RolResidente = "PROPIETARIO"
     puede_votar_asamblea: bool | None = None
+    reemplazar_contratos: bool = Field(default=False, strict=True)
 
 
 class JuntaCargoRequest(_SchemaEstricto):
     usuario_id: EnteroEstricto
     cargo: CargoJunta
+
+
+_TextoComplementoCodigo = Annotated[
+    str, BeforeValidator(_limpiar_texto_complemento), Field(min_length=1, max_length=40)
+]
+_TextoComplementoUbicacion = Annotated[
+    str, BeforeValidator(_limpiar_texto_complemento), Field(min_length=1, max_length=120)
+]
+_TextoComplementoTipo = Annotated[str, BeforeValidator(_limpiar_texto_complemento), Field(min_length=1, max_length=30)]
+_AlicuotaComplemento = Annotated[
+    Decimal,
+    Field(ge=Decimal("0.0000"), le=Decimal("100.0000"), allow_inf_nan=False),
+]
+_TarifaComplemento = Annotated[
+    Decimal,
+    Field(ge=Decimal("0.00"), le=Decimal("9999999999.99"), allow_inf_nan=False),
+]
+
+
+class _BaseComplementoCreate(_SchemaEstricto):
+    codigo: _TextoComplementoCodigo
+    ubicacion: _TextoComplementoUbicacion
+    unidad_id: _IdPositivo | None = None
+    alicuota_adicional: _AlicuotaComplemento = Decimal("0.0000")
+    tarifa_fija_usd: _TarifaComplemento | None = None
+    activo: bool = Field(default=True, strict=True)
+
+
+class _BaseComplementoUpdate(_SchemaEstricto):
+    codigo: _TextoComplementoCodigo | None = None
+    ubicacion: _TextoComplementoUbicacion | None = None
+    unidad_id: _IdPositivo | None = None
+    alicuota_adicional: _AlicuotaComplemento | None = None
+    tarifa_fija_usd: _TarifaComplemento | None = None
+    activo: bool | None = Field(default=None, strict=True)
+
+
+class _BaseComplementoResponse(_SchemaORM):
+    id: int
+    condominio_id: int
+    unidad_id: int | None = None
+    identificador_unidad: str | None = None
+    codigo: str
+    ubicacion: str
+    alicuota_adicional: Decimal
+    tarifa_fija_usd: Decimal | None = None
+    activo: bool
+    created_at: datetime | None = None
+
+
+class PuestoEstacionamientoCreate(_BaseComplementoCreate):
+    """Esquema de entrada para registrar un puesto de estacionamiento."""
+
+    tipo: _TextoComplementoTipo = "TECHADO"
+
+
+class PuestoEstacionamientoUpdate(_BaseComplementoUpdate):
+    """Esquema de actualización parcial o total de un puesto de estacionamiento."""
+
+    tipo: _TextoComplementoTipo | None = None
+
+    @model_validator(mode="after")
+    def _rechazar_nulos_no_anulables(self) -> "PuestoEstacionamientoUpdate":
+        _validar_nulos_update_complemento(self, ("codigo", "ubicacion", "tipo", "alicuota_adicional", "activo"))
+        return self
+
+
+class PuestoEstacionamientoResponse(_BaseComplementoResponse):
+    """DTO de salida para un puesto de estacionamiento."""
+
+    tipo: str
+
+
+class MaleteroCreate(_BaseComplementoCreate):
+    """Esquema de entrada para registrar un maletero o depósito."""
+
+
+class MaleteroUpdate(_BaseComplementoUpdate):
+    """Esquema de actualización parcial o total de un maletero o depósito."""
+
+    @model_validator(mode="after")
+    def _rechazar_nulos_no_anulables(self) -> "MaleteroUpdate":
+        _validar_nulos_update_complemento(self, ("codigo", "ubicacion", "alicuota_adicional", "activo"))
+        return self
+
+
+class MaleteroResponse(_BaseComplementoResponse):
+    """DTO de salida para un maletero o depósito."""
+
+
+class ComplementosEstructuraResponse(BaseModel):
+    """DTO consolidado de puestos de estacionamiento y maleteros del condominio."""
+
+    puestos_estacionamiento: list[PuestoEstacionamientoResponse]
+    maleteros: list[MaleteroResponse]
+
+
+class ComplementoEliminadoResponse(BaseModel):
+    """DTO de confirmación de eliminación de un complemento inmobiliario."""
+
+    deleted: bool = True
+    id: int
+    mensaje: str
 
 
 # ==============================================================================
@@ -440,8 +498,23 @@ TipoReciboItem = Literal[
     "CARGO_INDIVIDUAL",
     "USO_AREA_SOCIAL",
     "DANOS_AREA_SOCIAL",
+    "ESTACIONAMIENTO",
+    "MALETERO",
     "ABONO_CREDITO_PREVIO",
 ]
+
+
+class ComplementoFinancieroResumen(BaseModel):
+    """Resumen de puesto de estacionamiento o maletero asociado a un recibo o solvencia."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: int
+    codigo: str
+    ubicacion: str
+    tipo: str | None = None
+    alicuota_adicional: Decimal = Decimal("0.0000")
+    tarifa_fija_usd: Decimal | None = None
 
 
 class FondoCondominioCreate(_SchemaEstricto):
@@ -504,6 +577,8 @@ class ReciboDesgloseResponse(BaseModel):
     estado: str
     bloqueado: bool
     items: list[ReciboItemResponse]
+    estacionamientos: list[ComplementoFinancieroResumen] = Field(default_factory=list)
+    maleteros: list[ComplementoFinancieroResumen] = Field(default_factory=list)
 
 
 class FacturarPeriodoResponse(BaseModel):
@@ -531,6 +606,8 @@ class CertificadoSolvenciaResponse(_SchemaORM):
     deuda_verificada_usd: Decimal
     firma_hmac: str
     qr_token: str
+    estacionamientos: list[ComplementoFinancieroResumen] = Field(default_factory=list)
+    maleteros: list[ComplementoFinancieroResumen] = Field(default_factory=list)
 
 
 class VerificarSolvenciaResponse(BaseModel):
@@ -543,6 +620,8 @@ class VerificarSolvenciaResponse(BaseModel):
     vigente: bool
     deuda_verificada_usd: Decimal
     firma_hmac: str
+    estacionamientos: list[ComplementoFinancieroResumen] = Field(default_factory=list)
+    maleteros: list[ComplementoFinancieroResumen] = Field(default_factory=list)
 
 
 # ==============================================================================
@@ -812,6 +891,9 @@ class AuthSessionResponse(BaseModel):
     message: str
     rol: str
     csrf_token: str
+    debe_cambiar_password: bool = False
+    unidad_activa_id: int | None = None
+    unidades_ocupadas: list[UnidadOcupadaResumen] = Field(default_factory=list)
 
 
 class LogoutResponse(BaseModel):
@@ -826,7 +908,24 @@ class AuthMeResponse(BaseModel):
     telefono: str
     es_activo: bool
     rol: str
+    debe_cambiar_password: bool = False
     unidad_activa_id: int | None = None
+    unidades_ocupadas: list[UnidadOcupadaResumen] = Field(default_factory=list)
+
+
+class MensajeResponse(BaseModel):
+    mensaje: str
+
+
+class ChangePasswordResponse(BaseModel):
+    mensaje: str
+    debe_cambiar_password: bool = False
+
+
+class TemporalPasswordResetResponse(BaseModel):
+    usuario_id: int
+    debe_cambiar_password: bool
+    mensaje: str
 
 
 class EgresoCreatedResponse(BaseModel):
@@ -853,6 +952,11 @@ class ResumenFinancieroResponse(BaseModel):
 class CierreMensualResponse(BaseModel):
     periodo: str
     estado: str
+
+
+class ReenvioPdfResponse(BaseModel):
+    mensaje: str
+    estado: Literal["ENCOLADO"] = "ENCOLADO"
 
 
 class GenerarTareasDiariasResponse(BaseModel):

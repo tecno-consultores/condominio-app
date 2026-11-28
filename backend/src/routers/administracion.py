@@ -1,14 +1,25 @@
 """Rutas administrativas: generación de estructura/unidades, activación de usuarios fantasma y Junta (Hito 4)."""
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import logging
 from decimal import Decimal
 
+import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from src.asignacion_service import ROLES_JUNTA_LPH, ejecutar_asignacion_usuario
+from src.complementos_service import (
+    actualizar_maletero_service,
+    actualizar_puesto_service,
+    crear_maletero_service,
+    crear_puesto_service,
+    eliminar_maletero_service,
+    eliminar_puesto_service,
+    listar_complementos_para_usuario,
+    resolver_condominio_id,
+)
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -16,25 +27,39 @@ from src.dependencies import (
     get_current_user,
     get_optional_active_user,
     verificar_roles,
+    verificar_usuario_activo,
 )
 from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
-from src.redis_client import clear_user_session_revocation, get_redis_client
+from src.redis_client import bump_user_session_epoch, clear_user_session_revocation, get_redis_client
 from src.schemas import (
     AlicuotaUpdateRequest,
+    ComplementoEliminadoResponse,
+    ComplementosEstructuraResponse,
     EstructuraGenerarRequest,
     EstructuraGenerarResponse,
     JuntaCargoRequest,
+    MaleteroCreate,
+    MaleteroResponse,
+    MaleteroUpdate,
+    PuestoEstacionamientoCreate,
+    PuestoEstacionamientoResponse,
+    PuestoEstacionamientoUpdate,
+    TemporalPasswordResetRequest,
+    TemporalPasswordResetResponse,
     UnidadPublicaResponse,
     UnidadResponse,
     UsuarioAsignarRequest,
     UsuarioResponse,
 )
+from src.security import get_password_hash_async
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Administracion"], route_class=IdempotentAPIRoute)
 
 _ROLES_DIRECTIVA = ("PRESIDENTE", "VICEPRESIDENTE")
 _ROLES_ALICUOTA = ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO")
-_ROLES_JUNTA_LPH = frozenset({"PRESIDENTE", "VICEPRESIDENTE", "TESORERO", "SECRETARIO", "VOCERO"})
+_ROLES_JUNTA_LPH = ROLES_JUNTA_LPH
 
 
 def _es_miembro_junta(usuario_activo: Usuario | None) -> bool:
@@ -166,109 +191,36 @@ async def listar_usuarios_pendientes(
     return list(res.scalars().all())
 
 
-def _tiene_otro_contrato_propietario_activo(
-    contratos: list[ContratoOcupacion],
-    unidad_destino_id: int,
-) -> bool:
-    return any(
-        c.es_activo and c.fecha_fin is None and c.tipo_ocupante == "PROPIETARIO" and c.unidad_id != unidad_destino_id
-        for c in contratos
+@router.get(
+    "/usuarios/activos",
+    response_model=list[UsuarioResponse],
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+    },
+)
+async def listar_usuarios_activos(
+    limit: int = Query(default=100, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> list[Usuario]:
+    """Lista los usuarios activos (no Fantasma) del condominio para gestión de la Junta Directiva."""
+    verificar_roles(usuario, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario)
+    await bind_rls_tenant(db, condo_id)
+    res = await db.execute(
+        select(Usuario)
+        .where(
+            Usuario.condominio_id == condo_id,
+            Usuario.es_activo.is_(True),
+            Usuario.rol != "FANTASMA",
+        )
+        .order_by(Usuario.id.asc())
+        .limit(limit)
+        .offset(offset)
     )
-
-
-def _es_contrato_reutilizable(contrato: ContratoOcupacion, datos: UsuarioAsignarRequest) -> bool:
-    if contrato.fecha_fin is not None or contrato.unidad_id != datos.unidad_id:
-        return False
-    if not contrato.es_activo:
-        return True
-    return contrato.tipo_ocupante == datos.tipo_ocupante
-
-
-@dataclass(frozen=True)
-class _ContextoContrato:
-    datos: UsuarioAsignarRequest
-    puede_votar: bool
-    ahora: datetime
-
-
-def _resolver_puede_votar(datos: UsuarioAsignarRequest) -> bool:
-    if datos.puede_votar_asamblea is not None:
-        return datos.puede_votar_asamblea
-    return datos.tipo_ocupante == "PROPIETARIO"
-
-
-def _cerrar_contrato_si_activo(contrato: ContratoOcupacion, ahora: datetime) -> None:
-    if contrato.es_activo and contrato.fecha_fin is None:
-        contrato.es_activo = False
-        contrato.fecha_fin = ahora
-
-
-def _reutilizar_o_cerrar_contrato(
-    contrato: ContratoOcupacion,
-    ctx: _ContextoContrato,
-    ya_asignado: bool,
-) -> bool:
-    if not _es_contrato_reutilizable(contrato, ctx.datos):
-        _cerrar_contrato_si_activo(contrato, ctx.ahora)
-        return ya_asignado
-    if not ya_asignado:
-        contrato.tipo_ocupante = ctx.datos.tipo_ocupante
-        contrato.es_activo = True
-        contrato.puede_votar_asamblea = ctx.puede_votar
-    return True
-
-
-def _aplicar_historico_contratos(
-    db: AsyncSession,
-    contratos_usuario: list[ContratoOcupacion],
-    objetivo_id: int,
-    datos: UsuarioAsignarRequest,
-) -> None:
-    """Preserva el histórico de ocupación cerrando contratos previos incompatibles sin mutar unidad_id."""
-    ctx = _ContextoContrato(datos=datos, puede_votar=_resolver_puede_votar(datos), ahora=datetime.now(UTC))
-    ya_asignado = False
-
-    for contrato in contratos_usuario:
-        ya_asignado = _reutilizar_o_cerrar_contrato(contrato, ctx, ya_asignado)
-
-    if not ya_asignado:
-        db.add(
-            ContratoOcupacion(
-                usuario_id=objetivo_id,
-                unidad_id=datos.unidad_id,
-                tipo_ocupante=datos.tipo_ocupante,
-                es_activo=True,
-                puede_votar_asamblea=ctx.puede_votar,
-            )
-        )
-
-
-def _validar_jerarquia_directiva_asignacion(
-    usuario_actual: Usuario,
-    objetivo: Usuario,
-    rol_destino: str,
-) -> None:
-    if getattr(usuario_actual, "rol", "") == "PRESIDENTE":
-        return
-    if rol_destino == "PRESIDENTE" or getattr(objetivo, "rol", "") == "PRESIDENTE":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Solo el Presidente puede asignar o modificar el cargo de Presidente.",
-        )
-
-
-def _validar_requisito_propietario_junta(
-    contratos_usuario: list[ContratoOcupacion],
-    unidad_id: int,
-    datos: UsuarioAsignarRequest,
-) -> None:
-    if datos.rol not in _ROLES_JUNTA_LPH or datos.tipo_ocupante == "PROPIETARIO":
-        return
-    if not _tiene_otro_contrato_propietario_activo(contratos_usuario, unidad_id):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Solo los propietarios activos pueden ocupar cargos en la Junta de Condominio.",
-        )
+    return list(res.scalars().all())
 
 
 @router.put(
@@ -291,32 +243,7 @@ async def asignar_y_activar_usuario(
 ) -> Usuario:
     """Aprueba un Usuario Fantasma o reasigna unidad preservando el histórico de contratos y regla LPH."""
     verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
-
-    res_u = await db.execute(select(Usuario).where(Usuario.id == usuario_id))
-    objetivo = res_u.scalars().first()
-    if not objetivo:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuario no encontrado.")
-
-    _validar_jerarquia_directiva_asignacion(usuario_actual, objetivo, datos.rol)
-
-    res_unidad = await db.execute(select(Unidad).where(Unidad.id == datos.unidad_id))
-    unidad = res_unidad.scalars().first()
-    if not unidad:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unidad no encontrada.")
-
-    res_contratos = await db.execute(
-        select(ContratoOcupacion)
-        .where(ContratoOcupacion.usuario_id == objetivo.id)
-        .order_by(ContratoOcupacion.id.asc())
-    )
-    contratos_usuario = list(res_contratos.scalars().all())
-    _validar_requisito_propietario_junta(contratos_usuario, unidad.id, datos)
-
-    _aplicar_historico_contratos(db, contratos_usuario, objetivo.id, datos)
-    objetivo.es_activo = True
-    objetivo.rol = datos.rol
-    await db.commit()
-    await db.refresh(objetivo)
+    objetivo = await ejecutar_asignacion_usuario(db, usuario_actual, usuario_id, datos)
     await clear_user_session_revocation(get_redis_client(), objetivo.id)
     return objetivo
 
@@ -398,3 +325,235 @@ async def actualizar_alicuota_unidad(
     await db.commit()
     await db.refresh(unidad)
     return UnidadResponse.model_validate(unidad)
+
+
+def _validar_jerarquia_reset_temporal(usuario_actual: Usuario, objetivo: Usuario) -> None:
+    if getattr(usuario_actual, "rol", "") == "PRESIDENTE":
+        return
+    if getattr(objetivo, "rol", "") == "PRESIDENTE":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo el Presidente puede restablecer la contraseña del Presidente.",
+        )
+
+
+@router.post(
+    "/usuarios/{usuario_id}/reset-password-temporal",
+    response_model=TemporalPasswordResetResponse,
+    dependencies=[Depends(exigir_idempotencia("reset_password_temporal:{usuario_id}", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Usuario no encontrado"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
+    },
+)
+async def resetear_password_temporal_usuario(
+    usuario_id: int,
+    datos: TemporalPasswordResetRequest,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> TemporalPasswordResetResponse:
+    """Asigna una contraseña temporal a un usuario, exige cambio al ingresar y revoca sesiones activas."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    objetivo = (
+        (await db.execute(select(Usuario).where(Usuario.id == usuario_id, Usuario.condominio_id == condo_id)))
+        .scalars()
+        .first()
+    )
+    if objetivo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuario no encontrado.")
+    _validar_jerarquia_reset_temporal(usuario_actual, objetivo)
+
+    objetivo.password_hash = await get_password_hash_async(datos.password_temporal)
+    objetivo.debe_cambiar_password = True
+    await db.commit()
+    await db.refresh(objetivo)
+    await bump_user_session_epoch(redis_conn, objetivo.id)
+    logger.info(
+        "Reset temporal de contraseña ejecutado por usuario_id=%s sobre objetivo_id=%s",
+        usuario_actual.id,
+        objetivo.id,
+    )
+    return TemporalPasswordResetResponse(
+        usuario_id=objetivo.id,
+        debe_cambiar_password=True,
+        mensaje="Contraseña temporal asignada. El usuario deberá cambiarla al iniciar sesión.",
+    )
+
+
+@router.get(
+    "/estructura/complementos",
+    response_model=ComplementosEstructuraResponse,
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Usuario fantasma o sin permisos sobre la unidad solicitada"},
+    },
+)
+async def listar_complementos_estructura(
+    unidad_id: int | None = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> ComplementosEstructuraResponse:
+    """Lista puestos de estacionamiento y maleteros del condominio (acotado por unidad para residentes)."""
+    verificar_usuario_activo(usuario)
+    return await listar_complementos_para_usuario(db, usuario, _es_miembro_junta(usuario), unidad_id)
+
+
+@router.post(
+    "/estructura/estacionamientos",
+    response_model=PuestoEstacionamientoResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(exigir_idempotencia("estacionamiento_create", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Unidad no encontrada en el condominio"},
+        409: {"description": "Código de estacionamiento duplicado o Idempotency-Key repetida"},
+    },
+)
+async def crear_puesto_estacionamiento(
+    datos: PuestoEstacionamientoCreate,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> PuestoEstacionamientoResponse:
+    """Registra un puesto de estacionamiento y lo vincula opcionalmente a una unidad."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    resp = await crear_puesto_service(db, condo_id, datos)
+    logger.info("Estacionamiento creado id=%s codigo=%s por usuario_id=%s", resp.id, resp.codigo, usuario_actual.id)
+    return resp
+
+
+@router.put(
+    "/estructura/estacionamientos/{puesto_id}",
+    response_model=PuestoEstacionamientoResponse,
+    dependencies=[Depends(exigir_idempotencia("estacionamiento_update:{puesto_id}", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Estacionamiento o unidad no encontrada"},
+        409: {"description": "Código duplicado o Idempotency-Key repetida"},
+    },
+)
+async def actualizar_puesto_estacionamiento(
+    puesto_id: int,
+    datos: PuestoEstacionamientoUpdate,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> PuestoEstacionamientoResponse:
+    """Actualiza datos o vinculación de unidad de un puesto de estacionamiento."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    resp = await actualizar_puesto_service(db, condo_id, puesto_id, datos)
+    logger.info("Estacionamiento actualizado id=%s por usuario_id=%s", resp.id, usuario_actual.id)
+    return resp
+
+
+@router.delete(
+    "/estructura/estacionamientos/{puesto_id}",
+    response_model=ComplementoEliminadoResponse,
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Puesto de estacionamiento no encontrado"},
+    },
+)
+async def eliminar_puesto_estacionamiento(
+    puesto_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> ComplementoEliminadoResponse:
+    """Elimina un puesto de estacionamiento del condominio."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    codigo = await eliminar_puesto_service(db, condo_id, puesto_id)
+    logger.info("Estacionamiento eliminado id=%s codigo=%s por usuario_id=%s", puesto_id, codigo, usuario_actual.id)
+    return ComplementoEliminadoResponse(
+        deleted=True,
+        id=puesto_id,
+        mensaje="Puesto de estacionamiento eliminado correctamente.",
+    )
+
+
+@router.post(
+    "/estructura/maleteros",
+    response_model=MaleteroResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(exigir_idempotencia("maletero_create", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Unidad no encontrada en el condominio"},
+        409: {"description": "Código de maletero duplicado o Idempotency-Key repetida"},
+    },
+)
+async def crear_maletero(
+    datos: MaleteroCreate,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> MaleteroResponse:
+    """Registra un maletero o depósito y lo vincula opcionalmente a una unidad."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    resp = await crear_maletero_service(db, condo_id, datos)
+    logger.info("Maletero creado id=%s codigo=%s por usuario_id=%s", resp.id, resp.codigo, usuario_actual.id)
+    return resp
+
+
+@router.put(
+    "/estructura/maleteros/{maletero_id}",
+    response_model=MaleteroResponse,
+    dependencies=[Depends(exigir_idempotencia("maletero_update:{maletero_id}", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Maletero o unidad no encontrada"},
+        409: {"description": "Código duplicado o Idempotency-Key repetida"},
+    },
+)
+async def actualizar_maletero(
+    maletero_id: int,
+    datos: MaleteroUpdate,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> MaleteroResponse:
+    """Actualiza datos o vinculación de unidad de un maletero."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    resp = await actualizar_maletero_service(db, condo_id, maletero_id, datos)
+    logger.info("Maletero actualizado id=%s por usuario_id=%s", resp.id, usuario_actual.id)
+    return resp
+
+
+@router.delete(
+    "/estructura/maleteros/{maletero_id}",
+    response_model=ComplementoEliminadoResponse,
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Maletero no encontrado"},
+    },
+)
+async def eliminar_maletero(
+    maletero_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> ComplementoEliminadoResponse:
+    """Elimina un maletero del condominio."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    codigo = await eliminar_maletero_service(db, condo_id, maletero_id)
+    logger.info("Maletero eliminado id=%s codigo=%s por usuario_id=%s", maletero_id, codigo, usuario_actual.id)
+    return ComplementoEliminadoResponse(
+        deleted=True,
+        id=maletero_id,
+        mensaje="Maletero eliminado correctamente.",
+    )

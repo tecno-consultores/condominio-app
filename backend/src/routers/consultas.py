@@ -4,6 +4,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
@@ -36,6 +37,8 @@ from src.models import (
     Usuario,
     VotoConsulta,
 )
+from src.realtime_pubsub import RealtimeEvent, publish_realtime_event, resolve_condominio_id
+from src.redis_client import get_redis_client
 from src.schemas import (
     CerrarConsultaResponse,
     ConsultaCreate,
@@ -220,6 +223,7 @@ async def _armar_detalle_consulta(
 async def crear_consulta(
     datos: ConsultaCreate,
     db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis_client),
     usuario: Usuario = Depends(get_current_user),
 ) -> ConsultaDetalleResponse:
     """Crea una nueva Carta Consulta (Art. 23 LPH) o convocatoria de Asamblea (Art. 24 LPH)."""
@@ -259,6 +263,15 @@ async def crear_consulta(
 
     await db.commit()
     await db.refresh(consulta)
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="CONSULTA",
+            condominio_id=resolve_condominio_id(consulta, usuario),
+            titulo=f"Nueva consulta: {consulta.titulo}",
+            detalle=f"Consulta {consulta.tipo_consulta} abierta hasta {cierre_utc.isoformat()}.",
+        ),
+    )
     return await _armar_detalle_consulta(db, consulta, usuario.id)
 
 
@@ -664,6 +677,7 @@ def _calcular_hash_global_escrutinio(consulta_id: int, votos: list[VotoConsulta]
 async def cerrar_consulta(
     consulta_id: int,
     db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis_client),
     usuario: Usuario = Depends(get_current_user),
 ) -> CerrarConsultaResponse:
     """Cierra el escrutinio de la consulta, determina su estado legal y asienta el acta en BitacoraActa."""
@@ -697,6 +711,15 @@ async def cerrar_consulta(
     consulta.acta_bitacora_id = acta.id
     await db.commit()
     await db.refresh(consulta)
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="CONSULTA",
+            condominio_id=resolve_condominio_id(consulta, usuario),
+            titulo=f"Consulta cerrada: {consulta.titulo}",
+            detalle=f"Resultado oficial del escrutinio: {estado_final}.",
+        ),
+    )
 
     return CerrarConsultaResponse(
         consulta_id=consulta.id,

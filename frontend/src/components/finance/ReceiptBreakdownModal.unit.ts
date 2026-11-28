@@ -107,6 +107,56 @@ describe('ReceiptBreakdownModal.vue', () => {
     await wrapper.find('.breakdown-modal__card').trigger('click', { clientX: 0, clientY: 0 });
     expect(wrapper.emitted('close')).toHaveLength(3);
 
+    await wrapper.setProps({
+      desglose: {
+        ...sampleDesglose,
+        estacionamientos: [
+          {
+            id: 1,
+            codigo: 'E-P8-02',
+            ubicacion: 'Sótano 1',
+            tipo: 'TECHADO',
+            alicuota_adicional: '0.5000',
+            tarifa_fija_usd: '12.00',
+          },
+        ],
+        maleteros: [
+          {
+            id: 2,
+            codigo: 'M-P8-02',
+            ubicacion: 'Mezanina',
+            tipo: null,
+            alicuota_adicional: '0.2500',
+            tarifa_fija_usd: null,
+          },
+        ],
+      },
+    });
+    expect(wrapper.find('#breakdown-complements').text()).toContain('E-P8-02');
+    expect(wrapper.find('#breakdown-complements').text()).toContain('M-P8-02');
+    expect(wrapper.findAll('.breakdown-modal__item')).toHaveLength(2);
+
+    // Acciones PDF y mensajes de feedback/error dentro del modal
+    await wrapper.find('#btn-descargar-recibo-pdf').trigger('click');
+    await wrapper.find('#btn-reenviar-recibo-pdf').trigger('click');
+    expect(wrapper.emitted('download-pdf')).toEqual([[7]]);
+    expect(wrapper.emitted('resend-pdf')).toEqual([[7]]);
+
+    await wrapper.setProps({
+      pdfLoading: true,
+      pdfFeedback: 'Recibo enviado por correo.',
+      pdfError: 'Error SMTP temporal',
+    });
+    expect((wrapper.find('#btn-descargar-recibo-pdf').element as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((wrapper.find('#btn-reenviar-recibo-pdf').element as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(wrapper.find('#pdf-action-feedback').text()).toContain('correo');
+    expect(wrapper.find('#modal-pdf-error').attributes('role')).toBe('alert');
+    expect(wrapper.find('#modal-pdf-error').text()).toContain('Error SMTP temporal');
+
     await wrapper.setProps({ open: false });
     expect(wrapper.find('#modal-recibo-desglose').exists()).toBe(false);
   });

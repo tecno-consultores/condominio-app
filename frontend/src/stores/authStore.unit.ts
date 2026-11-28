@@ -500,4 +500,97 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
       registerAuthRouter(null as unknown as Parameters<typeof registerAuthRouter>[0]);
     }
   });
+
+  it('soporta forgotPassword, resetPassword, changePassword, switchActiveUnit y skip 401 en /recuperar-clave', async () => {
+    const store = useAuthStore();
+    const apiSpy = vi.spyOn(apiClient, 'apiRequest');
+
+    apiSpy.mockResolvedValueOnce({ mensaje: 'Si el correo existe recibirá instrucciones.' });
+    await expect(store.forgotPassword(' ana@test.com ')).resolves.toContain('Si el correo');
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/forgot-password', {
+      method: 'POST',
+      body: { correo: 'ana@test.com' },
+    });
+
+    apiSpy.mockRejectedValueOnce(new Error('503'));
+    await expect(store.forgotPassword('ana@test.com')).rejects.toThrow();
+
+    store.setProfileForTesting({
+      ...PERFIL_ACTIVO,
+      debe_cambiar_password: true,
+      unidades_ocupadas: [
+        { id: 7, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+        { id: 8, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+      ],
+    });
+    expect(store.mustChangePassword).toBe(true);
+    expect(store.occupiedUnits).toHaveLength(2);
+    expect(store.activeUnitSummary?.identificador).toBe('A-101');
+
+    apiSpy.mockResolvedValueOnce({
+      mensaje: 'Contraseña actualizada',
+      debe_cambiar_password: false,
+    });
+    await store.changePassword('Temp1234!', 'Nueva1234!', 'idemp-cp-1');
+    expect(store.mustChangePassword).toBe(false);
+
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(401, 'Clave actual inválida'));
+    await expect(store.changePassword('bad', 'Nueva1234!', 'idemp-cp-2')).rejects.toThrow();
+    expect(store.isAuthenticated).toBe(true);
+
+    const updatedUnitProfile: UsuarioPerfil = {
+      ...PERFIL_ACTIVO,
+      unidad_activa_id: 8,
+      unidades_ocupadas: store.occupiedUnits,
+    };
+    apiSpy.mockResolvedValueOnce(updatedUnitProfile);
+    await store.switchActiveUnit(8, 'idemp-unit-1');
+    expect(store.activeUnitId).toBe(8);
+    expect(store.activeUnitSummary?.identificador).toBe('A-102');
+
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(500, 'Error servidor'));
+    await expect(store.switchActiveUnit(7, 'idemp-unit-2')).rejects.toThrow();
+    expect(store.activeUnitId).toBe(8);
+
+    // Payload inválido en switchActiveUnit y errores no-ApiError
+    apiSpy.mockResolvedValueOnce({ bad: true });
+    await expect(store.switchActiveUnit(7, 'idemp-unit-bad')).rejects.toThrow('Respuesta inválida');
+    apiSpy.mockRejectedValueOnce(new Error('Generic unit err'));
+    await expect(store.switchActiveUnit(7, 'idemp-unit-gen')).rejects.toThrow();
+    apiSpy.mockRejectedValueOnce(new Error('Generic reset err'));
+    await expect(store.resetPassword('tok', 'ClaveReset123!')).rejects.toThrow();
+    apiSpy.mockRejectedValueOnce(new Error('Generic cp err'));
+    await expect(store.changePassword('a', 'ClaveReset123!', 'idemp-cp-gen')).rejects.toThrow();
+
+    // activeUnitSummary cuando activeUnitId es null o no existe en occupiedUnits
+    store.setProfileForTesting({ ...PERFIL_ACTIVO, unidad_activa_id: null, unidades_ocupadas: [] });
+    expect(store.activeUnitSummary).toBeNull();
+    store.setProfileForTesting({ ...PERFIL_ACTIVO, unidad_activa_id: 999, unidades_ocupadas: [] });
+    expect(store.activeUnitSummary).toBeNull();
+    // changePassword con data.value === null
+    store.setProfileForTesting(null);
+    apiSpy.mockResolvedValueOnce({ mensaje: 'ok', debe_cambiar_password: false });
+    await store.changePassword('a', 'ClaveReset123!', 'idemp-cp-null');
+
+    apiSpy.mockResolvedValueOnce({ mensaje: 'Restablecida' });
+    await expect(store.resetPassword(' tok-1 ', 'ClaveReset123!')).resolves.toBe('Restablecida');
+    expect(store.isAuthenticated).toBe(false);
+
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Token inválido'));
+    await expect(store.resetPassword('bad', 'ClaveReset123!')).rejects.toThrow();
+
+    const { registerAuthRouter } = await import('./authStore');
+    const mockPush = vi.fn().mockResolvedValue(undefined);
+    registerAuthRouter({
+      currentRoute: { value: { path: '/recuperar-clave', fullPath: '/recuperar-clave' } },
+      push: mockPush,
+    } as unknown as Parameters<typeof registerAuthRouter>[0]);
+    try {
+      store.setProfileForTesting(PERFIL_ACTIVO);
+      await store.handleUnauthorizedError(new apiClient.ApiError(401, 'Revocado'));
+      expect(mockPush).not.toHaveBeenCalled();
+    } finally {
+      registerAuthRouter(null as unknown as Parameters<typeof registerAuthRouter>[0]);
+    }
+  });
 });

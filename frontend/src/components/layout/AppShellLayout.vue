@@ -2,8 +2,14 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterView, useRoute, useRouter } from 'vue-router';
+import {
+  getEventTypeLabel,
+  useRealtimeNotifications,
+  type RealtimeConnectionState,
+  type RealtimeNotificationEvent,
+} from '../../composables/useRealtimeNotifications';
 import { useAccessAmenitiesStore } from '../../stores/accessAmenitiesStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useFinanceStore } from '../../stores/financeStore';
@@ -27,6 +33,66 @@ const router = useRouter();
 
 const isHelpOpen = ref(false);
 const isMobileMenuOpen = ref(false);
+const isSwitchingUnit = ref(false);
+const unitSwitchError = ref<string | null>(null);
+
+const WS_BADGE_META: Record<RealtimeConnectionState, { glyph: string; label: string }> = {
+  connected: { glyph: '●', label: 'En vivo' },
+  reconnecting: { glyph: '◐', label: 'Reconectando...' },
+  polling: { glyph: '↻', label: 'Modo polling' },
+  disconnected: { glyph: '○', label: 'Desconectado' },
+};
+
+function syncDomainStoreForEvent(event: RealtimeNotificationEvent): void {
+  const refreshMap: Record<RealtimeNotificationEvent['tipo'], () => Promise<unknown>> = {
+    COMUNICADO: () => financeStore.fetchDashboardData(),
+    PAGO: () => financeStore.fetchDashboardData(),
+    CONSULTA: () => governanceStore.fetchConsultas(),
+    INCIDENCIA: () => operationsStore.fetchIncidencias(),
+    PAQUETE: () => accessAmenitiesStore.fetchPaqueteria(),
+    PASE_QR: () => accessAmenitiesStore.fetchMisPases(),
+    SISTEMA: () => Promise.resolve(),
+  };
+  void refreshMap[event.tipo]().catch(() => undefined);
+}
+
+const {
+  connectionState: wsConnectionState,
+  latestEvent: latestWsEvent,
+  connect: connectWs,
+  disconnect: disconnectWs,
+  dismissLatest: dismissWsEvent,
+} = useRealtimeNotifications({
+  enabled: () => authStore.isActiveUser,
+  onEvent: syncDomainStoreForEvent,
+});
+
+watch(
+  () => authStore.isActiveUser,
+  (isActive) => {
+    if (isActive) {
+      connectWs();
+    } else {
+      dismissWsEvent();
+      disconnectWs();
+    }
+  },
+  { immediate: true },
+);
+
+const wsBadgeMeta = computed(() => WS_BADGE_META[wsConnectionState.value]);
+
+const activeUnitIdentificador = computed<string>(() => {
+  if (authStore.activeUnitSummary?.identificador) {
+    return authStore.activeUnitSummary.identificador;
+  }
+  const unitId = authStore.activeUnitId;
+  if (unitId === null) {
+    return 'Sin unidad';
+  }
+  const match = operationsStore.data.unidades.find((u) => u.id === unitId);
+  return match?.identificador ?? `Unidad #${unitId}`;
+});
 
 const anyStoreStale = computed(
   () =>
@@ -54,8 +120,28 @@ async function handleNavigate(to: string): Promise<void> {
 
 async function handleLogout(): Promise<void> {
   isMobileMenuOpen.value = false;
+  dismissWsEvent();
+  disconnectWs();
   await authStore.logout();
   await router.push('/login');
+}
+
+async function handleChangeUnit(unidadId: number): Promise<void> {
+  unitSwitchError.value = null;
+  isSwitchingUnit.value = true;
+  try {
+    await authStore.switchActiveUnit(unidadId);
+    await Promise.allSettled([
+      financeStore.fetchDashboardData(),
+      accessAmenitiesStore.fetchMisPases(),
+      governanceStore.fetchConsultas(),
+    ]);
+  } catch {
+    unitSwitchError.value =
+      authStore.errorMessage || 'No se pudo cambiar la unidad activa en este momento.';
+  } finally {
+    isSwitchingUnit.value = false;
+  }
 }
 </script>
 
@@ -65,8 +151,12 @@ async function handleLogout(): Promise<void> {
       :user-name="authStore.data?.nombre || 'Residente'"
       :role="authStore.userRole"
       :current-path="route.path"
+      :occupied-units="authStore.occupiedUnits"
+      :active-unit-id="authStore.activeUnitId"
+      :switching-unit="isSwitchingUnit"
       @navigate="handleNavigate"
       @logout="handleLogout"
+      @change-unit="handleChangeUnit"
     />
 
     <main id="app-main-content" class="app-main">
@@ -95,6 +185,22 @@ async function handleLogout(): Promise<void> {
             </svg>
             <span>Menú</span>
           </button>
+
+          <div id="active-unit-badge" class="active-unit-badge" aria-live="polite">
+            <span class="active-unit-badge__label">Unidad:</span>
+            <strong class="active-unit-badge__value">{{ activeUnitIdentificador }}</strong>
+          </div>
+
+          <span
+            id="ws-connection-badge"
+            class="ws-connection-badge"
+            :class="`ws-connection-badge--${wsConnectionState}`"
+            :data-state="wsConnectionState"
+            aria-live="polite"
+          >
+            <span aria-hidden="true">{{ wsBadgeMeta.glyph }}</span>
+            <span>{{ wsBadgeMeta.label }}</span>
+          </span>
 
           <div class="app-main__top-spacer"></div>
 
@@ -139,12 +245,50 @@ async function handleLogout(): Promise<void> {
           </button>
         </div>
 
+        <div
+          v-if="unitSwitchError"
+          id="active-unit-error-banner"
+          class="active-unit-error-banner"
+          role="alert"
+        >
+          {{ unitSwitchError }}
+        </div>
+
+        <div
+          v-if="latestWsEvent"
+          id="realtime-toast-banner"
+          data-testid="ws-notification-toast"
+          class="ws-notification-toast"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="ws-notification-toast__content">
+            <span class="ws-notification-toast__badge">
+              {{ getEventTypeLabel(latestWsEvent.tipo) }}
+            </span>
+            <strong class="ws-notification-toast__title">{{ latestWsEvent.titulo }}</strong>
+            <span v-if="latestWsEvent.detalle" class="ws-notification-toast__detail">
+              {{ latestWsEvent.detalle }}
+            </span>
+          </div>
+          <button
+            id="btn-dismiss-realtime-toast"
+            data-testid="btn-dismiss-ws-toast"
+            type="button"
+            class="ws-notification-toast__close"
+            aria-label="Cerrar notificación en vivo"
+            @click="dismissWsEvent"
+          >
+            Cerrar
+          </button>
+        </div>
+
         <StaleDataBanner :is-stale="anyStoreStale" :message="staleBannerMessage" />
         <slot>
           <RouterView />
         </slot>
       </div>
-      <AppFooter version="1.0.0" />
+      <AppFooter version="1.2.0" />
     </main>
 
     <BottomNavBar
@@ -158,9 +302,13 @@ async function handleLogout(): Promise<void> {
       :user-name="authStore.data?.nombre || 'Residente'"
       :role="authStore.userRole"
       :current-path="route.path"
+      :occupied-units="authStore.occupiedUnits"
+      :active-unit-id="authStore.activeUnitId"
+      :switching-unit="isSwitchingUnit"
       @close="isMobileMenuOpen = false"
       @navigate="handleNavigate"
       @logout="handleLogout"
+      @change-unit="handleChangeUnit"
     />
 
     <ContextualHelpModal
@@ -210,6 +358,126 @@ async function handleLogout(): Promise<void> {
 
 .app-main__top-spacer {
   flex: 1;
+}
+
+.active-unit-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--brand-tint);
+  border: 1px solid var(--border-subtle);
+  color: var(--brand-accent);
+  font-size: 0.8125rem;
+}
+
+.active-unit-badge__label {
+  font-weight: 600;
+}
+
+.active-unit-badge__value {
+  font-weight: 800;
+}
+
+.ws-connection-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+  border: 1px solid var(--border-subtle);
+}
+
+.ws-connection-badge--connected {
+  background-color: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+  color: var(--status-ok-text);
+}
+
+.ws-connection-badge--reconnecting,
+.ws-connection-badge--polling {
+  background-color: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+  color: var(--status-warn-text);
+}
+
+.ws-connection-badge--disconnected {
+  background-color: var(--surface-subtle);
+  border-color: var(--border-control);
+  color: var(--text-secondary);
+}
+
+.ws-notification-toast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-info-bg);
+  border: 1px solid var(--status-info-border);
+  color: var(--status-info-text);
+  font-size: 0.875rem;
+}
+
+.ws-notification-toast__content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.ws-notification-toast__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--surface-card);
+  border: 1px solid var(--status-info-border);
+  color: var(--status-info-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.ws-notification-toast__title {
+  font-weight: 700;
+}
+
+.ws-notification-toast__detail {
+  color: var(--text-primary);
+}
+
+.ws-notification-toast__close {
+  padding: 0.375rem 0.75rem;
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-info-border);
+  background-color: var(--surface-card);
+  color: var(--status-info-text);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.active-unit-error-banner {
+  margin-bottom: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-text);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .mobile-top-trigger,

@@ -7,6 +7,8 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
+from email.message import EmailMessage
+from pathlib import Path
 from typing import Any
 
 from redis.exceptions import RedisError
@@ -28,11 +30,97 @@ _MEDIA_DLQ = "queue:media:avif:dlq"
 MAX_DLQ_ITEMS = 1000
 
 
+def _limpiar_nombre_archivo(raw: Any) -> str:
+    crudo = str(raw).replace("\\", "/").strip() if raw is not None else ""
+    nombre = Path(crudo).name if crudo else ""
+    return nombre or "documento.pdf"
+
+
+def _limpiar_tipo_mime(raw: Any, defecto: str) -> str:
+    texto = str(raw).strip() if raw is not None else ""
+    return texto or defecto
+
+
+def _sanitize_header_text(valor: str) -> str:
+    return valor.replace("\r", " ").replace("\n", " ").strip()
+
+
+def construir_adjunto_pdf(filename: str, pdf_bytes: bytes) -> dict[str, str]:
+    """Construye un descriptor JSON-safe de adjunto PDF en base64 para la cola SMTP."""
+    return {
+        "filename": _limpiar_nombre_archivo(filename),
+        "maintype": "application",
+        "subtype": "pdf",
+        "content_base64": base64.b64encode(pdf_bytes).decode("ascii"),
+    }
+
+
+def _extraer_base64_adjunto(item: dict[str, Any]) -> str:
+    contenido_raw = item.get("content_bytes")
+    if isinstance(contenido_raw, (bytes, bytearray)):
+        return base64.b64encode(bytes(contenido_raw)).decode("ascii")
+    raw_b64 = item.get("content_base64")
+    b64 = raw_b64.strip() if isinstance(raw_b64, str) else ""
+    if not b64:
+        raise ValueError("Adjunto de correo sin contenido.")
+    return b64
+
+
+def _normalizar_adjunto_individual(item: dict[str, Any]) -> dict[str, str]:
+    return {
+        "filename": _limpiar_nombre_archivo(item.get("filename")),
+        "maintype": _limpiar_tipo_mime(item.get("maintype"), "application"),
+        "subtype": _limpiar_tipo_mime(item.get("subtype"), "pdf"),
+        "content_base64": _extraer_base64_adjunto(item),
+    }
+
+
+def _normalizar_adjuntos_evento(adjuntos: Sequence[dict[str, Any]] | None) -> list[dict[str, str]]:
+    if not adjuntos:
+        return []
+    return [_normalizar_adjunto_individual(item) for item in adjuntos]
+
+
+def _extraer_datos_adjunto(item: Any) -> tuple[bytes, str, str, str]:
+    if not isinstance(item, dict):
+        raise ValueError("Adjunto de correo inválido.")
+    raw_b64 = item.get("content_base64")
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        raise ValueError("Adjunto de correo sin contenido base64 válido.")
+    raw_bytes = base64.b64decode(raw_b64.strip(), validate=True)
+    filename = _sanitize_header_text(_limpiar_nombre_archivo(item.get("filename")))
+    maintype = _sanitize_header_text(_limpiar_tipo_mime(item.get("maintype"), "application"))
+    subtype = _sanitize_header_text(_limpiar_tipo_mime(item.get("subtype"), "pdf"))
+    return raw_bytes, maintype, subtype, filename
+
+
+def adjuntar_archivos_correo(msg: EmailMessage, evento: dict[str, Any]) -> None:
+    """Decodifica y adjunta archivos MIME al EmailMessage validando base64 y cabeceras."""
+    adjuntos = evento.get("adjuntos")
+    if adjuntos is None:
+        return
+    if not isinstance(adjuntos, list):
+        raise ValueError("El campo adjuntos del correo debe ser una lista.")
+    for item in adjuntos:
+        raw_bytes, maintype, subtype, filename = _extraer_datos_adjunto(item)
+        msg.add_attachment(raw_bytes, maintype=maintype, subtype=subtype, filename=filename)
+
+
+async def _publicar_evento_notificacion(redis_client: Any, evento: dict[str, Any]) -> None:
+    if redis_client is None or not hasattr(redis_client, "rpush"):
+        return
+    try:
+        await redis_client.rpush(_NOTIFICATIONS_QUEUE, json.dumps(evento))
+    except (RedisError, OSError) as exc:
+        logger.warning("No se pudo encolar notificación en KeyDB: %s", exc)
+
+
 async def encolar_notificacion_correo(
     destinatarios: list[str],
     asunto: str,
     cuerpo: str,
     redis_client: Any | None = None,
+    adjuntos: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Encola una tarea asíncrona de notificación por correo en KeyDB/Redis."""
     if not destinatarios:
@@ -43,11 +131,10 @@ async def encolar_notificacion_correo(
         "asunto": asunto,
         "cuerpo": cuerpo,
     }
-    if redis_client is not None and hasattr(redis_client, "rpush"):
-        try:
-            await redis_client.rpush(_NOTIFICATIONS_QUEUE, json.dumps(evento))
-        except (RedisError, OSError) as exc:
-            logger.warning("No se pudo encolar notificación en KeyDB: %s", exc)
+    adjuntos_norm = _normalizar_adjuntos_evento(adjuntos)
+    if adjuntos_norm:
+        evento["adjuntos"] = adjuntos_norm
+    await _publicar_evento_notificacion(redis_client, evento)
     return evento
 
 

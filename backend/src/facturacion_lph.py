@@ -1,5 +1,6 @@
 """Motor de lote para la facturación mensual LPH por alícuota, cuota fija o partes iguales."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -9,6 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from src.database import DEFAULT_CONDOMINIO_ID, sellar_cadena_worm
+from src.facturacion_complementos import (
+    ComplementosUnidad,
+    _anexar_cargos_complementos,
+    _calcular_monto_complemento,
+    _lineas_estacionamientos,
+    _lineas_maleteros,
+    cargar_complementos_unidades,
+)
 from src.finanzas import (
     CERO,
     ErrorFinanciero,
@@ -30,6 +39,20 @@ from src.models import (
     Unidad,
 )
 from src.schemas import FacturarPeriodoRequest
+
+__all__ = [
+    "ComplementosUnidad",
+    "_TIPOS_FACTURACION_MENSUAL",
+    "_anexar_cargos_complementos",
+    "_calcular_monto_complemento",
+    "_lineas_estacionamientos",
+    "_lineas_maleteros",
+    "calcular_cargos_modalidad",
+    "cargar_complementos_unidades",
+    "cargar_contexto_facturacion",
+    "persistir_lote_facturacion",
+    "verificar_periodo_facturable",
+]
 
 _TIPOS_FACTURACION_MENSUAL: tuple[str, ...] = (
     "GASTO_COMUN",
@@ -170,6 +193,7 @@ def calcular_cargos_modalidad(
     unidades: list[Unidad],
     total_egresos_comunes: Decimal,
     recargo_reserva_total: Decimal,
+    complementos_por_unidad: Mapping[int, ComplementosUnidad] | None = None,
 ) -> tuple[dict[int, list[tuple[str, str, Decimal]]], Decimal]:
     """Construye los ítems de cargo por unidad según la modalidad (ALICUOTA, CUOTA_FIJA, PARTES_IGUALES)."""
     if datos.modalidad == "CUOTA_FIJA":
@@ -179,6 +203,7 @@ def calcular_cargos_modalidad(
         superavit_fondo = CERO
 
     _anexar_cuota_extraordinaria(datos, unidades, items_por_unidad)
+    _anexar_cargos_complementos(unidades, total_egresos_comunes, items_por_unidad, complementos_por_unidad)
     return items_por_unidad, superavit_fondo
 
 

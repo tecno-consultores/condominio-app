@@ -7,7 +7,7 @@ import {
   registerUnauthorizedCallback,
   resetCsrfToken,
 } from '../services/apiClient';
-import { isSafeRedirectUrl } from '../utils/security';
+import { generateIdempotencyKey, isSafeRedirectUrl } from '../utils/security';
 
 let boundRouter: Router | null = null;
 const resettersByPinia = new WeakMap<object, Set<() => void>>();
@@ -54,6 +54,13 @@ export type RolUsuario =
   | 'VOCERO'
   | 'CONSERJE';
 
+export interface UnidadOcupadaResumen {
+  id: number;
+  identificador: string;
+  tipo: 'PROPIETARIO' | 'INQUILINO';
+  alicuota: string;
+}
+
 export interface UsuarioPerfil {
   id: number;
   nombre: string;
@@ -62,13 +69,27 @@ export interface UsuarioPerfil {
   telefono: string;
   es_activo: boolean;
   rol: RolUsuario;
+  debe_cambiar_password?: boolean;
   unidad_activa_id?: number | null;
+  unidades_ocupadas?: UnidadOcupadaResumen[];
 }
 
 export interface AuthSessionResponse {
   message: string;
   rol: RolUsuario;
   csrf_token: string;
+  debe_cambiar_password?: boolean;
+  unidad_activa_id?: number | null;
+  unidades_ocupadas?: UnidadOcupadaResumen[];
+}
+
+export interface MensajeAuthResponse {
+  mensaje: string;
+}
+
+export interface ChangePasswordResponse {
+  mensaje?: string;
+  debe_cambiar_password: boolean;
 }
 
 export interface RegistroPayload {
@@ -116,6 +137,15 @@ export const useAuthStore = defineStore('auth', () => {
   );
   const userRole = computed<RolUsuario | null>(() => data.value?.rol ?? null);
   const activeUnitId = computed<number | null>(() => data.value?.unidad_activa_id ?? null);
+  const mustChangePassword = computed<boolean>(() => Boolean(data.value?.debe_cambiar_password));
+  const occupiedUnits = computed<UnidadOcupadaResumen[]>(() => data.value?.unidades_ocupadas ?? []);
+  const activeUnitSummary = computed<UnidadOcupadaResumen | null>(() => {
+    const unitId = activeUnitId.value;
+    if (unitId === null) {
+      return null;
+    }
+    return occupiedUnits.value.find((u) => u.id === unitId) ?? null;
+  });
 
   function clearSession(): void {
     data.value = null;
@@ -204,6 +234,107 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function forgotPassword(correo: string): Promise<string> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<MensajeAuthResponse>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { correo: correo.trim() },
+      });
+      return res.mensaje;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo procesar la solicitud.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function resetPassword(token: string, nuevaPassword: string): Promise<string> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<MensajeAuthResponse>('/api/auth/reset-password', {
+        method: 'POST',
+        body: { token: token.trim(), nueva_password: nuevaPassword },
+      });
+      // Al restablecer contraseña el backend revoca todas las sesiones activas previas
+      clearSession();
+      return res.mensaje;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo restablecer la contraseña.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function changePassword(
+    passwordActual: string,
+    nuevaPassword: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ChangePasswordResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<ChangePasswordResponse>('/api/auth/change-password', {
+        method: 'POST',
+        idempotencyKey,
+        body: { password_actual: passwordActual, nueva_password: nuevaPassword },
+      });
+      if (data.value) {
+        data.value = {
+          ...data.value,
+          debe_cambiar_password: false,
+        };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo actualizar la contraseña.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function switchActiveUnit(
+    unidadId: number,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<UsuarioPerfil> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const updated = await apiRequest<UsuarioPerfil>('/api/auth/unidad-activa', {
+        method: 'PUT',
+        idempotencyKey,
+        body: { unidad_id: unidadId },
+      });
+      if (!isValidProfilePayload(updated)) {
+        throw new ApiError(500, 'Respuesta inválida al cambiar de unidad activa.');
+      }
+      data.value = updated;
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return updated;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo cambiar la unidad activa.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   function setRbacNotice(message: string | null): void {
     rbacNotice.value = message;
   }
@@ -230,7 +361,11 @@ export const useAuthStore = defineStore('auth', () => {
       const currentRoute = boundRouter.currentRoute.value;
       const currentPath = currentRoute.path;
       const currentFullPath = currentRoute.fullPath || currentPath;
-      if (currentPath !== '/login' && currentPath !== '/register') {
+      if (
+        currentPath !== '/login' &&
+        currentPath !== '/register' &&
+        currentPath !== '/recuperar-clave'
+      ) {
         if (
           wasAuthenticated &&
           currentPath !== '/dashboard' &&
@@ -275,9 +410,16 @@ export const useAuthStore = defineStore('auth', () => {
     isActiveUser,
     userRole,
     activeUnitId,
+    mustChangePassword,
+    occupiedUnits,
+    activeUnitSummary,
     fetchProfile,
     login,
     register,
+    forgotPassword,
+    resetPassword,
+    changePassword,
+    switchActiveUnit,
     setRbacNotice,
     clearSession,
     logout,

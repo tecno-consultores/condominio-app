@@ -27,10 +27,14 @@ from src.finanzas import ErrorFinanciero
 from src.main import app
 from src.models import (
     AuditoriaRecibo,
+    CertificadoSolvencia,
+    ContratoOcupacion,
     Egreso,
     Estructura,
     FondoCondominio,
+    Maletero,
     PagoReportado,
+    PuestoEstacionamiento,
     Recibo,
     ReciboItem,
     ReporteMensual,
@@ -1101,4 +1105,361 @@ async def test_persistir_lote_facturacion_actualiza_fondos_y_recibos() -> None:
             assert fondo_al_chk is not None
             assert fondo_al_chk.saldo_actual_usd == Decimal("56.00")
     finally:
+        await engine.dispose()
+
+
+async def test_http_facturacion_desglose_y_solvencia_con_complementos() -> None:
+    """Valida integración HTTP de estacionamientos y maleteros en facturación, desglose y solvencia."""
+    engine, factory, ctx = await _preparar_entorno()
+    try:
+        async with factory() as seed_db:
+            seed_db.add_all(
+                [
+                    Egreso(
+                        condominio_id=1,
+                        periodo="2026-10",
+                        categoria="MANTENIMIENTO",
+                        descripcion="Mantenimiento mensual",
+                        monto=Decimal("100.00"),
+                        moneda="USD",
+                        monto_usd=Decimal("100.00"),
+                        tasa_cambio=Decimal("40.0000"),
+                        es_gasto_comun=True,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="E-101",
+                        ubicacion="Sótano 1",
+                        tipo="TECHADO",
+                        alicuota_adicional=Decimal("5.0000"),
+                        tarifa_fija_usd=Decimal("10.00"),
+                        activo=True,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="E-102-INACT",
+                        ubicacion="Sótano 2",
+                        tipo="SIMPLE",
+                        alicuota_adicional=Decimal("50.0000"),
+                        tarifa_fija_usd=Decimal("99.00"),
+                        activo=False,
+                    ),
+                    Maletero(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="M-101",
+                        ubicacion="Nivel PB",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("6.00"),
+                        activo=True,
+                    ),
+                ]
+            )
+            await seed_db.commit()
+
+        tesorero = await _cargar_usuario(factory, ctx.tesorero_id)
+        inquilino = await _cargar_usuario(factory, ctx.inquilino_id)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            _configurar_overrides(factory, tesorero)
+            r_fact = await client.post(
+                "/api/finanzas/facturar-periodo",
+                headers={"Idempotency-Key": "fact-comp-0001"},
+                json={
+                    "periodo": "2026-10",
+                    "modalidad": "ALICUOTA",
+                    "incluir_fondo_reserva": False,
+                },
+            )
+            assert r_fact.status_code == 201
+            # Gastos: 100.00 + Est E-101 (5% de 100 + 10 = 15.00) + Mal M-101 (6.00) = 121.00
+            assert Decimal(r_fact.json()["total_facturado_bruto_usd"]) == Decimal("121.00")
+
+            async with factory() as q_db:
+                rec_a = (
+                    await q_db.execute(
+                        select(Recibo).where(Recibo.unidad_id == ctx.unidad_a_id, Recibo.periodo == "2026-10")
+                    )
+                ).scalar_one()
+                rec_a_id = rec_a.id
+
+            r_desg = await client.get(f"/api/finanzas/recibos/{rec_a_id}/desglose")
+            assert r_desg.status_code == 200
+            desg = r_desg.json()
+            assert [it["tipo_item"] for it in desg["items"]] == ["GASTO_COMUN", "ESTACIONAMIENTO", "MALETERO"]
+            assert [e["codigo"] for e in desg["estacionamientos"]] == ["E-101"]
+            assert desg["estacionamientos"][0]["tipo"] == "TECHADO"
+            assert [m["codigo"] for m in desg["maleteros"]] == ["M-101"]
+            assert desg["maleteros"][0]["tipo"] is None
+
+            # Unidad B no tiene deuda ni complementos vinculados -> emite solvencia con listas vacías
+            _configurar_overrides(factory, inquilino)
+            async with factory() as pay_db:
+                rec_b = (
+                    await pay_db.execute(
+                        select(Recibo).where(Recibo.unidad_id == ctx.unidad_b_id, Recibo.periodo == "2026-10")
+                    )
+                ).scalar_one()
+                rec_b.monto_pagado_usd = rec_b.monto_usd
+                rec_b.estado = "PAGADO"
+                await pay_db.commit()
+
+            r_solv_b = await client.post(
+                f"/api/finanzas/solvencia/{ctx.unidad_b_id}",
+                headers={"Idempotency-Key": "solv-comp-b-001"},
+            )
+            assert r_solv_b.status_code == 201
+            assert r_solv_b.json()["estacionamientos"] == []
+            assert r_solv_b.json()["maleteros"] == []
+
+            # Saldar recibo de Unidad A y emitir + verificar solvencia con complementos activos
+            async with factory() as pay_a_db:
+                rec_a_db = (await pay_a_db.execute(select(Recibo).where(Recibo.id == rec_a_id))).scalar_one()
+                rec_a_db.monto_pagado_usd = rec_a_db.monto_usd
+                rec_a_db.estado = "PAGADO"
+                await pay_a_db.commit()
+
+            _configurar_overrides(factory, tesorero)
+            r_solv_a = await client.post(
+                f"/api/finanzas/solvencia/{ctx.unidad_a_id}",
+                headers={"Idempotency-Key": "solv-comp-a-001"},
+            )
+            assert r_solv_a.status_code == 201
+            solv_a = r_solv_a.json()
+            assert [e["codigo"] for e in solv_a["estacionamientos"]] == ["E-101"]
+            assert [m["codigo"] for m in solv_a["maleteros"]] == ["M-101"]
+
+            r_verif = await client.get(
+                f"/api/finanzas/solvencia/verificar/{solv_a['folio']}?sig={solv_a['firma_hmac']}"
+            )
+            assert r_verif.status_code == 200
+            verif_body = r_verif.json()
+            assert verif_body["valido"] is True
+            assert [e["codigo"] for e in verif_body["estacionamientos"]] == ["E-101"]
+            assert [m["codigo"] for m in verif_body["maleteros"]] == ["M-101"]
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_multitenant_desglose_y_solvencia_aislamiento_y_complementos() -> None:
+    """Valida aislamiento multi-tenant de desglose/solvencia y persistencia de complementos en condominio 2."""
+    engine, factory, ctx = await _preparar_entorno()
+    try:
+        tes1 = await _cargar_usuario(factory, ctx.tesorero_id)
+        prop1 = await _cargar_usuario(factory, ctx.propietario_id)
+
+        async with factory() as seed_db:
+            torre2 = Estructura(condominio_id=2, nombre="Torre C2", tipo="TORRE")
+            seed_db.add(torre2)
+            await seed_db.flush()
+
+            u2 = Unidad(
+                condominio_id=2,
+                identificador="2-A",
+                estructura_id=torre2.id,
+                alicuota=Decimal("100.0000"),
+            )
+            seed_db.add(u2)
+            await seed_db.flush()
+
+            tes2 = Usuario(
+                condominio_id=2,
+                nombre="Tesorero C2",
+                cedula="V-20000002",
+                correo="tes2@condo2.test",
+                telefono="+584140000202",
+                password_hash=tes1.password_hash,
+                es_activo=True,
+                rol="TESORERO",
+            )
+            prop2 = Usuario(
+                condominio_id=2,
+                nombre="Propietario C2",
+                cedula="V-20000006",
+                correo="prop2@condo2.test",
+                telefono="+584140000206",
+                password_hash=tes1.password_hash,
+                es_activo=True,
+                rol="PROPIETARIO",
+            )
+            inq2_sin_contrato = Usuario(
+                condominio_id=2,
+                nombre="Inquilino Sin Contrato C2",
+                cedula="V-20000007",
+                correo="inq2@condo2.test",
+                telefono="+584140000207",
+                password_hash=tes1.password_hash,
+                es_activo=True,
+                rol="INQUILINO",
+            )
+            seed_db.add_all([tes2, prop2, inq2_sin_contrato])
+            await seed_db.flush()
+
+            seed_db.add_all(
+                [
+                    ContratoOcupacion(
+                        condominio_id=2,
+                        usuario_id=prop2.id,
+                        unidad_id=u2.id,
+                        tipo_ocupante="PROPIETARIO",
+                        es_activo=True,
+                        puede_votar_asamblea=True,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=2,
+                        unidad_id=u2.id,
+                        codigo="E-C2-01",
+                        ubicacion="Sótano C2",
+                        tipo="TECHADO",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("12.00"),
+                        activo=True,
+                    ),
+                    Maletero(
+                        condominio_id=2,
+                        unidad_id=u2.id,
+                        codigo="M-C2-01",
+                        ubicacion="Nivel C2",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("8.00"),
+                        activo=True,
+                    ),
+                ]
+            )
+
+            rec_c2 = Recibo(
+                condominio_id=2,
+                unidad_id=u2.id,
+                periodo="2026-11",
+                monto_usd=Decimal("120.00"),
+                monto_pagado_usd=Decimal("120.00"),
+                estado="PAGADO",
+                bloqueado=True,
+            )
+            seed_db.add(rec_c2)
+            await seed_db.flush()
+
+            seed_db.add_all(
+                [
+                    ReciboItem(
+                        condominio_id=2,
+                        recibo_id=rec_c2.id,
+                        descripcion="Gasto Común C2",
+                        tipo_item="GASTO_COMUN",
+                        monto_usd=Decimal("100.00"),
+                    ),
+                    ReciboItem(
+                        condominio_id=2,
+                        recibo_id=rec_c2.id,
+                        descripcion="Estacionamiento E-C2-01",
+                        tipo_item="ESTACIONAMIENTO",
+                        monto_usd=Decimal("12.00"),
+                    ),
+                    ReciboItem(
+                        condominio_id=2,
+                        recibo_id=rec_c2.id,
+                        descripcion="Maletero M-C2-01",
+                        tipo_item="MALETERO",
+                        monto_usd=Decimal("8.00"),
+                    ),
+                ]
+            )
+            await seed_db.commit()
+            u2_id = u2.id
+            rec_c2_id = rec_c2.id
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            for actor_c1 in (tes1, prop1):
+                _configurar_overrides(factory, actor_c1)
+                r_cross_desg = await client.get(f"/api/finanzas/recibos/{rec_c2_id}/desglose")
+                assert r_cross_desg.status_code == 404
+
+                r_cross_solv = await client.post(
+                    f"/api/finanzas/solvencia/{u2_id}",
+                    headers={"Idempotency-Key": f"cross-solv-{actor_c1.id}"},
+                )
+                assert r_cross_solv.status_code == 404
+
+            async with factory() as chk_db:
+                certs_antes = (
+                    (await chk_db.execute(select(CertificadoSolvencia).where(CertificadoSolvencia.unidad_id == u2_id)))
+                    .scalars()
+                    .all()
+                )
+                assert certs_antes == []
+
+            _configurar_overrides(factory, inq2_sin_contrato)
+            r_no_contract = await client.post(
+                f"/api/finanzas/solvencia/{u2_id}",
+                headers={"Idempotency-Key": "c2-inq-sin-contrato-001"},
+            )
+            assert r_no_contract.status_code == 403
+
+            _configurar_overrides(factory, tes2)
+            r_desg_c2 = await client.get(f"/api/finanzas/recibos/{rec_c2_id}/desglose")
+            assert r_desg_c2.status_code == 200
+            desg_c2 = r_desg_c2.json()
+            assert desg_c2["identificador_unidad"] == "2-A"
+            assert [e["codigo"] for e in desg_c2["estacionamientos"]] == ["E-C2-01"]
+            assert [m["codigo"] for m in desg_c2["maleteros"]] == ["M-C2-01"]
+
+            r_solv_c2 = await client.post(
+                f"/api/finanzas/solvencia/{u2_id}",
+                headers={"Idempotency-Key": "c2-tes2-solv-001"},
+            )
+            assert r_solv_c2.status_code == 201
+            solv_c2 = r_solv_c2.json()
+            assert [e["codigo"] for e in solv_c2["estacionamientos"]] == ["E-C2-01"]
+            assert [m["codigo"] for m in solv_c2["maleteros"]] == ["M-C2-01"]
+
+            async with factory() as chk_db:
+                cert_db = (
+                    await chk_db.execute(
+                        select(CertificadoSolvencia).where(CertificadoSolvencia.folio == solv_c2["folio"])
+                    )
+                ).scalar_one()
+                assert cert_db.condominio_id == 2
+
+            for query_suffix in ("&condominio_id=2", ""):
+                r_verif_c2 = await client.get(
+                    f"/api/finanzas/solvencia/verificar/{solv_c2['folio']}?sig={solv_c2['firma_hmac']}{query_suffix}"
+                )
+                assert r_verif_c2.status_code == 200
+                verif_c2 = r_verif_c2.json()
+                assert verif_c2["valido"] is True
+                assert verif_c2["vigente"] is True
+                assert verif_c2["identificador_unidad"] == "2-A"
+                assert [e["codigo"] for e in verif_c2["estacionamientos"]] == ["E-C2-01"]
+                assert [m["codigo"] for m in verif_c2["maleteros"]] == ["M-C2-01"]
+
+            async with factory() as debt_db:
+                debt_db.add(
+                    Recibo(
+                        condominio_id=2,
+                        unidad_id=u2_id,
+                        periodo="2026-12",
+                        monto_usd=Decimal("45.00"),
+                        monto_pagado_usd=Decimal("0.00"),
+                        estado="PENDIENTE",
+                        bloqueado=False,
+                    )
+                )
+                await debt_db.commit()
+
+            r_verif_mora = await client.get(
+                f"/api/finanzas/solvencia/verificar/{solv_c2['folio']}?sig={solv_c2['firma_hmac']}&condominio_id=2"
+            )
+            assert r_verif_mora.status_code == 200
+            mora_body = r_verif_mora.json()
+            assert mora_body["valido"] is True
+            assert mora_body["vigente"] is False
+            assert Decimal(mora_body["deuda_verificada_usd"]) == Decimal("45.00")
+            assert [e["codigo"] for e in mora_body["estacionamientos"]] == ["E-C2-01"]
+            assert [m["codigo"] for m in mora_body["maleteros"]] == ["M-C2-01"]
+    finally:
+        app.dependency_overrides.clear()
         await engine.dispose()

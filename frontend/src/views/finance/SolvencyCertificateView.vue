@@ -2,13 +2,16 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import CopyButton from '../../components/common/CopyButton.vue';
 import { useIdempotency } from '../../composables/useIdempotency';
 import { useAuthStore } from '../../stores/authStore';
 import { useFinanceStore } from '../../stores/financeStore';
 import { useOperationsStore } from '../../stores/operationsStore';
+import { buildQrSvgData, type QrSvgData } from '../../utils/qrGenerator';
 
+const route = useRoute();
 const authStore = useAuthStore();
 const financeStore = useFinanceStore();
 const operationsStore = useOperationsStore();
@@ -19,6 +22,20 @@ const verifyFolio = ref('');
 const verifySig = ref('');
 const validationError = ref<string | null>(null);
 const successBanner = ref<string | null>(null);
+const pdfFeedback = ref<string | null>(null);
+const pdfBusy = ref(false);
+
+const solvencyQrData = computed<QrSvgData | null>(() => {
+  const token = financeStore.data.certificadoSolvenciaActivo?.qr_token;
+  if (!token) {
+    return null;
+  }
+  try {
+    return buildQrSvgData(token, { ecLevel: 'M', quietZone: 2 });
+  } catch {
+    return null;
+  }
+});
 
 const verificationResultClass = computed(() => {
   const verificacion = financeStore.data.verificacionSolvencia;
@@ -45,9 +62,22 @@ onMounted(async () => {
   }
 });
 
+watch(
+  () => authStore.activeUnitId,
+  (newUnitId) => {
+    if (newUnitId !== null) {
+      selectedUnidadId.value = newUnitId;
+    }
+  },
+);
+
 async function handleEmitSolvency(): Promise<void> {
+  if (financeStore.isLoading) {
+    return;
+  }
   validationError.value = null;
   successBanner.value = null;
+  pdfFeedback.value = null;
 
   try {
     const cert = await financeStore.emitirCertificadoSolvencia(
@@ -63,6 +93,55 @@ async function handleEmitSolvency(): Promise<void> {
   }
 }
 
+async function handleDownloadSolvencyPdf(): Promise<void> {
+  if (pdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  const cert = financeStore.data.certificadoSolvenciaActivo;
+  if (!cert) {
+    return;
+  }
+  pdfFeedback.value = null;
+  pdfBusy.value = true;
+  try {
+    await financeStore.descargarSolvenciaPdf(cert.id);
+    pdfFeedback.value = 'Certificado de solvencia PDF descargado correctamente.';
+  } catch {
+    // Error preservado en financeStore.errorMessage
+  } finally {
+    pdfBusy.value = false;
+  }
+}
+
+async function handleResendSolvencyPdf(): Promise<void> {
+  if (pdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  const cert = financeStore.data.certificadoSolvenciaActivo;
+  if (!cert) {
+    return;
+  }
+  pdfFeedback.value = null;
+  pdfBusy.value = true;
+  try {
+    const res = await financeStore.reenviarSolvenciaPdf(cert.id);
+    const msg =
+      res.mensaje || 'Certificado de solvencia PDF encolado para envío por correo electrónico.';
+    successBanner.value = msg;
+    pdfFeedback.value = msg;
+  } catch {
+    // Error preservado en financeStore.errorMessage
+  } finally {
+    pdfBusy.value = false;
+  }
+}
+
+function handlePrintSolvencyQr(): void {
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
+  }
+}
+
 async function handleVerifySolvency(): Promise<void> {
   validationError.value = null;
   successBanner.value = null;
@@ -72,8 +151,20 @@ async function handleVerifySolvency(): Promise<void> {
     return;
   }
 
+  const rawCondo = route?.query?.condominio_id;
+  const parsedCondo =
+    typeof rawCondo === 'string' && /^\d+$/.test(rawCondo) ? Number.parseInt(rawCondo, 10) : null;
+
   try {
-    await financeStore.verificarCertificadoSolvencia(verifyFolio.value, verifySig.value);
+    if (parsedCondo !== null) {
+      await financeStore.verificarCertificadoSolvencia(
+        verifyFolio.value,
+        verifySig.value,
+        parsedCondo,
+      );
+    } else {
+      await financeStore.verificarCertificadoSolvencia(verifyFolio.value, verifySig.value);
+    }
   } catch {
     // Error preservado en financeStore.errorMessage
   }
@@ -96,7 +187,7 @@ async function handleVerifySolvency(): Promise<void> {
       v-if="financeStore.errorMessage"
       id="solvencia-error-banner"
       class="solvency-view__alert solvency-view__alert--warning"
-      role="status"
+      role="alert"
     >
       {{ financeStore.errorMessage }}
     </div>
@@ -137,6 +228,7 @@ async function handleVerifySolvency(): Promise<void> {
           id="btn-emitir-solvencia"
           type="button"
           class="solvency-view__submit"
+          :disabled="financeStore.isLoading"
           @click="handleEmitSolvency"
         >
           Emitir Certificado de Solvencia
@@ -145,6 +237,7 @@ async function handleVerifySolvency(): Promise<void> {
         <div
           v-if="financeStore.data.certificadoSolvenciaActivo"
           id="qr-solvencia-badge"
+          :data-cert-id="financeStore.data.certificadoSolvenciaActivo.id"
           class="solvency-view__certificate solvency-view__certificate--ok"
         >
           <div class="solvency-view__cert-row">
@@ -165,6 +258,32 @@ async function handleVerifySolvency(): Promise<void> {
             <span>Vigencia Hasta:</span>
             <strong>{{ financeStore.data.certificadoSolvenciaActivo.fecha_vencimiento }}</strong>
           </div>
+          <div
+            v-if="
+              (financeStore.data.certificadoSolvenciaActivo.estacionamientos?.length ?? 0) > 0 ||
+              (financeStore.data.certificadoSolvenciaActivo.maleteros?.length ?? 0) > 0
+            "
+            id="solvency-complements-list"
+            class="solvency-view__complements"
+          >
+            <span class="solvency-view__complements-title">Complementos vinculados:</span>
+            <ul class="solvency-view__complements-items">
+              <li
+                v-for="est in financeStore.data.certificadoSolvenciaActivo.estacionamientos ?? []"
+                :key="`cert-est-${est.id}`"
+              >
+                Estacionamiento {{ est.codigo }} ({{ est.ubicacion }})
+                <span v-if="est.tarifa_fija_usd"> · ${{ est.tarifa_fija_usd }} USD</span>
+              </li>
+              <li
+                v-for="mal in financeStore.data.certificadoSolvenciaActivo.maleteros ?? []"
+                :key="`cert-mal-${mal.id}`"
+              >
+                Maletero {{ mal.codigo }} ({{ mal.ubicacion }})
+                <span v-if="mal.tarifa_fija_usd"> · ${{ mal.tarifa_fija_usd }} USD</span>
+              </li>
+            </ul>
+          </div>
           <div class="solvency-view__qr-box">
             <div class="solvency-view__qr-header">
               <span class="solvency-view__qr-label">Sello QR HMAC-SHA256</span>
@@ -174,10 +293,61 @@ async function handleVerifySolvency(): Promise<void> {
                 label="Copiar sello QR HMAC-SHA256 de solvencia"
               />
             </div>
+            <div v-if="solvencyQrData" class="solvency-view__qr-graphic-wrap">
+              <svg
+                id="solvency-qr-graphic"
+                class="solvency-view__qr-svg"
+                :viewBox="solvencyQrData.viewBox"
+                width="140"
+                height="140"
+                role="img"
+                shape-rendering="crispEdges"
+                :aria-label="`Código QR del certificado ${financeStore.data.certificadoSolvenciaActivo.folio}`"
+              >
+                <rect width="100%" height="100%" fill="#ffffff" />
+                <path :d="solvencyQrData.pathData" fill="#000000" />
+              </svg>
+            </div>
             <code id="solvency-qr-token" class="solvency-view__qr-code">
               {{ financeStore.data.certificadoSolvenciaActivo.qr_token }}
             </code>
           </div>
+          <div class="solvency-view__actions">
+            <button
+              id="btn-descargar-solvencia-pdf"
+              type="button"
+              class="solvency-view__action-btn"
+              :disabled="pdfBusy || financeStore.isLoading"
+              @click="handleDownloadSolvencyPdf"
+            >
+              Descargar PDF
+            </button>
+            <button
+              id="btn-reenviar-solvencia-pdf"
+              type="button"
+              class="solvency-view__action-btn"
+              :disabled="pdfBusy || financeStore.isLoading"
+              @click="handleResendSolvencyPdf"
+            >
+              Reenviar PDF por Correo
+            </button>
+            <button
+              id="btn-print-solvency-qr"
+              type="button"
+              class="solvency-view__action-btn"
+              @click="handlePrintSolvencyQr"
+            >
+              Imprimir Certificado / QR
+            </button>
+          </div>
+          <p
+            v-if="pdfFeedback"
+            id="pdf-action-feedback"
+            role="status"
+            class="solvency-view__pdf-feedback"
+          >
+            {{ pdfFeedback }}
+          </p>
         </div>
       </article>
 
@@ -237,6 +407,30 @@ async function handleVerifySolvency(): Promise<void> {
             Unidad: {{ financeStore.data.verificacionSolvencia.identificador_unidad }} · Vigente:
             {{ financeStore.data.verificacionSolvencia.vigente ? 'SÍ' : 'NO' }}
           </span>
+          <div
+            v-if="
+              (financeStore.data.verificacionSolvencia.estacionamientos?.length ?? 0) > 0 ||
+              (financeStore.data.verificacionSolvencia.maleteros?.length ?? 0) > 0
+            "
+            id="solvency-verified-complements"
+            class="solvency-view__complements"
+          >
+            <span class="solvency-view__complements-title">Complementos vinculados:</span>
+            <ul class="solvency-view__complements-items">
+              <li
+                v-for="est in financeStore.data.verificacionSolvencia.estacionamientos ?? []"
+                :key="`ver-est-${est.id}`"
+              >
+                Estacionamiento {{ est.codigo }} ({{ est.ubicacion }})
+              </li>
+              <li
+                v-for="mal in financeStore.data.verificacionSolvencia.maleteros ?? []"
+                :key="`ver-mal-${mal.id}`"
+              >
+                Maletero {{ mal.codigo }} ({{ mal.ubicacion }})
+              </li>
+            </ul>
+          </div>
         </div>
       </form>
     </div>
@@ -412,5 +606,69 @@ async function handleVerifySolvency(): Promise<void> {
   font-size: 0.72rem;
   word-break: break-all;
   color: var(--text-primary);
+}
+
+.solvency-view__qr-graphic-wrap {
+  align-self: center;
+  padding: 0.5rem;
+  background-color: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  inline-size: fit-content;
+}
+
+.solvency-view__qr-svg {
+  display: block;
+  inline-size: 8.75rem;
+  block-size: 8.75rem;
+}
+
+.solvency-view__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.solvency-view__action-btn {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-card);
+  color: var(--text-primary);
+  font-size: 0.825rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.solvency-view__pdf-feedback {
+  margin: 0.25rem 0 0;
+  font-size: 0.825rem;
+  font-weight: 700;
+  color: var(--status-ok-text);
+}
+
+.solvency-view__complements {
+  margin-top: 0.25rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed var(--status-ok-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.solvency-view__complements-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.solvency-view__complements-items {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
 }
 </style>

@@ -2,9 +2,9 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { getActivePinia } from 'pinia';
-import { useAuthStore, type RolUsuario } from '../../stores/authStore';
+import { useAuthStore, type RolUsuario, type UnidadOcupadaResumen } from '../../stores/authStore';
 import { NAV_ICON_PATHS } from '../../utils/navIcons';
 import { getVisibleNavigationSections } from '../../utils/navigationCatalog';
 import ThemeToggleButton from './ThemeToggleButton.vue';
@@ -13,12 +13,18 @@ const props = defineProps<{
   userName: string;
   role: RolUsuario | null;
   currentPath: string;
+  occupiedUnits?: UnidadOcupadaResumen[];
+  activeUnitId?: number | null;
+  switchingUnit?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'navigate', to: string): void;
   (e: 'logout'): void;
+  (e: 'change-unit', unidadId: number): void;
 }>();
+
+const desktopSelectRef = ref<HTMLSelectElement | null>(null);
 
 const effectiveRole = computed<RolUsuario | null>(() => {
   if (props.role) {
@@ -27,6 +33,41 @@ const effectiveRole = computed<RolUsuario | null>(() => {
   const pinia = getActivePinia();
   return pinia ? useAuthStore(pinia).userRole : null;
 });
+
+const resolvedOccupiedUnits = computed<UnidadOcupadaResumen[]>(() => {
+  if (props.occupiedUnits !== undefined) {
+    return props.occupiedUnits;
+  }
+  const pinia = getActivePinia();
+  return pinia ? useAuthStore(pinia).occupiedUnits : [];
+});
+
+const resolvedActiveUnitId = computed<number | null>(() => {
+  if (props.activeUnitId !== undefined) {
+    return props.activeUnitId;
+  }
+  const pinia = getActivePinia();
+  return pinia ? useAuthStore(pinia).activeUnitId : null;
+});
+
+watch([resolvedActiveUnitId, () => props.switchingUnit], ([uid, switching]) => {
+  if (!switching && desktopSelectRef.value) {
+    desktopSelectRef.value.value = uid !== null ? String(uid) : '';
+  }
+});
+
+async function handleUnitChange(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const nextId = Number(select.value);
+  if (!Number.isInteger(nextId) || nextId <= 0 || nextId === resolvedActiveUnitId.value) {
+    return;
+  }
+  emit('change-unit', nextId);
+  await nextTick();
+  if (!props.switchingUnit && resolvedActiveUnitId.value !== nextId) {
+    select.value = resolvedActiveUnitId.value !== null ? String(resolvedActiveUnitId.value) : '';
+  }
+}
 
 const visibleSections = computed(() => getVisibleNavigationSections(effectiveRole.value));
 </script>
@@ -42,6 +83,25 @@ const visibleSections = computed(() => getVisibleNavigationSections(effectiveRol
     </div>
 
     <p class="sidebar__user">{{ userName }}</p>
+
+    <div class="sidebar__unit-box">
+      <label for="desktop-unit-selector" class="sidebar__unit-label">Inmueble activo</label>
+      <select
+        id="desktop-unit-selector"
+        ref="desktopSelectRef"
+        data-testid="unit-selector"
+        aria-label="Inmueble activo"
+        class="sidebar__unit-select"
+        :value="resolvedActiveUnitId !== null ? String(resolvedActiveUnitId) : ''"
+        :disabled="switchingUnit || resolvedOccupiedUnits.length <= 1"
+        @change="handleUnitChange"
+      >
+        <option v-if="resolvedOccupiedUnits.length === 0" value="">Sin unidad asignada</option>
+        <option v-for="unit in resolvedOccupiedUnits" :key="unit.id" :value="String(unit.id)">
+          {{ unit.identificador }}
+        </option>
+      </select>
+    </div>
 
     <div class="sidebar__sections">
       <section
@@ -128,7 +188,33 @@ const visibleSections = computed(() => getVisibleNavigationSections(effectiveRol
 .sidebar__user {
   font-size: 0.875rem;
   color: var(--text-secondary);
-  margin: 0 0 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+.sidebar__unit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+}
+
+.sidebar__unit-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+}
+
+.sidebar__unit-select {
+  min-block-size: 2.75rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-weight: 600;
 }
 
 .sidebar__sections {

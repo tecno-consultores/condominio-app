@@ -152,4 +152,224 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
     await wrapper.vm.$nextTick();
     expect(wrapper.find('#stale-data-banner').exists()).toBe(true);
   });
+
+  it('muestra #active-unit-badge, refresca stores al cambiar unidad y muestra #active-unit-error-banner si falla', async () => {
+    const authStore = useAuthStore();
+    const financeStore = useFinanceStore();
+    const accStore = useAccessAmenitiesStore();
+    const govStore = useGovernanceStore();
+
+    authStore.setProfileForTesting({
+      id: 101,
+      nombre: 'Ana Multi',
+      cedula: 'V-11111111',
+      correo: 'ana@condominio.test',
+      telefono: '04140000001',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 1,
+      unidades_ocupadas: [
+        { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+        { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+      ],
+    });
+
+    const switchSpy = vi
+      .spyOn(authStore, 'switchActiveUnit')
+      .mockImplementationOnce(async (uid) => {
+        if (authStore.data) {
+          authStore.data = { ...authStore.data, unidad_activa_id: uid };
+        }
+        return authStore.data!;
+      })
+      .mockImplementationOnce(async () => {
+        authStore.errorMessage = 'Fallo de servidor al cambiar unidad';
+        throw new Error('500');
+      });
+    const finSpy = vi.spyOn(financeStore, 'fetchDashboardData').mockResolvedValue();
+    const passSpy = vi.spyOn(accStore, 'fetchMisPases').mockResolvedValue([]);
+    const govSpy = vi.spyOn(govStore, 'fetchConsultas').mockResolvedValue([]);
+
+    const wrapper = mount(AppShellLayout, {
+      slots: { default: '<div>Ok</div>' },
+    });
+
+    expect(wrapper.find('#active-unit-badge').text()).toContain('A-101');
+    await wrapper.find('#desktop-unit-selector').setValue('2');
+    await flushPromises();
+
+    expect(switchSpy).toHaveBeenCalledWith(2);
+    expect(finSpy).toHaveBeenCalledOnce();
+    expect(passSpy).toHaveBeenCalledOnce();
+    expect(govSpy).toHaveBeenCalledOnce();
+    expect(wrapper.find('#active-unit-badge').text()).toContain('A-102');
+
+    // Fallo en segundo intento conserva A-102 y muestra #active-unit-error-banner
+    await wrapper.find('#desktop-unit-selector').setValue('1');
+    await flushPromises();
+    expect(wrapper.find('#active-unit-error-banner').text()).toContain('Fallo de servidor');
+    expect(wrapper.find('#active-unit-badge').text()).toContain('A-102');
+
+    // Respaldo de etiqueta desde operationsStore.data.unidades o Unidad #ID cuando falta activeUnitSummary
+    const opsStore = useOperationsStore();
+    opsStore.data.unidades = [{ id: 5, identificador: 'B-505', estructura_id: 1 }];
+    authStore.setProfileForTesting({
+      ...authStore.data!,
+      unidad_activa_id: 5,
+      unidades_ocupadas: [],
+    });
+    await flushPromises();
+    expect(wrapper.find('#active-unit-badge').text()).toContain('B-505');
+
+    authStore.setProfileForTesting({
+      ...authStore.data!,
+      unidad_activa_id: 99,
+      unidades_ocupadas: [],
+    });
+    await flushPromises();
+    expect(wrapper.find('#active-unit-badge').text()).toContain('Unidad #99');
+  });
+
+  it('renderiza #desktop-sidebar antes de #app-main-content en orden semántico y evita colisión de /unidad/i con #select-estacionamiento-unidad', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 1,
+      nombre: 'Presidencia',
+      cedula: 'V-1',
+      correo: 'presidente@condominio.test',
+      telefono: '04140000001',
+      es_activo: true,
+      rol: 'PRESIDENTE',
+      unidad_activa_id: 1,
+      unidades_ocupadas: [
+        { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+      ],
+    });
+
+    const wrapper = mount(AppShellLayout, {
+      slots: {
+        default:
+          '<form><label for="select-estacionamiento-unidad">Unidad Vinculada</label><select id="select-estacionamiento-unidad"><option value="1">A-101</option></select></form>',
+      },
+    });
+    await wrapper.find('#btn-mobile-menu').trigger('click');
+    await flushPromises();
+
+    const sidebarEl = wrapper.find('#desktop-sidebar').element;
+    const mainEl = wrapper.find('#app-main-content').element;
+    const desktopSelect = wrapper.find('#desktop-sidebar [data-testid="unit-selector"]');
+    const mobileSelect = wrapper.find('#mobile-nav-drawer [data-testid="unit-selector"]');
+
+    expect(
+      Boolean(sidebarEl.compareDocumentPosition(mainEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(desktopSelect.exists()).toBe(true);
+    expect(desktopSelect.attributes('id')).toBe('desktop-unit-selector');
+    expect(desktopSelect.attributes('aria-label')).toBe('Inmueble activo');
+    expect(desktopSelect.attributes('aria-label')).not.toMatch(/unidad/i);
+    expect(mobileSelect.exists()).toBe(true);
+    expect(mobileSelect.attributes('id')).toBe('mobile-unit-selector');
+    expect(mobileSelect.attributes('aria-label')).toBe('Inmueble activo');
+    expect(mobileSelect.attributes('aria-label')).not.toMatch(/unidad/i);
+  });
+
+  it('conecta WebSocket en vivo, renderiza #ws-connection-badge y #realtime-toast-banner, refresca stores y cierra toast (Hito 26)', async () => {
+    const originalWs = globalThis.WebSocket;
+    class ShellFakeWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static instances: ShellFakeWs[] = [];
+      readyState = ShellFakeWs.CONNECTING;
+      onopen: ((e: Event) => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      constructor(public readonly url: string) {
+        ShellFakeWs.instances.push(this);
+      }
+      send(): void {
+        // noop
+      }
+      close(): void {
+        this.readyState = ShellFakeWs.CLOSED;
+      }
+    }
+    vi.stubGlobal('WebSocket', ShellFakeWs as unknown as typeof WebSocket);
+    try {
+      const authStore = useAuthStore();
+      const financeStore = useFinanceStore();
+      const opsStore = useOperationsStore();
+      const govStore = useGovernanceStore();
+      const accStore = useAccessAmenitiesStore();
+
+      const finSpy = vi.spyOn(financeStore, 'fetchDashboardData').mockResolvedValue();
+      const opsSpy = vi.spyOn(opsStore, 'fetchIncidencias').mockResolvedValue();
+      const govSpy = vi.spyOn(govStore, 'fetchConsultas').mockResolvedValue([]);
+      const pkgSpy = vi.spyOn(accStore, 'fetchPaqueteria').mockResolvedValue([]);
+      const qrSpy = vi.spyOn(accStore, 'fetchMisPases').mockResolvedValue([]);
+
+      authStore.setProfileForTesting({
+        id: 101,
+        nombre: 'Ana Viva',
+        cedula: 'V-11111111',
+        correo: 'ana@condominio.test',
+        telefono: '04140000001',
+        es_activo: true,
+        rol: 'PROPIETARIO',
+        unidad_activa_id: 1,
+      });
+
+      const wrapper = mount(AppShellLayout, { slots: { default: '<div>Ok</div>' } });
+      expect(ShellFakeWs.instances).toHaveLength(1);
+      const ws = ShellFakeWs.instances[0]!;
+      ws.readyState = ShellFakeWs.OPEN;
+      ws.onopen?.(new Event('open'));
+      await flushPromises();
+
+      const badge = wrapper.find('#ws-connection-badge');
+      expect(badge.exists()).toBe(true);
+      expect(badge.attributes('data-state')).toBe('connected');
+      expect(badge.text()).toContain('En vivo');
+
+      const emitEvt = (tipo: string, titulo: string) => {
+        ws.onmessage?.({
+          data: JSON.stringify({
+            tipo,
+            condominio_id: 1,
+            unidad_id: 1,
+            titulo,
+            detalle: `Detalle ${tipo}`,
+            timestamp: '2026-11-27T18:00:00Z',
+          }),
+        } as MessageEvent);
+      };
+
+      emitEvt('COMUNICADO', 'Corte programado');
+      await flushPromises();
+      expect(wrapper.find('#realtime-toast-banner').text()).toContain('Corte programado');
+      expect(finSpy).toHaveBeenCalledTimes(1);
+
+      emitEvt('PAGO', 'Pago aprobado');
+      emitEvt('CONSULTA', 'Nueva consulta');
+      emitEvt('INCIDENCIA', 'Fuga reportada');
+      emitEvt('PAQUETE', 'Caja MRW');
+      emitEvt('PASE_QR', 'Visitante');
+      emitEvt('SISTEMA', 'Aviso sistema');
+      await flushPromises();
+
+      expect(finSpy).toHaveBeenCalledTimes(2);
+      expect(govSpy).toHaveBeenCalledTimes(1);
+      expect(opsSpy).toHaveBeenCalledTimes(1);
+      expect(pkgSpy).toHaveBeenCalledTimes(1);
+      expect(qrSpy).toHaveBeenCalledTimes(1);
+
+      await wrapper.find('#btn-dismiss-realtime-toast').trigger('click');
+      expect(wrapper.find('#realtime-toast-banner').exists()).toBe(false);
+      wrapper.unmount();
+    } finally {
+      vi.stubGlobal('WebSocket', originalWs);
+    }
+  });
 });

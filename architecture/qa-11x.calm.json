@@ -23,13 +23,13 @@
       "unique-id": "postgres17-rls-store",
       "node-type": "database",
       "name": "PostgreSQL 17 RLS Store",
-      "description": "Motor relacional PostgreSQL 17 con ENABLE/FORCE ROW LEVEL SECURITY sobre las 27 tablas."
+      "description": "Motor relacional PostgreSQL 17 con ENABLE/FORCE ROW LEVEL SECURITY sobre las 29 tablas (migraciones 0001..0011)."
     },
     {
       "unique-id": "keydb-state-cache",
       "node-type": "database",
-      "name": "KeyDB Multi-Hilo Cache & Queues",
-      "description": "Almacén en memoria KeyDB para idempotencia, lockout, revocación JWT, nonces QR y colas worker."
+      "name": "KeyDB Multi-Hilo Cache, Pub/Sub & Queues",
+      "description": "Almacén en memoria KeyDB para idempotencia, lockout, revocación JWT, tokens reset SHA-256, nonces QR, Pub/Sub WS y colas worker."
     },
     {
       "unique-id": "governance-certification-gate",
@@ -121,7 +121,7 @@
           "destination": { "node": "condominio-fastapi-api" }
         }
       },
-      "description": "Tráfico SPA proxied por Nginx hacia /api y /health con CSRF HMAC y cookies HttpOnly."
+      "description": "Tráfico SPA proxied por Nginx hacia /api, /health y WS /ws/notificaciones con CSRF HMAC, Anti-CSWSH y cookies HttpOnly."
     },
     {
       "unique-id": "rel-api-to-postgres",
@@ -141,7 +141,7 @@
           "destination": { "node": "keydb-state-cache" }
         }
       },
-      "description": "Gestión de tokens revocados, llaves de idempotencia, rate-limiting y nonces QR."
+      "description": "Gestión de tokens revocados, tokens de recuperación SHA-256, llaves de idempotencia, rate-limiting, nonces QR y Pub/Sub WebSocket."
     },
     {
       "unique-id": "rel-api-to-minio",
@@ -171,7 +171,7 @@
           "destination": { "node": "keydb-state-cache" }
         }
       },
-      "description": "Consumo resiliente de colas de notificaciones y procesamiento AVIF con DLQ."
+      "description": "Consumo resiliente de colas de notificaciones SMTP (con PDF adjunto), publicación Pub/Sub WS y procesamiento AVIF con DLQ."
     },
     {
       "unique-id": "rel-worker-to-minio",
@@ -239,7 +239,7 @@
           "config": {
             "control-id": "postgres-rls-isolation",
             "name": "Segregación obligatoria PostgreSQL 17 RLS",
-            "description": "Políticas RLS activas sobre las 27 tablas y rol runtime no superusuario."
+            "description": "Políticas RLS activas sobre las 29 tablas y rol runtime no superusuario."
           }
         }
       ]

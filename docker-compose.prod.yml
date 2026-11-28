@@ -98,7 +98,7 @@ services:
       start_period: 15s
 
   api:
-    image: sinfallas/condominio-backend:${CONDOMINIO_VERSION:-1.0.0}
+    image: sinfallas/condominio-backend:${CONDOMINIO_VERSION:-1.2.0}
     container_name: condominio_prod_api
     hostname: api
     restart: unless-stopped
@@ -149,7 +149,7 @@ services:
       start_period: 15s
 
   worker:
-    image: sinfallas/condominio-backend:${CONDOMINIO_VERSION:-1.0.0}
+    image: sinfallas/condominio-backend:${CONDOMINIO_VERSION:-1.2.0}
     container_name: condominio_prod_worker
     hostname: worker
     restart: unless-stopped
@@ -201,7 +201,7 @@ services:
       start_period: 15s
 
   frontend:
-    image: sinfallas/condominio-frontend:${CONDOMINIO_VERSION:-1.0.0}
+    image: sinfallas/condominio-frontend:${CONDOMINIO_VERSION:-1.2.0}
     container_name: condominio_prod_frontend
     hostname: frontend
     restart: unless-stopped

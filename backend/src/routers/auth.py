@@ -11,11 +11,24 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from src.auth_recovery_service import (
+    construir_auth_me_response,
+    consultar_unidades_ocupadas,
+    ejecutar_change_password,
+    ejecutar_forgot_password,
+    ejecutar_reset_password,
+    ejecutar_set_unidad_activa,
+)
+from src.auth_recovery_service import (
+    resolver_unidad_activa_id as _resolver_unidad_activa_id,
+)
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
+    exigir_idempotencia,
     exigir_idempotencia_anonima,
     extract_bearer_or_cookie_token,
+    get_current_user,
 )
 from src.models import ContratoOcupacion, Unidad, Usuario
 from src.redis_client import (
@@ -23,6 +36,7 @@ from src.redis_client import (
     clear_login_failures,
     get_redis_client,
     get_refresh_token_from_grace_period,
+    get_user_session_epoch,
     is_login_locked_out,
     is_session_id_revoked,
     is_user_session_revoked,
@@ -35,7 +49,13 @@ from src.redis_client import (
 from src.schemas import (
     AuthMeResponse,
     AuthSessionResponse,
+    ChangePasswordRequest,
+    ChangePasswordResponse,
+    ForgotPasswordRequest,
     LogoutResponse,
+    MensajeResponse,
+    ResetPasswordRequest,
+    UnidadActivaUpdateRequest,
     UsuarioCreate,
     UsuarioResponse,
 )
@@ -125,7 +145,7 @@ def _limpiar_cookies_sesion(response: Response) -> None:
     response.headers["Clear-Site-Data"] = '"cookies", "storage", "cache"'
 
 
-def _crear_par_tokens(user: Usuario, sid: str) -> tuple[str, str, str]:
+def _crear_par_tokens(user: Usuario, sid: str, session_epoch: int = 0) -> tuple[str, str, str]:
     condo_id = int(getattr(user, "condominio_id", DEFAULT_CONDOMINIO_ID) or DEFAULT_CONDOMINIO_ID)
     claims: dict[str, Any] = {
         "sub": user.correo,
@@ -133,36 +153,18 @@ def _crear_par_tokens(user: Usuario, sid: str) -> tuple[str, str, str]:
         "id": user.id,
         "sid": sid,
         "condominio_id": condo_id,
+        "sv": session_epoch,
     }
     access_token = create_access_token(data=claims)
     refresh_token = create_refresh_token(
-        data={"sub": user.correo, "id": user.id, "sid": sid, "condominio_id": condo_id}
+        data={"sub": user.correo, "id": user.id, "sid": sid, "condominio_id": condo_id, "sv": session_epoch}
     )
     csrf_token = generate_csrf_token(sid)
     return access_token, refresh_token, csrf_token
 
 
-def _entero_estricto_o_none(valor: Any) -> int | None:
-    if isinstance(valor, int) and not isinstance(valor, bool):
-        return valor
-    return None
-
-
-async def _resolver_unidad_activa_id(db: AsyncSession, user: Any) -> int | None:
-    if not isinstance(user, Usuario):
-        return _entero_estricto_o_none(getattr(user, "unidad_activa_id", None))
-    stmt = (
-        select(ContratoOcupacion.unidad_id)
-        .where(
-            ContratoOcupacion.usuario_id == user.id,
-            ContratoOcupacion.es_activo.is_(True),
-            ContratoOcupacion.fecha_fin.is_(None),
-        )
-        .order_by(ContratoOcupacion.id.desc())
-        .limit(1)
-    )
-    res = await db.execute(stmt)
-    return _entero_estricto_o_none(res.scalars().first())
+def _extraer_sid_y_epoch(payload: dict[str, Any]) -> tuple[str, int]:
+    return str(payload.get("sid") or ""), int(payload.get("sv") or 0)
 
 
 async def _validar_registro_disponible(db: AsyncSession, user: UsuarioCreate) -> None:
@@ -297,9 +299,19 @@ async def login(
     await clear_login_failures(redis_conn, client_ip, login_data.correo)
 
     sid = secrets.token_urlsafe(24)
-    access_token, refresh_token, csrf_token = _crear_par_tokens(user, sid)
+    epoch = await get_user_session_epoch(redis_conn, int(user.id))
+    access_token, refresh_token, csrf_token = _crear_par_tokens(user, sid, session_epoch=epoch)
     _emitir_cookies_sesion(response, access_token, refresh_token, csrf_token)
-    return AuthSessionResponse(message="Login exitoso", rol=user.rol, csrf_token=csrf_token)
+    ocupadas = await consultar_unidades_ocupadas(db, user.id)
+    unidad_activa_id = await _resolver_unidad_activa_id(db, user, ocupadas)
+    return AuthSessionResponse(
+        message="Login exitoso",
+        rol=user.rol,
+        csrf_token=csrf_token,
+        debe_cambiar_password=bool(getattr(user, "debe_cambiar_password", False)),
+        unidad_activa_id=unidad_activa_id,
+        unidades_ocupadas=ocupadas,
+    )
 
 
 async def _revocar_payload_sesion(redis_conn: aioredis.Redis, payload: dict[str, Any]) -> None:
@@ -343,10 +355,23 @@ def _validar_refresh_token_payload(raw_token: str | None) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token inválido") from exc
 
 
-async def _validar_usuario_no_revocado(redis_conn: aioredis.Redis, user: Usuario) -> None:
+async def _validar_usuario_no_revocado(
+    redis_conn: aioredis.Redis,
+    user: Usuario,
+    session_epoch: int = 0,
+) -> None:
     user_id = getattr(user, "id", None)
-    if user_id is not None and await is_user_session_revoked(redis_conn, int(user_id)):
+    if user_id is None:
+        return
+    uid = int(user_id)
+    if await is_user_session_revoked(redis_conn, uid):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión revocada por la administración")
+    current_epoch = await get_user_session_epoch(redis_conn, uid)
+    if current_epoch > 0 and session_epoch != current_epoch:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesión revocada por cambio de credenciales",
+        )
 
 
 async def _verificar_usuario_sesion_vigente(
@@ -355,12 +380,13 @@ async def _verificar_usuario_sesion_vigente(
     correo: str,
     sid: str,
     not_found_status: int,
+    session_epoch: int = 0,
 ) -> Usuario:
     result = await db.execute(select(Usuario).where(Usuario.correo == correo))
     user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=not_found_status, detail="Usuario no encontrado")
-    await _validar_usuario_no_revocado(redis_conn, user)
+    await _validar_usuario_no_revocado(redis_conn, user, session_epoch)
     if sid and await is_session_id_revoked(redis_conn, sid):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión revocada")
     return user
@@ -376,12 +402,14 @@ async def _obtener_usuario_para_refresh(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token sin usuario")
     condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
     await bind_rls_tenant(db, condo_id)
+    sid, session_epoch = _extraer_sid_y_epoch(payload)
     user = await _verificar_usuario_sesion_vigente(
         db,
         redis_conn,
         str(correo),
-        str(payload.get("sid") or ""),
+        sid,
         status.HTTP_401_UNAUTHORIZED,
+        session_epoch=session_epoch,
     )
     await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
     return user
@@ -435,7 +463,8 @@ async def refresh_session(
     if not await mark_refresh_jti_used(redis_conn, jti, ttl_seconds=REVOKED_USER_TTL_SECONDS):
         return await _resolver_replay_refresh(response, redis_conn, user, sid, jti)
 
-    access_token, new_refresh_token, csrf_token = _crear_par_tokens(user, sid)
+    epoch = await get_user_session_epoch(redis_conn, int(user.id))
+    access_token, new_refresh_token, csrf_token = _crear_par_tokens(user, sid, session_epoch=epoch)
     grace_payload = json.dumps({"access": access_token, "refresh": new_refresh_token, "csrf": csrf_token})
     await rotate_refresh_token_with_grace_period(redis_conn, jti, grace_payload)
     _emitir_cookies_sesion(response, access_token, new_refresh_token, csrf_token)
@@ -474,13 +503,14 @@ async def get_me(
     payload = _decodificar_access_token_me(extract_bearer_or_cookie_token(request))
     condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
     await bind_rls_tenant(db, condo_id)
-    sid = str(payload.get("sid") or "")
+    sid, session_epoch = _extraer_sid_y_epoch(payload)
     user = await _verificar_usuario_sesion_vigente(
         db,
         redis_conn,
         str(payload["sub"]),
         sid,
         status.HTTP_404_NOT_FOUND,
+        session_epoch=session_epoch,
     )
     await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
 
@@ -494,14 +524,92 @@ async def get_me(
         samesite="lax",
         path="/",
     )
-    unidad_activa_id = await _resolver_unidad_activa_id(db, user)
-    return AuthMeResponse(
-        id=user.id,
-        nombre=user.nombre,
-        cedula=str(getattr(user, "cedula", "")),
-        correo=user.correo,
-        telefono=str(getattr(user, "telefono", "")),
-        es_activo=user.es_activo,
-        rol=user.rol,
-        unidad_activa_id=unidad_activa_id,
+    return await construir_auth_me_response(db, user)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MensajeResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        422: {"description": "Correo inválido"},
+    },
+)
+async def forgot_password(
+    datos: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+) -> MensajeResponse:
+    """Inicia recuperación de contraseña generando token de 15 min y encolando correo SMTP."""
+    await ejecutar_forgot_password(db, redis_conn, datos.correo)
+    return MensajeResponse(
+        mensaje="Si el correo está registrado y activo, recibirás instrucciones para restablecer tu contraseña."
     )
+
+
+@router.post(
+    "/reset-password",
+    response_model=MensajeResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "Token inválido, expirado o usuario inactivo"},
+    },
+)
+async def reset_password(
+    datos: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+) -> MensajeResponse:
+    """Restablece la contraseña consumiendo un token de único uso e invalidando sesiones previas."""
+    await ejecutar_reset_password(db, redis_conn, datos.token, datos.nueva_password)
+    return MensajeResponse(mensaje="Contraseña restablecida exitosamente.")
+
+
+@router.post(
+    "/change-password",
+    response_model=ChangePasswordResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(exigir_idempotencia("change_password"))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado o contraseña actual incorrecta"},
+        401: {"description": "No autenticado"},
+    },
+)
+async def change_password(
+    datos: ChangePasswordRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario: Usuario = Depends(get_current_user),
+) -> ChangePasswordResponse:
+    """Actualiza la contraseña del usuario autenticado, limpia cambio obligatorio y rota sesiones."""
+    new_epoch = await ejecutar_change_password(db, redis_conn, usuario, datos.password_actual, datos.nueva_password)
+    sid = secrets.token_urlsafe(24)
+    access_token, refresh_token, csrf_token = _crear_par_tokens(usuario, sid, session_epoch=new_epoch)
+    _emitir_cookies_sesion(response, access_token, refresh_token, csrf_token)
+    return ChangePasswordResponse(
+        mensaje="Contraseña actualizada exitosamente.",
+        debe_cambiar_password=False,
+    )
+
+
+@router.put(
+    "/unidad-activa",
+    response_model=AuthMeResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(exigir_idempotencia("unidad_activa"))],
+    responses={
+        400: {"description": "Cuerpo JSON malformado"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Sin contrato de ocupación activo para la unidad"},
+    },
+)
+async def set_unidad_activa(
+    datos: UnidadActivaUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> AuthMeResponse:
+    """Cambia la unidad inmobiliaria activa del residente validando contrato vigente."""
+    return await ejecutar_set_unidad_activa(db, usuario, datos.unidad_id)

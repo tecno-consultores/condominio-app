@@ -35,6 +35,8 @@ from src.models import (
     Unidad,
     Usuario,
 )
+from src.realtime_pubsub import RealtimeEvent, publish_realtime_event
+from src.redis_client import get_redis_client
 from src.schemas import PagoRechazo, PagoReportar, PagoResponse
 
 router = APIRouter(prefix="/api/pagos", tags=["Pagos"], route_class=IdempotentAPIRoute)
@@ -315,6 +317,7 @@ async def _registrar_auditoria_pago(db: AsyncSession, spec: _AuditoriaPagoSpec) 
 async def aprobar_pago(
     pago_id: int,
     db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis_client),
     usuario: Usuario = Depends(get_current_user),
 ) -> Any:
     verificar_roles(usuario, _ROLES_TESORERIA)
@@ -322,11 +325,12 @@ async def aprobar_pago(
     unidad = await _obtener_unidad_bloqueada(db, recibo.unidad_id)
     estado_previo_recibo = recibo.estado
     motivo_auditoria = _aplicar_abono_y_excedente(recibo, unidad, pago)
+    condo_id = _resolver_condominio_id(recibo)
 
     await _registrar_auditoria_pago(
         db,
         _AuditoriaPagoSpec(
-            condominio_id=_resolver_condominio_id(recibo),
+            condominio_id=condo_id,
             recibo_id=recibo.id,
             pago_id=pago.id,
             usuario_id=usuario.id,
@@ -337,6 +341,16 @@ async def aprobar_pago(
     )
     await db.commit()
     await db.refresh(pago)
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="PAGO",
+            condominio_id=condo_id,
+            unidad_id=recibo.unidad_id,
+            titulo=f"Pago #{pago.id} aprobado",
+            detalle=f"Pago aprobado para el periodo {recibo.periodo} ({pago.monto_usd} USD).",
+        ),
+    )
     return pago
 
 
@@ -356,15 +370,17 @@ async def rechazar_pago(
     pago_id: int,
     body: PagoRechazo,
     db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis_client),
     usuario: Usuario = Depends(get_current_user),
 ) -> Any:
     verificar_roles(usuario, _ROLES_TESORERIA)
     pago, recibo = await _cargar_pago_y_recibo_en_revision(db, pago_id)
     pago.estado = "RECHAZADO"
+    condo_id = _resolver_condominio_id(recibo)
     await _registrar_auditoria_pago(
         db,
         _AuditoriaPagoSpec(
-            condominio_id=_resolver_condominio_id(recibo),
+            condominio_id=condo_id,
             recibo_id=recibo.id,
             pago_id=pago.id,
             usuario_id=usuario.id,
@@ -375,4 +391,14 @@ async def rechazar_pago(
     )
     await db.commit()
     await db.refresh(pago)
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="PAGO",
+            condominio_id=condo_id,
+            unidad_id=recibo.unidad_id,
+            titulo=f"Pago #{pago.id} rechazado",
+            detalle=body.motivo,
+        ),
+    )
     return pago

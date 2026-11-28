@@ -31,7 +31,7 @@ Ninguna herramienta de prueba, linter o migración se ejecuta sobre el sistema o
 | **7. Complejidad** | Complejidad ciclomática y mantenibilidad | `make -C backend qa-complexity` (`radon_gates.py`), `SonarJS` | Backend **Grado A** (`CC <= 5`, `MI >= A`); Frontend `CC <= 15` |
 | **8. Componentes UI** | Paridad 1:1 de componentes Vue con suites unitarias | `make -C frontend qa-orphans` | `0` componentes `.vue` huérfanos |
 | **9. Pruebas Unitarias** | Suites aisladas sin red ni estado compartido | `make -C backend qa-unit`, `make -C frontend qa-unit` | Cobertura `>= 95%` (`pytest` / `Vitest V8` + build Vite) |
-| **10. Paridad Real BD** | Migraciones Alembic ↔ ORM y aislamiento RLS en PostgreSQL 17 | `make -C backend qa-parity` | Ciclo `upgrade -> downgrade -> upgrade` + `27/27` tablas RLS |
+| **10. Paridad Real BD** | Migraciones Alembic ↔ ORM y aislamiento RLS en PostgreSQL 17 | `make -C backend qa-parity` | Ciclo `upgrade -> downgrade -> upgrade` + `29/29` tablas RLS |
 | **11. Mutación AST** | Calidad real de aserciones contra mutantes sintéticos | `make -C backend qa-mutation`, `make -C frontend qa-mutation` | `MSI >= 80%` (`Mutmut` / `Stryker`) |
 | **12. BDD, E2E & UX** | Flujos Gherkin, Screenplay, WCAG 2.1/2.2 AA y Lighthouse CI | `make qa-bdd`, `make qa-ui-bdd`, `make qa-e2e`, `make qa-perf` | `100%` pass, `0` violaciones a11y, `CLS = 0` |
 | **13. Fuzzing, DAST & Caos** | Contratos OpenAPI, seguridad dinámica y resiliencia bajo carga | `make -C backend qa-contracts`, `qa-dast`, `qa-chaos` | `0` fallos 5xx (`Schemathesis`), `0` `FAIL-NEW` (`ZAP`), `Pumba + Locust` |

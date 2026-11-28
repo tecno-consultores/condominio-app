@@ -4,10 +4,13 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
+import redis.asyncio as aioredis
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -15,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.database import get_db
 from src.main import app
-from src.models import ContratoOcupacion, Usuario
+from src.models import ContratoOcupacion, Unidad, Usuario
 from src.redis_client import (
     acquire_idempotency_slot,
     build_scoped_idempotency_key,
@@ -460,3 +463,251 @@ async def test_login_lockout_429_and_short_idempotency_key() -> None:
             headers={"Idempotency-Key": "short"},
         )
         assert res_short.status_code == 422
+
+
+class _QueueFakeRedis:
+    """Fake Redis mínimo con kv + cola RPUSH para probar forgot/reset-password sin KeyDB real."""
+
+    def __init__(self) -> None:
+        self.kv: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.kv.get(key)
+
+    async def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None) -> bool:
+        del ex
+        if nx and key in self.kv:
+            return False
+        self.kv[key] = value
+        return True
+
+    async def getdel(self, key: str) -> str | None:
+        return self.kv.pop(key, None)
+
+    async def delete(self, *keys: str) -> int:
+        return sum(1 for k in keys if self.kv.pop(k, None) is not None)
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
+        del script
+        assert numkeys == 1
+        key = str(keys_and_args[0])
+        if len(keys_and_args) == 1:
+            return self.kv.pop(key, None)
+        val = int(self.kv.get(key, "0")) + 1
+        self.kv[key] = str(val)
+        return val
+
+    async def rpush(self, key: str, *values: str) -> int:
+        bucket = self.lists.setdefault(key, [])
+        bucket.extend(values)
+        return len(bucket)
+
+
+@pytest.mark.asyncio
+async def test_forgot_and_reset_password_anti_enumeracion_y_epoch() -> None:
+    """Verifica anti-enumeración en forgot-password, token único uso y revocación por epoch."""
+    async with _entorno_auth() as (factory, ctx, ac):
+        fake_redis = _QueueFakeRedis()
+        app.dependency_overrides[get_redis_client] = lambda: cast(aioredis.Redis, fake_redis)
+
+        # Login inicial para obtener sesión previa
+        res_login_0 = await ac.post(
+            "/api/auth/login",
+            json={"correo": "prop@condo.test", "password": "ClaveReal11X!"},
+        )
+        assert res_login_0.status_code == 200
+        csrf_0 = res_login_0.json()["csrf_token"]
+
+        # Correo inexistente y usuario FANTASMA devuelven 200 idéntico sin encolar correo
+        async with factory() as session:
+            session.add(
+                Usuario(
+                    condominio_id=1,
+                    nombre="Fantasma",
+                    cedula="V-7770001",
+                    correo="fantasma@example.com",
+                    telefono="0414",
+                    password_hash=get_password_hash("ClaveSeguraFantasma1!"),
+                    es_activo=False,
+                    rol="FANTASMA",
+                )
+            )
+            await session.commit()
+
+        r_unknown = await ac.post("/api/auth/forgot-password", json={"correo": "noexiste@example.com"})
+        r_ghost = await ac.post("/api/auth/forgot-password", json={"correo": "fantasma@example.com"})
+        assert r_unknown.status_code == 200
+        assert r_ghost.status_code == 200
+        assert r_unknown.json()["mensaje"] == r_ghost.json()["mensaje"]
+        assert fake_redis.lists.get("queue:notifications", []) == []
+
+        # Usuario activo con cookie previa no requiere CSRF en forgot-password y encola token
+        r_ok = await ac.post("/api/auth/forgot-password", json={"correo": "prop@condo.test"})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["mensaje"] == r_unknown.json()["mensaje"]
+        encolados = fake_redis.lists.get("queue:notifications", [])
+        assert len(encolados) == 1
+        evento = json.loads(encolados[0])
+        assert evento["destinatarios"] == ["prop@condo.test"]
+        token_reset = evento["cuerpo"].split(": ")[-1].strip()
+        assert len(token_reset) >= 32
+
+        # Consumir token en /api/auth/reset-password (exento de CSRF)
+        r_reset = await ac.post(
+            "/api/auth/reset-password",
+            json={"token": token_reset, "nueva_password": "ClaveSeguraNueva123!"},
+        )
+        assert r_reset.status_code == 200
+
+        # Reutilizar el mismo token falla con 401
+        r_replay = await ac.post(
+            "/api/auth/reset-password",
+            json={"token": token_reset, "nueva_password": "ClaveSeguraOtra123!"},
+        )
+        assert r_replay.status_code == 401
+
+        # La sesión previa queda invalidada (401) tras bump de epoch, pero el nuevo login funciona
+        assert (await ac.get("/api/auth/me")).status_code == 401
+        assert (await ac.post("/api/auth/refresh")).status_code == 401
+
+        ac.cookies.clear()
+        r_login_new = await ac.post(
+            "/api/auth/login",
+            json={"correo": "prop@condo.test", "password": "ClaveSeguraNueva123!"},
+        )
+        assert r_login_new.status_code == 200
+        data_new = r_login_new.json()
+        assert data_new["debe_cambiar_password"] is False
+        assert data_new["unidad_activa_id"] == ctx.unidad_a_id
+        assert data_new["csrf_token"] != csrf_0
+        assert (await ac.get("/api/auth/me")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_change_password_autenticado_y_rotacion_sesion() -> None:
+    """POST /api/auth/change-password valida clave actual, limpia flag y rota sesiones."""
+    async with _entorno_auth() as (factory, ctx, ac):
+        async with factory() as session:
+            prop = await session.get(Usuario, ctx.propietario_id)
+            assert prop is not None
+            prop.debe_cambiar_password = True
+            await session.commit()
+
+        r_login = await ac.post(
+            "/api/auth/login",
+            json={"correo": "prop@condo.test", "password": "ClaveReal11X!"},
+        )
+        assert r_login.status_code == 200
+        assert r_login.json()["debe_cambiar_password"] is True
+        csrf_tok = r_login.json()["csrf_token"]
+        other_tok = create_access_token(
+            {"sub": "prop@condo.test", "id": ctx.propietario_id, "rol": "PROPIETARIO", "sid": "other-sid", "sv": 0}
+        )
+
+        # Contraseña actual incorrecta -> 400
+        r_bad = await ac.post(
+            "/api/auth/change-password",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "chg-bad-0001"},
+            json={"password_actual": "PasswordErroneo123!", "nueva_password": "ClaveSeguraCambiada1!"},
+        )
+        assert r_bad.status_code == 400
+
+        # Cambio exitoso -> 200, limpia debe_cambiar_password e invalida sesión previa
+        r_chg = await ac.post(
+            "/api/auth/change-password",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "chg-ok-0001"},
+            json={"password_actual": "ClaveReal11X!", "nueva_password": "ClaveSeguraCambiada1!"},
+        )
+        assert r_chg.status_code == 200
+        assert r_chg.json()["debe_cambiar_password"] is False
+
+        # Cookie renovada permite /api/auth/me; token de otro dispositivo queda en 401
+        r_me = await ac.get("/api/auth/me")
+        assert r_me.status_code == 200
+        assert r_me.json()["debe_cambiar_password"] is False
+
+        ac.cookies.clear()
+        r_other = await ac.get("/api/auth/me", headers={"Authorization": f"Bearer {other_tok}"})
+        assert r_other.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_multi_inmueble_unidad_activa_y_contrato_cerrado() -> None:
+    """PUT /api/auth/unidad-activa valida contrato activo y actualiza /login y /me."""
+    async with _entorno_auth() as (factory, ctx, ac):
+        async with factory() as session:
+            unidad_c = Unidad(
+                condominio_id=1,
+                identificador="1-C",
+                estructura_id=ctx.estructura_id,
+                alicuota=Decimal("15.0000"),
+            )
+            unidad_ajena = Unidad(
+                condominio_id=1,
+                identificador="9-Z",
+                estructura_id=ctx.estructura_id,
+                alicuota=Decimal("10.0000"),
+            )
+            session.add_all([unidad_c, unidad_ajena])
+            await session.flush()
+            session.add(
+                ContratoOcupacion(
+                    condominio_id=1,
+                    usuario_id=ctx.propietario_id,
+                    unidad_id=unidad_c.id,
+                    tipo_ocupante="INQUILINO",
+                    es_activo=True,
+                    puede_votar_asamblea=False,
+                )
+            )
+            await session.commit()
+            unidad_c_id = unidad_c.id
+            unidad_ajena_id = unidad_ajena.id
+
+        r_login = await ac.post(
+            "/api/auth/login",
+            json={"correo": "prop@condo.test", "password": "ClaveReal11X!"},
+        )
+        assert r_login.status_code == 200
+        csrf_tok = r_login.json()["csrf_token"]
+        assert len(r_login.json()["unidades_ocupadas"]) == 2
+
+        # Cambiar a unidad sin contrato activo -> 403
+        r_forbidden = await ac.put(
+            "/api/auth/unidad-activa",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "unit-forb-001"},
+            json={"unidad_id": unidad_ajena_id},
+        )
+        assert r_forbidden.status_code == 403
+
+        # Cambiar a unidad_c con contrato activo -> 200 y persiste
+        r_switch = await ac.put(
+            "/api/auth/unidad-activa",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "unit-ok-001"},
+            json={"unidad_id": unidad_c_id},
+        )
+        assert r_switch.status_code == 200
+        assert r_switch.json()["unidad_activa_id"] == unidad_c_id
+
+        r_me = await ac.get("/api/auth/me")
+        assert r_me.status_code == 200
+        assert r_me.json()["unidad_activa_id"] == unidad_c_id
+
+        # Si se cierra el contrato de unidad_c, /me vuelve automáticamente a unidad_a
+        async with factory() as session:
+            contrato_c = (
+                await session.execute(
+                    select(ContratoOcupacion).where(
+                        ContratoOcupacion.usuario_id == ctx.propietario_id,
+                        ContratoOcupacion.unidad_id == unidad_c_id,
+                    )
+                )
+            ).scalar_one()
+            contrato_c.fecha_fin = datetime.now(UTC)
+            await session.commit()
+
+        r_me_fallback = await ac.get("/api/auth/me")
+        assert r_me_fallback.status_code == 200
+        assert r_me_fallback.json()["unidad_activa_id"] == ctx.unidad_a_id
+        assert len(r_me_fallback.json()["unidades_ocupadas"]) == 1

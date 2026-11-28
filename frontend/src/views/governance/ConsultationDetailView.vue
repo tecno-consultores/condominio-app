@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import VoteReceiptModal from '../../components/governance/VoteReceiptModal.vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
@@ -73,6 +73,15 @@ const { isRefreshing, triggerRefresh } = useDualRefresh(refreshConsultationData)
 onMounted(async () => {
   await refreshConsultationData();
 });
+
+watch(
+  () => authStore.activeUnitId,
+  (newUnitId) => {
+    if (newUnitId !== null) {
+      selectedUnidadId.value = newUnitId;
+    }
+  },
+);
 
 async function handleCastVote(): Promise<void> {
   if (!consulta.value || selectedOpcionId.value === null) return;

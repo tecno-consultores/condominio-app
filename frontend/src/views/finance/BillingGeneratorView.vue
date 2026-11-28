@@ -33,6 +33,8 @@ const porcentajeRecargo = ref('10.00');
 const validationError = ref<string | null>(null);
 const successBanner = ref<string | null>(null);
 const showBreakdownModal = ref(false);
+const modalPdfFeedback = ref<string | null>(null);
+const modalPdfBusy = ref(false);
 
 const unitLabels = computed<Record<number, string>>(() => {
   const labels: Record<number, string> = {};
@@ -130,11 +132,50 @@ async function handleCreateFund(): Promise<void> {
 }
 
 async function handleOpenBreakdown(reciboId: number): Promise<void> {
+  modalPdfFeedback.value = null;
   try {
     await financeStore.fetchReciboDesglose(reciboId);
     showBreakdownModal.value = true;
   } catch {
     // Error preservado en financeStore.errorMessage
+  }
+}
+
+function handleCloseBreakdown(): void {
+  showBreakdownModal.value = false;
+  modalPdfFeedback.value = null;
+}
+
+async function handleDownloadBreakdownPdf(reciboId: number): Promise<void> {
+  if (modalPdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  modalPdfFeedback.value = null;
+  modalPdfBusy.value = true;
+  try {
+    await financeStore.descargarReciboPdf(reciboId);
+    modalPdfFeedback.value = 'Recibo PDF descargado correctamente.';
+  } catch {
+    // Error preservado en financeStore.errorMessage
+  } finally {
+    modalPdfBusy.value = false;
+  }
+}
+
+async function handleResendBreakdownPdf(reciboId: number): Promise<void> {
+  if (modalPdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  modalPdfFeedback.value = null;
+  modalPdfBusy.value = true;
+  try {
+    const res = await financeStore.reenviarReciboPdf(reciboId);
+    modalPdfFeedback.value =
+      res.mensaje || 'Recibo PDF encolado para envío por correo electrónico.';
+  } catch {
+    // Error preservado en financeStore.errorMessage
+  } finally {
+    modalPdfBusy.value = false;
   }
 }
 </script>
@@ -167,7 +208,7 @@ async function handleOpenBreakdown(reciboId: number): Promise<void> {
       v-if="financeStore.errorMessage"
       id="billing-error-banner"
       class="billing-view__alert billing-view__alert--warning"
-      role="status"
+      role="alert"
     >
       {{ financeStore.errorMessage }}
     </div>
@@ -396,7 +437,12 @@ async function handleOpenBreakdown(reciboId: number): Promise<void> {
     <ReceiptBreakdownModal
       :open="showBreakdownModal"
       :desglose="financeStore.data.desgloseActivo"
-      @close="showBreakdownModal = false"
+      :pdf-loading="modalPdfBusy || financeStore.isLoading"
+      :pdf-feedback="modalPdfFeedback"
+      :pdf-error="financeStore.errorMessage"
+      @download-pdf="handleDownloadBreakdownPdf"
+      @resend-pdf="handleResendBreakdownPdf"
+      @close="handleCloseBreakdown"
     />
   </section>
 </template>

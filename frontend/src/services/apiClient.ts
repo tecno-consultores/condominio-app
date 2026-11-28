@@ -23,11 +23,22 @@ export interface RequestOptions {
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
+const AUTO_IDEMPOTENCY_EXCLUDED_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/refresh',
+  '/api/auth/logout',
+  '/api/auth/forgot-password',
+  '/api/auth/reset-password',
+]);
 const REFRESH_EXCLUDED_PATHS = new Set([
   '/api/auth/login',
   '/api/auth/register',
   '/api/auth/refresh',
   '/api/auth/logout',
+  '/api/auth/forgot-password',
+  '/api/auth/reset-password',
+  '/api/auth/change-password',
 ]);
 
 export function readCsrfCookie(): string | null {
@@ -239,7 +250,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const basePath = path.split('?')[0];
   const needsAutoIdempotency =
     MUTATING_METHODS.has(method) &&
-    !REFRESH_EXCLUDED_PATHS.has(basePath) &&
+    !AUTO_IDEMPOTENCY_EXCLUDED_PATHS.has(basePath) &&
     !options.idempotencyKey;
 
   const resolvedOptions: RequestOptions = needsAutoIdempotency

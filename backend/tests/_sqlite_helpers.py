@@ -56,7 +56,7 @@ def _activar_fk_sqlite(dbapi_conn: Any, _rec: Any) -> None:
 async def create_sqlite_fk_factory(
     db_path: Path | None = None,
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
-    """Crea un engine SQLite con ``PRAGMA foreign_keys=ON`` verificado y todas las 27 tablas."""
+    """Crea un engine SQLite con ``PRAGMA foreign_keys=ON`` verificado y todas las 29 tablas."""
     if db_path is None:
         engine = create_async_engine(
             "sqlite+aiosqlite:///:memory:",

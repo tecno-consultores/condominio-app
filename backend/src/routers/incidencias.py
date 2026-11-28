@@ -15,6 +15,7 @@ from src.dependencies import (
     verificar_usuario_activo,
 )
 from src.models import Incidencia, IncidenciaAdhesion, Usuario
+from src.realtime_pubsub import RealtimeEvent, publish_realtime_event, resolve_condominio_id
 from src.redis_client import get_redis_client
 from src.schemas import IncidenciaCreate, IncidenciaResponse
 from src.worker import encolar_notificacion_correo
@@ -102,6 +103,15 @@ async def crear_incidencia(
         asunto=f"Nueva incidencia reportada en {datos.area}",
         cuerpo=datos.descripcion,
         redis_client=redis_client,
+    )
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="INCIDENCIA",
+            condominio_id=resolve_condominio_id(incidencia, usuario),
+            titulo=f"Nueva incidencia: {datos.area}",
+            detalle=datos.descripcion[:200],
+        ),
     )
     return incidencia
 

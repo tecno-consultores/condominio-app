@@ -59,4 +59,55 @@ describe('SidebarNav.vue', () => {
     expect(fallbackWrapper.find('#side-junta').exists()).toBe(true);
     expect(fallbackWrapper.find('#side-garita-qr').exists()).toBe(true);
   });
+
+  it('renderiza #desktop-unit-selector para 0, 1 y N unidades y emite change-unit', async () => {
+    const emptyWrapper = mount(SidebarNav, {
+      props: {
+        userName: 'Conserje',
+        role: 'CONSERJE',
+        currentPath: '/dashboard',
+        occupiedUnits: [{ id: 1, identificador: 'A-101', tipo: 'INQUILINO', alicuota: '10.0000' }],
+        activeUnitId: 1,
+      },
+    });
+    const singleSelect = emptyWrapper.find('#desktop-unit-selector');
+    expect(singleSelect.findAll('option').length).toBeLessThanOrEqual(1);
+    expect((singleSelect.element as HTMLSelectElement).disabled).toBe(true);
+
+    const multiWrapper = mount(SidebarNav, {
+      props: {
+        userName: 'Ana',
+        role: 'PROPIETARIO',
+        currentPath: '/dashboard',
+        occupiedUnits: [
+          { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+          { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+        ],
+        activeUnitId: 1,
+        switchingUnit: false,
+      },
+    });
+    const multiSelect = multiWrapper.find('#desktop-unit-selector');
+    const desktopLabel = multiWrapper.find('label[for="desktop-unit-selector"]');
+    expect(desktopLabel.text()).toBe('Inmueble activo');
+    expect(desktopLabel.text()).not.toMatch(/unidad/i);
+    expect(multiSelect.attributes('id')).toBe('desktop-unit-selector');
+    expect(multiSelect.attributes('data-testid')).toBe('unit-selector');
+    expect(multiSelect.attributes('aria-label')).toBe('Inmueble activo');
+    expect(multiSelect.attributes('aria-label')).not.toMatch(/unidad/i);
+    expect(multiSelect.findAll('option')).toHaveLength(2);
+    await multiSelect.setValue('2');
+    expect(multiWrapper.emitted('change-unit')?.[0]).toEqual([2]);
+
+    // Si la unidad activa no cambió, el select revierte a '1'
+    expect((multiSelect.element as HTMLSelectElement).value).toBe('1');
+    // Seleccionar la misma unidad no vuelve a emitir
+    await multiSelect.setValue('1');
+    expect(multiWrapper.emitted('change-unit')).toHaveLength(1);
+
+    // Con switchingUnit=false -> true -> false sincroniza select
+    await multiWrapper.setProps({ switchingUnit: true });
+    await multiWrapper.setProps({ switchingUnit: false, activeUnitId: 2 });
+    expect((multiSelect.element as HTMLSelectElement).value).toBe('2');
+  });
 });

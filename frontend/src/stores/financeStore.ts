@@ -136,6 +136,15 @@ export interface FacturarPeriodoResponseDTO {
   superavit_conciliado_fondo_usd: string;
 }
 
+export interface ComplementoFinancieroResumenDTO {
+  id: number;
+  codigo: string;
+  ubicacion: string;
+  tipo?: string | null;
+  alicuota_adicional: string;
+  tarifa_fija_usd: string | null;
+}
+
 export interface ReciboItemDTO {
   id: number;
   recibo_id: number;
@@ -157,6 +166,8 @@ export interface ReciboDesgloseDTO {
   estado: string;
   bloqueado: boolean;
   items: ReciboItemDTO[];
+  estacionamientos?: ComplementoFinancieroResumenDTO[];
+  maleteros?: ComplementoFinancieroResumenDTO[];
 }
 
 export interface CertificadoSolvenciaDTO {
@@ -171,6 +182,8 @@ export interface CertificadoSolvenciaDTO {
   deuda_verificada_usd: string;
   firma_hmac: string;
   qr_token: string;
+  estacionamientos?: ComplementoFinancieroResumenDTO[];
+  maleteros?: ComplementoFinancieroResumenDTO[];
 }
 
 export interface VerificarSolvenciaDTO {
@@ -183,6 +196,18 @@ export interface VerificarSolvenciaDTO {
   vigente: boolean;
   deuda_verificada_usd: string;
   firma_hmac: string;
+  estacionamientos?: ComplementoFinancieroResumenDTO[];
+  maleteros?: ComplementoFinancieroResumenDTO[];
+}
+
+export interface ResendPdfResponseDTO {
+  mensaje: string;
+  estado: string;
+}
+
+export interface PdfDownloadResult {
+  filename: string;
+  size: number;
 }
 
 export interface FinanceStateData {
@@ -235,6 +260,71 @@ export function determinePaymentCoverage(
     return 'ABONO_PARCIAL';
   }
   return compareDecimal(montoAbonoUsd, saldoPendienteUsd) >= 0 ? 'PAGO_TOTAL' : 'ABONO_PARCIAL';
+}
+
+function extractPdfFilename(response: Response, fallbackFilename: string): string {
+  const disposition = response.headers?.get?.('content-disposition') ?? '';
+  const match = /filename="?([^";\r\n]+)"?/i.exec(disposition);
+  const candidate = match?.[1]?.trim();
+  return candidate && candidate.length > 0 ? candidate : fallbackFilename;
+}
+
+function formatDetailField(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim().length > 0) {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const firstMsg = (detail[0] as { msg?: unknown } | undefined)?.msg;
+    if (typeof firstMsg === 'string' && firstMsg.trim().length > 0) {
+      return firstMsg;
+    }
+  }
+  return `Error HTTP ${status}`;
+}
+
+async function parseFetchErrorDetail(response: Response): Promise<string> {
+  const contentType = response.headers?.get?.('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    return `Error HTTP ${response.status}`;
+  }
+  try {
+    const parsed = (await response.json()) as { detail?: unknown } | null;
+    return formatDetailField(parsed?.detail, response.status);
+  } catch {
+    return `Error HTTP ${response.status}`;
+  }
+}
+
+function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return;
+  }
+  if (typeof document === 'undefined') {
+    return;
+  }
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
+async function processPdfResponse(
+  response: Response,
+  fallbackFilename: string,
+): Promise<PdfDownloadResult> {
+  if (!response.ok) {
+    const detail = await parseFetchErrorDetail(response);
+    throw new ApiError(response.status, detail);
+  }
+  const blob = await response.blob();
+  const filename = extractPdfFilename(response, fallbackFilename);
+  triggerBrowserBlobDownload(blob, filename);
+  return { filename, size: blob.size };
 }
 
 export const useFinanceStore = defineStore('finance', () => {
@@ -737,11 +827,16 @@ export const useFinanceStore = defineStore('finance', () => {
   async function verificarCertificadoSolvencia(
     folio: string,
     sig: string,
+    condominioId?: number | null,
   ): Promise<VerificarSolvenciaDTO> {
     isLoading.value = true;
     errorMessage.value = null;
     try {
-      const path = `/api/finanzas/solvencia/verificar/${encodeURIComponent(folio.trim())}?sig=${encodeURIComponent(sig.trim())}`;
+      const params = new URLSearchParams({ sig: sig.trim() });
+      if (condominioId !== undefined && condominioId !== null && condominioId > 0) {
+        params.set('condominio_id', String(condominioId));
+      }
+      const path = `/api/finanzas/solvencia/verificar/${encodeURIComponent(folio.trim())}?${params.toString()}`;
       const res = await apiClient.get<VerificarSolvenciaDTO>(path);
       data.value = {
         ...data.value,
@@ -757,6 +852,92 @@ export const useFinanceStore = defineStore('finance', () => {
         true,
         data.value.verificacionSolvencia !== null,
       );
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function descargarReciboPdf(reciboId: number): Promise<PdfDownloadResult> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const response = await fetch(`/api/finanzas/recibos/${reciboId}/pdf`, {
+        credentials: 'include',
+      });
+      return await processPdfResponse(response, `recibo_${reciboId}.pdf`);
+    } catch (error) {
+      const resolvedErr =
+        error instanceof ApiError
+          ? error
+          : new ApiError(0, 'Sin conexión con el servidor. Verifique su red.');
+      await handleStoreError(resolvedErr, 'No se pudo descargar el PDF del recibo.');
+      throw resolvedErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function reenviarReciboPdf(
+    reciboId: number,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ResendPdfResponseDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiClient.post<ResendPdfResponseDTO>(
+        `/api/finanzas/recibos/${reciboId}/reenviar-pdf`,
+        undefined,
+        { idempotencyKey },
+      );
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo reenviar el recibo PDF por correo.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function descargarSolvenciaPdf(certificadoId: number): Promise<PdfDownloadResult> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const response = await fetch(`/api/finanzas/solvencia/${certificadoId}/pdf`, {
+        credentials: 'include',
+      });
+      return await processPdfResponse(response, `solvencia_${certificadoId}.pdf`);
+    } catch (error) {
+      const resolvedErr =
+        error instanceof ApiError
+          ? error
+          : new ApiError(0, 'Sin conexión con el servidor. Verifique su red.');
+      await handleStoreError(resolvedErr, 'No se pudo descargar el PDF de solvencia.');
+      throw resolvedErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function reenviarSolvenciaPdf(
+    certificadoId: number,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ResendPdfResponseDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiClient.post<ResendPdfResponseDTO>(
+        `/api/finanzas/solvencia/${certificadoId}/reenviar-pdf`,
+        undefined,
+        { idempotencyKey },
+      );
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo reenviar el certificado de solvencia por correo.');
       throw error;
     } finally {
       isLoading.value = false;
@@ -789,6 +970,10 @@ export const useFinanceStore = defineStore('finance', () => {
     fetchReciboDesglose,
     emitirCertificadoSolvencia,
     verificarCertificadoSolvencia,
+    descargarReciboPdf,
+    reenviarReciboPdf,
+    descargarSolvenciaPdf,
+    reenviarSolvenciaPdf,
   };
 });
 

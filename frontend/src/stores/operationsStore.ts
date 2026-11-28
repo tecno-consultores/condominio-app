@@ -10,6 +10,76 @@ export type TipoOcupante = 'PROPIETARIO' | 'INQUILINO';
 export type EstadoIncidencia = 'ABIERTO' | 'EN_PROCESO' | 'CERRADO';
 export type RolResidente = Exclude<RolUsuario, 'FANTASMA'>;
 export type FrecuenciaTarea = 'DIARIA' | 'SEMANAL' | 'MENSUAL';
+export type TipoPuestoEstacionamiento = 'TECHADO' | 'DESCUBIERTO' | 'MOTO' | 'VISITANTE';
+
+export interface ComplementoFinancieroDTO {
+  id: number;
+  condominio_id: number;
+  unidad_id: number | null;
+  identificador_unidad?: string | null;
+  codigo: string;
+  ubicacion: string;
+  tipo?: string | null;
+  alicuota_adicional: string;
+  tarifa_fija_usd: string | null;
+  activo: boolean;
+  created_at?: string;
+}
+
+export interface PuestoEstacionamientoCreateDTO {
+  codigo: string;
+  ubicacion: string;
+  unidad_id?: number | null;
+  tipo?: TipoPuestoEstacionamiento;
+  alicuota_adicional?: string;
+  tarifa_fija_usd?: string | null;
+  activo?: boolean;
+}
+
+export interface PuestoEstacionamientoUpdateDTO {
+  codigo?: string;
+  ubicacion?: string;
+  unidad_id?: number | null;
+  tipo?: TipoPuestoEstacionamiento;
+  alicuota_adicional?: string;
+  tarifa_fija_usd?: string | null;
+  activo?: boolean;
+}
+
+export interface MaleteroCreateDTO {
+  codigo: string;
+  ubicacion: string;
+  unidad_id?: number | null;
+  alicuota_adicional?: string;
+  tarifa_fija_usd?: string | null;
+  activo?: boolean;
+}
+
+export interface MaleteroUpdateDTO {
+  codigo?: string;
+  ubicacion?: string;
+  unidad_id?: number | null;
+  alicuota_adicional?: string;
+  tarifa_fija_usd?: string | null;
+  activo?: boolean;
+}
+
+export interface ComplementosEstructuraDTO {
+  puestos_estacionamiento: ComplementoFinancieroDTO[];
+  maleteros: ComplementoFinancieroDTO[];
+}
+
+export interface ComplementoEliminadoDTO {
+  deleted: boolean;
+  id: number;
+  mensaje: string;
+}
+
+export interface TemporalPasswordResetDTO {
+  usuario_id: number;
+  debe_cambiar_password: boolean;
+  mensaje: string;
+}
 
 export interface UnidadDTO {
   id: number;
@@ -141,6 +211,9 @@ export interface BitacoraActaCreateDTO {
 export interface OperationsStateData {
   unidades: UnidadDTO[];
   usuariosPendientes: UsuarioPerfil[];
+  usuariosActivos: UsuarioPerfil[];
+  puestosEstacionamiento: ComplementoFinancieroDTO[];
+  maleteros: ComplementoFinancieroDTO[];
   incidencias: IncidenciaDTO[];
   tareasDiarias: TareaDiariaDTO[];
   galeriaVoceros: GaleriaVoceroDTO;
@@ -155,6 +228,9 @@ function createInitialOperationsData(): OperationsStateData {
   return {
     unidades: [],
     usuariosPendientes: [],
+    usuariosActivos: [],
+    puestosEstacionamiento: [],
+    maleteros: [],
     incidencias: [],
     tareasDiarias: [],
     galeriaVoceros: {
@@ -661,6 +737,251 @@ export const useOperationsStore = defineStore('operations', () => {
     }
   }
 
+  async function fetchUsuariosActivos(): Promise<UsuarioPerfil[]> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const activos = await apiClient.get<UsuarioPerfil[]>('/api/usuarios/activos');
+      data.value = {
+        ...data.value,
+        usuariosActivos: activos,
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return activos;
+    } catch (error) {
+      await handleStoreError(
+        error,
+        'No se pudieron cargar los usuarios activos.',
+        true,
+        data.value.usuariosActivos.length > 0,
+      );
+      return data.value.usuariosActivos;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function resetPasswordTemporal(
+    usuarioId: number,
+    passwordTemporal: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<TemporalPasswordResetDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiClient.post<TemporalPasswordResetDTO>(
+        `/api/usuarios/${usuarioId}/reset-password-temporal`,
+        { password_temporal: passwordTemporal },
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        usuariosActivos: data.value.usuariosActivos.map((u) =>
+          u.id === usuarioId ? { ...u, debe_cambiar_password: true } : u,
+        ),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo asignar la contraseña temporal al usuario.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function fetchComplementos(unidadId?: number): Promise<ComplementosEstructuraDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const complementosSuffix = unidadId ? `?unidad_id=${unidadId}` : '';
+      const res = await apiClient.get<ComplementosEstructuraDTO>(
+        `/api/estructura/complementos${complementosSuffix}`,
+      );
+      data.value = {
+        ...data.value,
+        puestosEstacionamiento: res.puestos_estacionamiento,
+        maleteros: res.maleteros,
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(
+        error,
+        'No se pudieron cargar los estacionamientos y maleteros.',
+        true,
+        data.value.puestosEstacionamiento.length > 0 || data.value.maleteros.length > 0,
+      );
+      return {
+        puestos_estacionamiento: data.value.puestosEstacionamiento,
+        maleteros: data.value.maleteros,
+      };
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function crearPuestoEstacionamiento(
+    payload: PuestoEstacionamientoCreateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ComplementoFinancieroDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const created = await apiClient.post<ComplementoFinancieroDTO>(
+        '/api/estructura/estacionamientos',
+        payload,
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        puestosEstacionamiento: [...data.value.puestosEstacionamiento, created],
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return created;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo registrar el puesto de estacionamiento.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function actualizarPuestoEstacionamiento(
+    puestoId: number,
+    payload: PuestoEstacionamientoUpdateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ComplementoFinancieroDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const updated = await apiClient.put<ComplementoFinancieroDTO>(
+        `/api/estructura/estacionamientos/${puestoId}`,
+        payload,
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        puestosEstacionamiento: data.value.puestosEstacionamiento.map((item) =>
+          item.id === puestoId ? updated : item,
+        ),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return updated;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo actualizar el puesto de estacionamiento.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function eliminarPuestoEstacionamiento(puestoId: number): Promise<ComplementoEliminadoDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiClient.delete<ComplementoEliminadoDTO>(
+        `/api/estructura/estacionamientos/${puestoId}`,
+      );
+      data.value = {
+        ...data.value,
+        puestosEstacionamiento: data.value.puestosEstacionamiento.filter(
+          (item) => item.id !== puestoId,
+        ),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo eliminar el puesto de estacionamiento.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function crearMaletero(
+    payload: MaleteroCreateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ComplementoFinancieroDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const created = await apiClient.post<ComplementoFinancieroDTO>(
+        '/api/estructura/maleteros',
+        payload,
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        maleteros: [...data.value.maleteros, created],
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return created;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo registrar el maletero.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function actualizarMaletero(
+    maleteroId: number,
+    payload: MaleteroUpdateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ComplementoFinancieroDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const updated = await apiClient.put<ComplementoFinancieroDTO>(
+        `/api/estructura/maleteros/${maleteroId}`,
+        payload,
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        maleteros: data.value.maleteros.map((item) => (item.id === maleteroId ? updated : item)),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return updated;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo actualizar el maletero.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function eliminarMaletero(maleteroId: number): Promise<ComplementoEliminadoDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiClient.delete<ComplementoEliminadoDTO>(
+        `/api/estructura/maleteros/${maleteroId}`,
+      );
+      data.value = {
+        ...data.value,
+        maleteros: data.value.maleteros.filter((item) => item.id !== maleteroId),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo eliminar el maletero.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   return {
     data,
     isLoading,
@@ -688,5 +1009,14 @@ export const useOperationsStore = defineStore('operations', () => {
     fetchBitacora,
     crearActaBitacora,
     actualizarAlicuotaUnidad,
+    fetchUsuariosActivos,
+    resetPasswordTemporal,
+    fetchComplementos,
+    crearPuestoEstacionamiento,
+    actualizarPuestoEstacionamiento,
+    eliminarPuestoEstacionamiento,
+    crearMaletero,
+    actualizarMaletero,
+    eliminarMaletero,
   };
 });

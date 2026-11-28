@@ -16,6 +16,12 @@ describe('screenHelpCatalog.ts (Ayuda Contextual Responsiva por Ruta y Rol)', ()
 
     const pendingHelp = getScreenHelp('/espera-aprobacion');
     expect(pendingHelp.title).toBe('Cuenta Pendiente de Aprobación');
+
+    const recoveryHelp = getScreenHelp('/recuperar-clave');
+    expect(recoveryHelp.title).toContain('Recuperación');
+
+    const forceChangeHelp = getScreenHelp('/cambiar-clave-obligatorio');
+    expect(forceChangeHelp.title).toContain('Cambio Obligatorio');
   });
 
   it('adapta el contenido del Dashboard según el rol del usuario (Directiva, Conserje, Residente)', () => {
@@ -101,6 +107,7 @@ describe('screenHelpCatalog.ts (Ayuda Contextual Responsiva por Ruta y Rol)', ()
 
     const estructura = getScreenHelp('/admin/estructura');
     expect(estructura.title).toBe('Constructor de Estructura y Unidades');
+    expect(estructura.purpose).toContain('estacionamientos y maleteros');
 
     const junta = getScreenHelp('/admin/junta');
     expect(junta.title).toBe('Asignación de Cargos de la Junta de Condominio');

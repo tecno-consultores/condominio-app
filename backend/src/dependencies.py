@@ -22,6 +22,7 @@ from src.redis_client import (
     acquire_idempotency_slot,
     build_scoped_idempotency_key,
     get_redis_client,
+    get_user_session_epoch,
     is_session_id_revoked,
     is_user_session_revoked,
     release_idempotency_slot,
@@ -76,10 +77,26 @@ def _extraer_claim_condominio(payload: dict[str, Any]) -> int:
     return DEFAULT_CONDOMINIO_ID
 
 
+async def _validar_epoch_sesion(
+    redis_conn: aioredis.Redis,
+    user_id: int | None,
+    session_epoch: int,
+) -> None:
+    if user_id is None:
+        return
+    current_epoch = await get_user_session_epoch(redis_conn, int(user_id))
+    if current_epoch > 0 and session_epoch != current_epoch:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesión revocada por cambio de credenciales",
+        )
+
+
 async def _validar_sesion_no_revocada(
     redis_conn: aioredis.Redis,
     user: Usuario,
     sid: str,
+    session_epoch: int = 0,
 ) -> None:
     user_id = getattr(user, "id", None)
     if user_id is not None and await is_user_session_revoked(redis_conn, int(user_id)):
@@ -92,6 +109,11 @@ async def _validar_sesion_no_revocada(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sesión revocada",
         )
+    await _validar_epoch_sesion(redis_conn, user_id, session_epoch)
+
+
+def _extraer_sid_y_epoch(payload: dict[str, Any]) -> tuple[str, int]:
+    return str(payload.get("sid") or ""), int(payload.get("sv") or 0)
 
 
 async def get_current_user(
@@ -113,7 +135,8 @@ async def get_current_user(
     if user_condo != claim_condo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido para el condominio activo")
     await bind_rls_tenant(db, user_condo)
-    await _validar_sesion_no_revocada(redis_conn, user, str(payload.get("sid") or ""))
+    sid, session_epoch = _extraer_sid_y_epoch(payload)
+    await _validar_sesion_no_revocada(redis_conn, user, sid, session_epoch)
     return user
 
 
@@ -167,10 +190,15 @@ def _validar_usuario_en_tenant(user: Usuario | None, claim_condo: int) -> tuple[
     return user, user_condo
 
 
-async def _sesion_activa_valida(redis_conn: aioredis.Redis, user: Usuario, sid: Any) -> bool:
+async def _sesion_activa_valida(
+    redis_conn: aioredis.Redis,
+    user: Usuario,
+    sid: Any,
+    session_epoch: int = 0,
+) -> bool:
     """Comprueba de forma no bloqueante que la sesión no haya sido revocada en Redis."""
     try:
-        await _validar_sesion_no_revocada(redis_conn, user, str(sid or ""))
+        await _validar_sesion_no_revocada(redis_conn, user, str(sid or ""), session_epoch)
         return True
     except HTTPException:
         return False
@@ -193,7 +221,7 @@ async def _cargar_usuario_activo_desde_payload(
         return None
     user, user_condo = validado
     await bind_rls_tenant(db, user_condo)
-    if not await _sesion_activa_valida(redis_conn, user, payload.get("sid")):
+    if not await _sesion_activa_valida(redis_conn, user, payload.get("sid"), int(payload.get("sv") or 0)):
         return None
     return user
 

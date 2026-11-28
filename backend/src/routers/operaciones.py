@@ -31,6 +31,7 @@ from src.models import (
     TareaDiaria,
     Usuario,
 )
+from src.realtime_pubsub import RealtimeEvent, publish_realtime_event, resolve_condominio_id
 from src.redis_client import get_redis_client
 from src.schemas import (
     BitacoraActaCreate,
@@ -360,6 +361,7 @@ async def listar_historial_bitacora(
 async def publicar_comunicado(
     datos: ComunicadoCreate,
     db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis_client),
     usuario: Usuario = Depends(get_current_user),
 ) -> Comunicado:
     """Publica un comunicado en la cartelera validando que el enlace externo sea seguro (Anti-SSRF)."""
@@ -380,6 +382,15 @@ async def publicar_comunicado(
     db.add(comunicado)
     await db.commit()
     await db.refresh(comunicado)
+    await publish_realtime_event(
+        redis_client,
+        RealtimeEvent(
+            tipo="COMUNICADO",
+            condominio_id=resolve_condominio_id(comunicado, usuario),
+            titulo=comunicado.titulo,
+            detalle=comunicado.contenido[:200],
+        ),
+    )
     return comunicado
 
 

@@ -1,18 +1,18 @@
 # Sistema de Administración de Condominios - Arquitectura y Especificaciones
-**Versión:** 1.0.0  
+**Versión:** 1.2.0  
 **Fecha de Documento:** Noviembre 2026
 **Licencia:** MIT
 
 ## 1. Stack Tecnológico y Arquitectura
 - **Estructura del Proyecto:** Monorepo (`backend/`, `frontend/`, `scripts/`, `docs/`, `architecture/`).
 - **Backend y Worker Unificados (`CONTAINER_ROLE=api|worker`):** Imagen productiva única en Python 3.13 multi-stage (`--no-dev`, sin `pip`/`ensurepip`, `UID/GID 10001:10001`, `--read-only`) controlada por `backend/docker-entrypoint.sh`:
-  - `CONTAINER_ROLE=api`: FastAPI + Uvicorn (`--proxy-headers --no-server-header`) con `61` endpoints REST (`59` en `routers/*.py` + `/health` + `/metrics`), oculto en las redes internas `backend_net` y `frontend_net`.
-  - `CONTAINER_ROLE=worker`: Worker asíncrono (`backend/src/worker.py`, `worker_media.py`, `worker_scheduler.py`) con conversión `Pillow` a **AVIF**, carga autenticada `AWS4-HMAC-SHA256` a MinIO (`MINIO_USE_SSL`), colas KeyDB `BLMOVE` + DLQ acotado, envío SMTP `STARTTLS`, scheduler diario de tareas y heartbeat físico `QA-HEALTH-01`.
-- **Frontend:** Vue 3 (`<script setup lang="ts">`) + Pinia + Vue Router (`23` rutas bajo `<AppShellLayout>` + `404`) + CSS Nativo con tokens `OKLCH` y `light-dark()`, diseño Mobile-First, servido por Nginx no-root (`UID/GID 101:101`, puerto `8080`) con `gzip on` y cabeceras OWASP OSHP / DISA STIG.
-- **Base de Datos:** PostgreSQL 17 (`27` tablas ORM, migraciones Alembic `0001..0010`), aritmética `NUMERIC(12,2)`/`Decimal`, separación de rol migrador (`condominio_admin`) frente a usuario runtime no-superusuario (`condominio_app`) sujeto a `SET LOCAL ROLE condominio_app_runtime` con `ENABLE` + `FORCE ROW LEVEL SECURITY` (*fail-closed* sobre `condominio_id`) y sellado WORM hash-chain en `auditoria_recibos` y `votos_consulta`.
-- **Proxy / Gateway:** Nginx reverso (`frontend/nginx.conf` en puerto `8080`, `127.0.0.1:${FRONTEND_PORT:-8080}:8080`) + terminación TLS frontal.
+  - `CONTAINER_ROLE=api`: FastAPI + Uvicorn (`--proxy-headers --no-server-header`) con `78` endpoints HTTP REST (`77` en OpenAPI + `/metrics`) y `1` canal WebSocket (`WS /ws/notificaciones`) repartidos en `10` routers (`routers/*.py` + `/health` + `/metrics`), motor **PDF 1.4 determinista en memoria** (`src/pdf_service.py`) y oculto en las redes internas `backend_net` y `frontend_net`.
+  - `CONTAINER_ROLE=worker`: Worker asíncrono (`backend/src/worker.py`, `worker_media.py`, `worker_scheduler.py`) con conversión `Pillow` a **AVIF**, carga autenticada `AWS4-HMAC-SHA256` a MinIO (`MINIO_USE_SSL`), colas KeyDB `BLMOVE` + DLQ acotado, envío SMTP `STARTTLS` con adjuntos PDF, publicación Pub/Sub WS, scheduler diario de tareas y heartbeat físico `QA-HEALTH-01`.
+- **Frontend:** Vue 3 (`<script setup lang="ts">`) + Pinia + Vue Router (`25` rutas nombradas bajo `<AppShellLayout>` + públicas `/recuperar-clave` y `/cambiar-clave-obligatorio` + `404`) + CSS Nativo con tokens `OKLCH` y `light-dark()`, matrices QR locales (`qrGenerator.ts`) con escáner óptico por cámara, notificaciones en vivo por WebSocket (`useRealtimeNotifications.ts`), diseño Mobile-First, servido por Nginx no-root (`UID/GID 101:101`, puerto `8080`) con `gzip on`, proxy `/ws/`, `Permissions-Policy: camera=(self)` y cabeceras OWASP OSHP / DISA STIG.
+- **Base de Datos:** PostgreSQL 17 (`29` tablas ORM, migraciones Alembic `0001..0011`, incluyendo `puestos_estacionamiento` y `maleteros`), aritmética `NUMERIC(12,2)`/`Decimal`, separación de rol migrador (`condominio_admin`) frente a usuario runtime no-superusuario (`condominio_app`) sujeto a `SET LOCAL ROLE condominio_app_runtime` con `ENABLE` + `FORCE ROW LEVEL SECURITY` (*fail-closed* sobre `condominio_id`) y sellado WORM hash-chain en `auditoria_recibos` y `votos_consulta`.
+- **Proxy / Gateway:** Nginx reverso (`frontend/nginx.conf` en puerto `8080`, `127.0.0.1:${FRONTEND_PORT:-8080}:8080`, proxy `/api/`, `/health` y `/ws/`) + terminación TLS frontal.
 - **Almacenamiento de Archivos:** MinIO (S3 Compatible) en `backend_net` con validación binaria de *Magic Bytes*, límite `2 MB` y `Image.MAX_IMAGE_PIXELS`.
-- **Control de Estado en Red:** **KeyDB Multi-Hilo** (`eqalpha/keydb:alpine`, política *fail-closed*) para idempotencia por ámbito (`idemp:{condominio_id}:{usuario_id}:{scope}:{key}`), lockout atómico Lua, revocación de sesiones (`sid`/`jti`) y usuarios (`7d`), *grace period* de `5s` y quemado atómico de nonces QR `qr_used:{jti}`.
+- **Control de Estado en Red:** **KeyDB Multi-Hilo** (`eqalpha/keydb:alpine`, política *fail-closed*) para idempotencia por ámbito (`idemp:{condominio_id}:{usuario_id}:{scope}:{key}`), lockout atómico Lua, revocación de sesiones (`sid`/`jti`/`session_epoch`) y usuarios (`7d`), tokens de recuperación SHA-256 (`TTL <= 900s`), *grace period* de `5s`, Pub/Sub `ws:{condominio_id}:events` y quemado atómico de nonces QR `qr_used:{jti}`.
 
 ## 2. Seguridad y Autenticación
 - **Criptografía y Tokens:** Subclaves independientes derivadas vía `HKDF-SHA256` (acceso, refresco, CSRF, solvencia, voto, QR y auditoría WORM), hashing `PBKDF2-HMAC-SHA256` (`>= 600_000` iteraciones vía `asyncio.to_thread`), JWT estrictos (`typ`/`iat`/`iss`/`aud`/`condominio_id`) en cookies `HttpOnly` + `X-CSRF-Token` `HMAC-SHA256` para SPA, y `Authorization: Bearer` para integraciones M2M/MCP.
@@ -44,9 +44,9 @@
 - **Cobros Trimodales:** Facturación LPH por **Alícuotas** (Método del Resto Mayor / Hamilton), **Cuota Fija USD** (conciliación de excedente/déficit hacia `FondoCondominio`) o **Partes Iguales**.
 - **Reporte de Pagos:** Permite pagos totales o abonos parciales en `USD` o `VES`. *Regla crítica: El sistema fija la tasa vigente del día al reportar y valida unicidad parcial `(metodo_pago, numero_referencia)` salvo `EFECTIVO`.*
 - **Egresos:** `TESORERO` o `PRESIDENTE` registran gastos comunes o con cargo a `RESERVA_LEGAL`, bloqueados con `HTTP 409` si el periodo ya fue cerrado.
-- **Cierre de Mes (El Candado Contable — Implementado `v1.0.0`):**
+- **Cierre de Mes (El Candado Contable y PDF — `v1.0.0` – `v1.2.0`):**
   - `POST /api/finanzas/cierre-mensual` (`TreasuryClosingView.vue`) valida que no existan pagos `EN_REVISION` en el periodo (`HTTP 409`), bloquea con `.with_for_update()` todos los `Recibo` y `Egreso` (`bloqueado = True`) y sella `ReporteMensual.estado = "CERRADO"` (`Read-Only` absoluto).
-  - Del día 1 al 10 de cada mes, `ClosingBanner.vue` destaca el cierre publicado en `/dashboard`. *(La generación automática de archivos PDF y su envío por correo SMTP pertenecen a **Spec 13 Fase 8 — Hito 25**).*
+  - Del día 1 al 10 de cada mes, `ClosingBanner.vue` destaca el cierre publicado en `/dashboard`. Cada recibo (`PRELIMINAR` u `OFICIAL`) y certificado de solvencia se exporta como **PDF 1.4 determinista** (`GET /api/finanzas/recibos/{id}/pdf`, `GET /api/finanzas/solvencia/{id}/pdf`) y puede distribuirse por SMTP mediante `worker.py`.
 - **Pista de Auditoría WORM (`AuditoriaRecibo`):** Tabla inmutable con encadenamiento `prev_hash`/`record_hash` (`HKDF-SHA256`) y `REVOKE UPDATE, DELETE` en PostgreSQL 17 (triggers en SQLite) que registra todo cambio de estado financiero.
 
 ## 6. Operaciones y Mantenimiento
@@ -109,13 +109,13 @@
 
 ---
 
-## 9. Alcance Implementado (`v1.0.0`) vs. Hoja de Ruta Planificada (Spec 13 Fase 8 — `v1.2.0`)
+## 9. Alcance Integral Certificado (`v1.2.0` — Fases 1 a 8, Hitos 1 al 26)
 
-Para mantener trazabilidad estricta entre el sistema productivo actual y la especificación evolutiva [`docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md`](specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md):
+El sistema productivo `v1.2.0` cierra al 100% la especificación [`docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md`](specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md):
 
-- **Implementado y Certificado en `v1.0.0` (Hitos 1–23):**
-  - `61` endpoints REST FastAPI y `23` rutas Vue 3 bajo `<AppShellLayout>`, PG17 RLS (`27` tablas, `condominio_app_runtime`), WORM hash-chain, KeyDB *fail-closed*, worker AVIF/MinIO/SMTP/scheduler (`CONTAINER_ROLE=api|worker`), Candado Contable inmutable en BD (`ReporteMensual.estado == "CERRADO"`) y pases QR por token firmado.
-- **Planificado en Spec 13 Fase 8 (`v1.2.0`, Hitos 24–26 — NO activo en `v1.0.0`):**
-  - **Hito 24 (Migración `0011`):** Recuperación de contraseña autoservicio (`/recuperar-clave`), selector global de unidad activa (`PUT /api/auth/unidad-activa`) y CRUD de puestos de estacionamiento / maleteros.
-  - **Hito 25 (Motor PDF + QR Gráfico):** Generación determinista de PDF (`GET /api/finanzas/recibos/{id}/pdf` y `GET /api/finanzas/solvencia/{id}/pdf`) + envío SMTP adjunto, renderizado QR SVG/Canvas local en cliente y escáner óptico por cámara en garita.
-  - **Hito 26 (Tiempo Real WS):** Endpoint `WS /ws/notificaciones` autenticado sobre Pub/Sub KeyDB y composable SPA `useRealtimeNotifications` (actualmente `verify_websocket_origin` en `security.py` y el bloque `location /ws/` en `frontend/nginx.conf` permanecen preparados de forma preventiva).
+- **Núcleo LPH, Seguridad y Resiliencia (Fases 1–7, Hitos 1–23):**
+  - PG17 RLS (`ENABLE`/`FORCE ROW LEVEL SECURITY` con `condominio_app_runtime`), WORM hash-chain, KeyDB *fail-closed*, worker AVIF/MinIO/SMTP/scheduler (`CONTAINER_ROLE=api|worker`), Candado Contable inmutable en BD (`ReporteMensual.estado == "CERRADO"`), facturación trimodal Hamilton, Cartas Consulta Art. 23, pases QR y reservas con solvencia.
+- **Completitud PropTech `v1.2.0` (Fase 8, Hitos 24–26 — 100% Certificado):**
+  - **Hito 24 (Migración `0011`):** Recuperación de contraseña autoservicio (`/recuperar-clave`), reset temporal administrativo con `/cambiar-clave-obligatorio` y `session_epoch` (`sv`), selector global de unidad activa (`PUT /api/auth/unidad-activa`) y CRUD de `puestos_estacionamiento` / `maleteros` (`29` tablas ORM).
+  - **Hito 25 (Motor PDF + QR Gráfico):** Generación determinista de PDF 1.4 puro en memoria (`GET /api/finanzas/recibos/{id}/pdf`, `GET /api/finanzas/solvencia/{id}/pdf`) + reenvío SMTP adjunto, renderizado QR SVG/Canvas local en cliente (`qrGenerator.ts`) y escáner óptico por cámara en garita (`Permissions-Policy: camera=(self)` con fallback manual).
+  - **Hito 26 (Tiempo Real WS):** Endpoint `WS /ws/notificaciones` autenticado (`notificaciones.py` + `realtime_pubsub.py`) sobre KeyDB Pub/Sub `ws:{condominio_id}:events`, proxy `/ws/` en Nginx y Vite, composable SPA `useRealtimeNotifications` con reconexión exponencial e indicador en vivo integrado con `useDualRefresh`.

@@ -3,13 +3,25 @@ import { ref } from 'vue';
 import { useTopLayerDialog } from '../../composables/useTopLayerDialog';
 import type { ReciboDesgloseDTO } from '../../stores/financeStore';
 
-const props = defineProps<{
-  open: boolean;
-  desglose: ReciboDesgloseDTO | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    desglose: ReciboDesgloseDTO | null;
+    pdfLoading?: boolean;
+    pdfFeedback?: string | null;
+    pdfError?: string | null;
+  }>(),
+  {
+    pdfLoading: false,
+    pdfFeedback: null,
+    pdfError: null,
+  },
+);
 
 const emit = defineEmits<{
   (e: 'close'): void;
+  (e: 'download-pdf', reciboId: number): void;
+  (e: 'resend-pdf', reciboId: number): void;
 }>();
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
@@ -66,6 +78,44 @@ const { dialogProps, onPointerDown, onPointerUp, onBackdropClick } = useTopLayer
         </li>
       </ul>
 
+      <section
+        v-if="(desglose.estacionamientos?.length ?? 0) > 0 || (desglose.maleteros?.length ?? 0) > 0"
+        id="breakdown-complements"
+        class="breakdown-modal__complements"
+        aria-label="Estacionamientos y maleteros vinculados"
+      >
+        <h3 class="breakdown-modal__complements-title">Complementos vinculados a la unidad</h3>
+        <ul class="breakdown-modal__complements-list">
+          <li
+            v-for="est in desglose.estacionamientos ?? []"
+            :key="`est-${est.id}`"
+            class="breakdown-modal__complement-row"
+          >
+            <span>
+              Estacionamiento <strong>{{ est.codigo }}</strong> · {{ est.ubicacion }}
+              <span v-if="est.tipo">({{ est.tipo }})</span>
+            </span>
+            <strong class="tabular-num">
+              <template v-if="est.tarifa_fija_usd">${{ est.tarifa_fija_usd }} USD</template>
+              <template v-else>{{ est.alicuota_adicional }}%</template>
+            </strong>
+          </li>
+          <li
+            v-for="mal in desglose.maleteros ?? []"
+            :key="`mal-${mal.id}`"
+            class="breakdown-modal__complement-row"
+          >
+            <span>
+              Maletero <strong>{{ mal.codigo }}</strong> · {{ mal.ubicacion }}
+            </span>
+            <strong class="tabular-num">
+              <template v-if="mal.tarifa_fija_usd">${{ mal.tarifa_fija_usd }} USD</template>
+              <template v-else>{{ mal.alicuota_adicional }}%</template>
+            </strong>
+          </li>
+        </ul>
+      </section>
+
       <footer class="breakdown-modal__summary">
         <div class="breakdown-modal__row">
           <span>Total Recibo:</span>
@@ -82,15 +132,47 @@ const { dialogProps, onPointerDown, onPointerUp, onBackdropClick } = useTopLayer
           </strong>
         </div>
 
-        <button
-          id="btn-close-desglose"
-          type="button"
-          autofocus
-          class="breakdown-modal__close"
-          @click="emit('close')"
+        <p
+          v-if="pdfFeedback"
+          id="pdf-action-feedback"
+          role="status"
+          class="breakdown-modal__feedback"
         >
-          Cerrar Desglose
-        </button>
+          {{ pdfFeedback }}
+        </p>
+        <p v-if="pdfError" id="modal-pdf-error" role="alert" class="breakdown-modal__error">
+          {{ pdfError }}
+        </p>
+
+        <div class="breakdown-modal__actions">
+          <button
+            id="btn-descargar-recibo-pdf"
+            type="button"
+            class="breakdown-modal__action"
+            :disabled="pdfLoading"
+            @click="emit('download-pdf', desglose.recibo_id)"
+          >
+            Descargar PDF
+          </button>
+          <button
+            id="btn-reenviar-recibo-pdf"
+            type="button"
+            class="breakdown-modal__action"
+            :disabled="pdfLoading"
+            @click="emit('resend-pdf', desglose.recibo_id)"
+          >
+            Reenviar PDF por Correo
+          </button>
+          <button
+            id="btn-close-desglose"
+            type="button"
+            autofocus
+            class="breakdown-modal__close"
+            @click="emit('close')"
+          >
+            Cerrar Desglose
+          </button>
+        </div>
       </footer>
     </div>
   </dialog>
@@ -200,6 +282,45 @@ const { dialogProps, onPointerDown, onPointerUp, onBackdropClick } = useTopLayer
   color: var(--text-primary);
 }
 
+.breakdown-modal__complements {
+  border-top: 1px dashed var(--border-subtle);
+  padding-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.breakdown-modal__complements-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.breakdown-modal__complements-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.breakdown-modal__complement-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
 .breakdown-modal__summary {
   border-top: 1px solid var(--border-subtle);
   padding-top: 0.75rem;
@@ -215,9 +336,48 @@ const { dialogProps, onPointerDown, onPointerUp, onBackdropClick } = useTopLayer
   color: var(--text-secondary);
 }
 
-.breakdown-modal__close {
+.breakdown-modal__feedback {
+  margin: 0.35rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok-text);
+  font-size: 0.825rem;
+  font-weight: 600;
+}
+
+.breakdown-modal__error {
+  margin: 0.35rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-text);
+  font-size: 0.825rem;
+  font-weight: 600;
+}
+
+.breakdown-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
   margin-top: 0.5rem;
-  align-self: flex-end;
+}
+
+.breakdown-modal__action {
+  min-block-size: 2.75rem;
+  padding: 0.55rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-card);
+  color: var(--text-primary);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.breakdown-modal__close {
   min-block-size: 2.75rem;
   padding: 0.55rem 1rem;
   border-radius: var(--radius-sm);

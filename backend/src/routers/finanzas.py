@@ -1,20 +1,16 @@
 """Endpoints de tesorería: tasa del día, resumen financiero, fondos, facturación LPH, solvencia y cierre de mes."""
 
-import calendar
-import hmac
-import secrets
-import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
+from src.database import DEFAULT_CONDOMINIO_ID, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
     exigir_idempotencia,
@@ -24,6 +20,7 @@ from src.dependencies import (
 )
 from src.facturacion_lph import (
     calcular_cargos_modalidad,
+    cargar_complementos_unidades,
     cargar_contexto_facturacion,
     persistir_lote_facturacion,
     verificar_periodo_facturable,
@@ -33,25 +30,31 @@ from src.finanzas import (
     ErrorFinanciero,
     calcular_deuda_total,
     calcular_saldo_pendiente,
-    construir_qr_token_solvencia,
     convertir_a_usd,
     cuantizar,
-    generar_firma_solvencia,
-    verificar_firma_solvencia,
+)
+from src.finanzas_documentos import (
+    cargar_recibo_autorizado,
+    construir_desglose_recibo,
+    despachar_pdfs_cierre_mensual,
+    emitir_solvencia_para_unidad,
+    obtener_pdf_recibo_autorizado,
+    obtener_pdf_solvencia_autorizado,
+    reenviar_recibo_pdf_unidad,
+    reenviar_solvencia_pdf_unidad,
+    verificar_solvencia_publica,
 )
 from src.models import (
-    CertificadoSolvencia,
     ContratoOcupacion,
     Egreso,
     FondoCondominio,
     PagoReportado,
     Recibo,
-    ReciboItem,
     ReporteMensual,
     TasaCambio,
-    Unidad,
     Usuario,
 )
+from src.redis_client import get_redis_client
 from src.schemas import (
     CertificadoSolvenciaResponse,
     CierreMensualRequest,
@@ -64,13 +67,12 @@ from src.schemas import (
     FondoCondominioCreate,
     FondoCondominioResponse,
     ReciboDesgloseResponse,
-    ReciboItemResponse,
+    ReenvioPdfResponse,
     ResumenFinancieroResponse,
     TasaCambioCreate,
     TasaCambioResponse,
     VerificarSolvenciaResponse,
 )
-from src.security import get_solvency_signing_key
 
 router = APIRouter(prefix="/api/finanzas", tags=["Finanzas"], route_class=IdempotentAPIRoute)
 
@@ -78,9 +80,9 @@ _ROLES_TESORERIA = ("TESORERO", "PRESIDENTE")
 _ROLES_JUNTA = ("PRESIDENTE", "VICEPRESIDENTE", "TESORERO", "SECRETARIO", "VOCERO")
 
 
-def _resolver_condominio_id(usuario: Usuario) -> int:
-    raw = getattr(usuario, "condominio_id", None)
-    return int(DEFAULT_CONDOMINIO_ID if raw is None else raw)
+def _resolver_condominio_id(entidad: object, defecto: int = DEFAULT_CONDOMINIO_ID) -> int:
+    raw = getattr(entidad, "condominio_id", None)
+    return int(defecto if raw is None else raw)
 
 
 async def _buscar_tasa_fecha(db: AsyncSession, fecha: date | None = None) -> TasaCambio | None:
@@ -362,12 +364,14 @@ async def _bloquear_periodo_modelo(
     modelo: type[_BloqueableT],
     condo_id: int,
     periodo: str,
-) -> None:
+) -> list[_BloqueableT]:
     res = await db.execute(
         select(modelo).where(modelo.condominio_id == condo_id, modelo.periodo == periodo).with_for_update()
     )
-    for fila in res.scalars().all():
+    filas = list(res.scalars().all())
+    for fila in filas:
         fila.bloqueado = True
+    return filas
 
 
 @router.post(
@@ -385,6 +389,7 @@ async def cierre_mensual(
     datos: CierreMensualRequest,
     db: AsyncSession = Depends(get_db),
     usuario: Usuario = Depends(get_current_user),
+    redis_conn: Any = Depends(get_redis_client),
 ) -> CierreMensualResponse:
     verificar_roles(usuario, _ROLES_TESORERIA)
     condo_id = _resolver_condominio_id(usuario)
@@ -393,12 +398,14 @@ async def cierre_mensual(
         reporte = ReporteMensual(condominio_id=condo_id, periodo=datos.periodo, estado="PRELIMINAR")
         db.add(reporte)
 
-    await _bloquear_periodo_modelo(db, Recibo, condo_id, datos.periodo)
+    recibos_bloqueados = await _bloquear_periodo_modelo(db, Recibo, condo_id, datos.periodo)
     await _bloquear_periodo_modelo(db, Egreso, condo_id, datos.periodo)
 
     reporte.estado = "CERRADO"
     reporte.cerrado_en = datetime.now(UTC)
     await db.commit()
+    if recibos_bloqueados:
+        await despachar_pdfs_cierre_mensual(db, redis_conn, condo_id, datos.periodo)
     return CierreMensualResponse(periodo=datos.periodo, estado="CERRADO")
 
 
@@ -495,7 +502,18 @@ async def facturar_periodo(
         unidades, total_egresos, fondo_reserva, recargo_reserva = await cargar_contexto_facturacion(
             db, datos, condominio_id=condo_id
         )
-        items_por_unidad, superavit_fondo = calcular_cargos_modalidad(datos, unidades, total_egresos, recargo_reserva)
+        complementos_por_unidad = await cargar_complementos_unidades(
+            db,
+            [u.id for u in unidades],
+            condominio_id=condo_id,
+        )
+        items_por_unidad, superavit_fondo = calcular_cargos_modalidad(
+            datos,
+            unidades,
+            total_egresos,
+            recargo_reserva,
+            complementos_por_unidad=complementos_por_unidad,
+        )
         total_bruto, total_credito, total_neto = await persistir_lote_facturacion(
             db,
             unidades,
@@ -531,41 +549,6 @@ async def facturar_periodo(
     )
 
 
-async def _verificar_acceso_unidad(db: AsyncSession, usuario: Usuario, unidad_id: int) -> None:
-    if getattr(usuario, "rol", "") in _ROLES_JUNTA:
-        return
-    res = await db.execute(
-        select(ContratoOcupacion).where(
-            ContratoOcupacion.usuario_id == usuario.id,
-            ContratoOcupacion.unidad_id == unidad_id,
-            ContratoOcupacion.es_activo.is_(True),
-            ContratoOcupacion.fecha_fin.is_(None),
-        )
-    )
-    if res.scalars().first() is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="No tiene autorización para consultar o emitir documentos de esta unidad.",
-        )
-
-
-async def _cargar_info_unidad(db: AsyncSession, unidad_id: int) -> tuple[str, Decimal]:
-    uni_res = await db.execute(select(Unidad).where(Unidad.id == unidad_id))
-    unidad = uni_res.scalars().first()
-    if unidad is None:
-        return f"UNIDAD-{unidad_id}", Decimal("0.0000")
-    alicuota_raw = getattr(unidad, "alicuota", None)
-    return unidad.identificador, Decimal("0.0000") if alicuota_raw is None else alicuota_raw
-
-
-def _calcular_credito_descontado(items: list[ReciboItem]) -> Decimal:
-    total = CERO
-    for it in items:
-        if it.tipo_item == "ABONO_CREDITO_PREVIO" and it.monto_usd < CERO:
-            total -= it.monto_usd
-    return cuantizar(total)
-
-
 @router.get(
     "/recibos/{recibo_id}/desglose",
     response_model=ReciboDesgloseResponse,
@@ -581,52 +564,53 @@ async def obtener_desglose_recibo(
     usuario: Usuario = Depends(get_current_user),
 ) -> ReciboDesgloseResponse:
     """Devuelve el desglose línea por línea (ReciboItem) de un recibo de condominio."""
-    verificar_usuario_activo(usuario)
+    recibo, condo_id = await cargar_recibo_autorizado(db, recibo_id, usuario)
+    return await construir_desglose_recibo(db, recibo, condo_id)
 
-    rec_res = await db.execute(select(Recibo).where(Recibo.id == recibo_id))
-    recibo = rec_res.scalars().first()
-    if not recibo:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recibo no encontrado.")
 
-    await _verificar_acceso_unidad(db, usuario, recibo.unidad_id)
-    identificador, alicuota = await _cargar_info_unidad(db, recibo.unidad_id)
-
-    items_res = await db.execute(
-        select(ReciboItem).where(ReciboItem.recibo_id == recibo.id).order_by(ReciboItem.id.asc())
-    )
-    items = list(items_res.scalars().all())
-    credito_desc = _calcular_credito_descontado(items)
-
-    return ReciboDesgloseResponse(
-        recibo_id=recibo.id,
-        unidad_id=recibo.unidad_id,
-        identificador_unidad=identificador,
-        alicuota_aplicada=alicuota,
-        periodo=recibo.periodo,
-        monto_usd=cuantizar(recibo.monto_usd),
-        monto_pagado_usd=cuantizar(recibo.monto_pagado_usd),
-        saldo_pendiente_usd=calcular_saldo_pendiente(recibo.monto_usd, recibo.monto_pagado_usd),
-        credito_descontado_usd=credito_desc,
-        estado=recibo.estado,
-        bloqueado=recibo.bloqueado,
-        items=[ReciboItemResponse.model_validate(it) for it in items],
+@router.get(
+    "/recibos/{recibo_id}/pdf",
+    responses={
+        200: {"content": {"application/pdf": {}}, "description": "Documento PDF determinista del recibo"},
+        401: {"description": "No autenticado"},
+        403: {"description": "No autorizado para esta unidad"},
+        404: {"description": "Recibo no encontrado"},
+    },
+)
+async def descargar_recibo_pdf(
+    recibo_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> Response:
+    """Genera y descarga en memoria el PDF determinista (PRELIMINAR u OFICIAL) de un recibo."""
+    pdf_bytes, filename = await obtener_pdf_recibo_autorizado(db, recibo_id, usuario)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
-def _fin_de_mes(fecha_base: date) -> date:
-    ultimo_dia = calendar.monthrange(fecha_base.year, fecha_base.month)[1]
-    return date(fecha_base.year, fecha_base.month, ultimo_dia)
-
-
-async def _obtener_deuda_viva_unidad(db: AsyncSession, unidad_id: int) -> Decimal:
-    """Calcula en SQL la deuda viva total (> 0.00) de una unidad sobre recibos no pagados."""
-    stmt = select(
-        func.coalesce(func.sum(Recibo.monto_usd - Recibo.monto_pagado_usd), CERO),
-    ).where(Recibo.unidad_id == unidad_id, Recibo.estado != "PAGADO")
-    res = await db.execute(stmt)
-    raw = res.scalars().first()
-    deuda = cuantizar(Decimal(str(raw if raw is not None else CERO)))
-    return max(CERO, deuda)
+@router.post(
+    "/recibos/{recibo_id}/reenviar-pdf",
+    response_model=ReenvioPdfResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(exigir_idempotencia("reenviar_recibo_pdf:{recibo_id}", hash_body=False))],
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "No autorizado para esta unidad"},
+        404: {"description": "Recibo no encontrado"},
+        422: {"description": "Idempotency-Key faltante o inválido"},
+    },
+)
+async def reenviar_recibo_pdf(
+    recibo_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+    redis_conn: Any = Depends(get_redis_client),
+) -> ReenvioPdfResponse:
+    """Genera el PDF del recibo y encola su envío por correo SMTP en KeyDB."""
+    return await reenviar_recibo_pdf_unidad(db, redis_conn, recibo_id, usuario)
 
 
 @router.post(
@@ -645,87 +629,55 @@ async def emitir_certificado_solvencia(
     unidad_id: int,
     db: AsyncSession = Depends(get_db),
     usuario: Usuario = Depends(get_current_user),
+    redis_conn: Any = Depends(get_redis_client),
 ) -> CertificadoSolvenciaResponse:
     """Verifica deuda cero ($0.00 USD) y emite un Certificado de Solvencia firmado con HMAC-SHA256 y JTI."""
-    verificar_usuario_activo(usuario)
-    await _verificar_acceso_unidad(db, usuario, unidad_id)
+    return await emitir_solvencia_para_unidad(db, redis_conn, unidad_id, usuario)
 
-    uni_res = await db.execute(select(Unidad).where(Unidad.id == unidad_id))
-    unidad = uni_res.scalars().first()
-    if not unidad:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unidad no encontrada.")
 
-    deuda = await _obtener_deuda_viva_unidad(db, unidad_id)
-    if deuda > CERO:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"La unidad presenta deuda pendiente de {deuda} USD y no puede emitir Certificado de Solvencia.",
-        )
-
-    hoy = date.today()
-    vencimiento = _fin_de_mes(hoy)
-    sufijo = secrets.token_hex(2).upper()
-    folio = f"SOLV-{hoy.strftime('%Y%m')}-{unidad.id:04d}-{sufijo}"
-    cert_jti = str(uuid.uuid4())
-    firma = generar_firma_solvencia(
-        folio,
-        unidad.identificador,
-        vencimiento.isoformat(),
-        get_solvency_signing_key(),
-        jti=cert_jti,
-    )
-    ahora = datetime.now(UTC)
-
-    cert = CertificadoSolvencia(
-        jti=cert_jti,
-        folio=folio,
-        unidad_id=unidad.id,
-        emitido_por_id=usuario.id,
-        fecha_emision=ahora,
-        fecha_vencimiento=vencimiento,
-        deuda_verificada_usd=CERO,
-        firma_hmac=firma,
-    )
-    db.add(cert)
-    await db.commit()
-    await db.refresh(cert)
-
-    qr_token = construir_qr_token_solvencia(folio, unidad.identificador, vencimiento.isoformat(), firma, jti=cert_jti)
-    return CertificadoSolvenciaResponse(
-        id=cert.id or 1,
-        jti=cert.jti,
-        folio=cert.folio,
-        unidad_id=cert.unidad_id,
-        identificador_unidad=unidad.identificador,
-        emitido_por_id=cert.emitido_por_id,
-        fecha_emision=cert.fecha_emision or ahora,
-        fecha_vencimiento=cert.fecha_vencimiento,
-        deuda_verificada_usd=CERO,
-        firma_hmac=cert.firma_hmac,
-        qr_token=qr_token,
+@router.get(
+    "/solvencia/{certificado_id}/pdf",
+    responses={
+        200: {"content": {"application/pdf": {}}, "description": "Documento PDF del certificado de solvencia"},
+        401: {"description": "No autenticado"},
+        403: {"description": "No autorizado para esta unidad"},
+        404: {"description": "Certificado de solvencia no encontrado"},
+    },
+)
+async def descargar_solvencia_pdf(
+    certificado_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> Response:
+    """Genera y descarga en memoria el PDF determinista de un Certificado de Solvencia."""
+    pdf_bytes, filename = await obtener_pdf_solvencia_autorizado(db, certificado_id, usuario)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
-def _validar_firma_certificado(
-    cert: CertificadoSolvencia,
-    identificador: str,
-    sig: str,
-    cert_jti: str,
-) -> None:
-    """Compara la firma HMAC-SHA256 en tiempo constante para rechazar adulteraciones."""
-    es_valida = verificar_firma_solvencia(
-        cert.folio,
-        identificador,
-        cert.fecha_vencimiento.isoformat(),
-        sig,
-        get_solvency_signing_key(),
-        jti=cert_jti or None,
-    )
-    if not es_valida or not hmac.compare_digest(sig.strip(), cert.firma_hmac):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Firma criptográfica de solvencia inválida o adulterada.",
-        )
+@router.post(
+    "/solvencia/{certificado_id}/reenviar-pdf",
+    response_model=ReenvioPdfResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(exigir_idempotencia("reenviar_solvencia_pdf:{certificado_id}", hash_body=False))],
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "No autorizado para esta unidad"},
+        404: {"description": "Certificado de solvencia no encontrado"},
+        422: {"description": "Idempotency-Key faltante o inválido"},
+    },
+)
+async def reenviar_solvencia_pdf(
+    certificado_id: int,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+    redis_conn: Any = Depends(get_redis_client),
+) -> ReenvioPdfResponse:
+    """Genera el PDF del certificado de solvencia y encola su envío por correo SMTP."""
+    return await reenviar_solvencia_pdf_unidad(db, redis_conn, certificado_id, usuario)
 
 
 @router.get(
@@ -739,34 +691,8 @@ def _validar_firma_certificado(
 async def verificar_certificado_solvencia(
     folio: str,
     sig: str = Query(..., min_length=1, description="Firma HMAC-SHA256 del certificado"),
+    condominio_id: int | None = Query(default=None, ge=1, description="Identificador opcional del condominio emisor"),
     db: AsyncSession = Depends(get_db),
 ) -> VerificarSolvenciaResponse:
     """Verifica públicamente la autenticidad criptográfica y la vigencia viva sin deuda del Certificado."""
-    # Endpoint público sin JWT: fija contexto RLS por defecto para consultar certificados
-    await bind_rls_tenant(db, DEFAULT_CONDOMINIO_ID)
-    cert_res = await db.execute(select(CertificadoSolvencia).where(CertificadoSolvencia.folio == folio.strip()))
-    cert = cert_res.scalars().first()
-    if not cert:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Certificado de solvencia no encontrado.",
-        )
-
-    identificador, _ = await _cargar_info_unidad(db, cert.unidad_id)
-    cert_jti = getattr(cert, "jti", None) or ""
-    _validar_firma_certificado(cert, identificador, sig, cert_jti)
-
-    deuda_viva = await _obtener_deuda_viva_unidad(db, cert.unidad_id)
-    vigente = cert.fecha_vencimiento >= date.today() and deuda_viva == CERO
-
-    return VerificarSolvenciaResponse(
-        valido=True,
-        jti=cert_jti,
-        folio=cert.folio,
-        unidad_id=cert.unidad_id,
-        identificador_unidad=identificador,
-        fecha_vencimiento=cert.fecha_vencimiento,
-        vigente=vigente,
-        deuda_verificada_usd=deuda_viva,
-        firma_hmac=cert.firma_hmac,
-    )
+    return await verificar_solvencia_publica(db, folio, sig, condominio_id)

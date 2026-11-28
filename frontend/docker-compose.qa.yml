@@ -85,6 +85,7 @@ services:
       - CHROME_CDP_URL=http://127.0.0.1:9222
     volumes:
       - ./test:/app/src/test/java/examples/test
+      - ./scripts/ExamplesTest.java:/app/src/test/java/examples/ExamplesTest.java:ro
     command: bash -c "echo 'Contenedor Karate UI listo'; sleep infinity"
 
 networks:

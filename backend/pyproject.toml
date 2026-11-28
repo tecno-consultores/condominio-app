@@ -1,6 +1,6 @@
 [project]
 name = "condominio-app-backend"
-version = "1.0.0"
+version = "1.2.0"
 description = "API para administración y control financiero de condominios"
 license = { text = "MIT" }
 authors = [{ name = "Jesús Palencia", email = "sinfallas@gmail.com" }]

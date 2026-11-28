@@ -5,7 +5,7 @@
 
 **Condominio App — Tu Comunidad al Alcance de tu Mano**  
 *Manual de Uso para Propietarios, Inquilinos, Conserjes y Junta Directiva*  
-**Versión:** 1.0.0 (Lanzamiento Oficial)  
+**Versión:** 1.2.0 (Lanzamiento Oficial — Fase 8 Completada)  
 **Fecha de Publicación:** Noviembre 2026
 
 ---
@@ -53,7 +53,9 @@ Para comenzar a usar la plataforma, cada residente debe registrarse una única v
 
 Al ingresar al sistema (`/dashboard`, alias `/inicio`), lo primero que verá es su **Panel Residencial**, donde encontrará un resumen claro del estado de su inmueble:
 
-- **Estado de Cuenta Consolidado:** Indica si su unidad se encuentra **Solvente / Al día** (`$0.00 USD`) o si presenta recibos pendientes de pago.
+- **Estado de Cuenta Consolidado y Descarga PDF:** Indica si su unidad se encuentra **Solvente / Al día** (`$0.00 USD`) o si presenta recibos pendientes de pago. Desde cada recibo puede abrir el desglose detallado (incluyendo puestos de estacionamiento y maleteros vinculados), descargar el **PDF determinista** (`PRELIMINAR` antes del cierre mensual u `OFICIAL` tras el cierre) o pulsar **"Reenviar PDF por correo"**.
+- **Selector Global Multi-Inmueble:** Si posee o habita más de una unidad en el condominio, el selector de inmueble en el menú lateral/superior le permite cambiar de unidad activa en un toque, actualizando automáticamente su saldo, recibos, solvencias, pases QR y votaciones.
+- **Notificaciones en Tiempo Real (`En vivo`):** La insignia de conexión WebSocket (`/ws/notificaciones`) refresca automáticamente comunicados, aprobaciones de pago, llegada de paquetes, uso de pases QR, consultas e incidencias sin recargar la página (conservando siempre el botón **`Refrescar`** como respaldo).
 - **Tasa Oficial del Día:** Muestra la tasa oficial del Banco Central de Venezuela (BCV) vigente en el sistema para calcular el monto equivalente en bolívares (VES).
 - **Banner de Cierre Mensual:** Cuando hay un cierre contable publicado entre los días 1 y 10 del mes, aparece un aviso destacado en la parte superior.
 - **Comunicados Oficiales:** Carrusel horizontal con los avisos oficiales publicados por Secretaría o la Junta Directiva.
@@ -125,8 +127,8 @@ Olvídese de llamar constantemente a la garita para autorizar la entrada de sus 
    - **Vigencia** (`1` a `72` horas).
    - **Nombre Completo del Visitante o Técnico**, **Cédula / Documento** y **Placa Vehicular (Opcional)**.
 3. Pulse **"Emitir Pase QR Firmado"**.
-4. Comparta el token generado mediante el botón **"Copiar Token QR"** (también puede anularlo en cualquier momento pulsando **"Revocar Pase"**).
-5. Al llegar al portón, el **Conserje** o un miembro autorizado de la Junta (`CONSERJE`, `PRESIDENTE` o `VOCERO`) verificará el token en **Escáner Garita QR** (`/operaciones/garita-qr`). Si el pase es de *Único Uso*, se quemará atómicamente en KeyDB para impedir su reutilización.
+4. El sistema generará al instante una **matriz QR gráfica local** lista para mostrar en pantalla, descargar o imprimir, junto con el botón **"Copiar Token QR"** (también puede anularlo en cualquier momento pulsando **"Revocar Pase"**).
+5. Al llegar al portón, el **Conserje** o un miembro autorizado de la Junta (`CONSERJE`, `PRESIDENTE` o `VOCERO`) escaneará el código QR con la cámara de garita o mediante ingreso manual en **Escáner Garita QR** (`/operaciones/garita-qr`). Si el pase es de *Único Uso*, se quemará atómicamente en KeyDB para impedir su reutilización y usted recibirá aviso en tiempo real.
 
 ---
 
@@ -161,8 +163,8 @@ Si necesita demostrar que su inmueble está libre de deudas para trámites legal
 2. Seleccione su **Unidad Habitacional** y, si su saldo es cero, presione **"Emitir Certificado de Solvencia"**.
 3. El sistema generará al instante un certificado con:
    - Folio oficial único e identificador `jti`.
-   - Unidad verificada y fecha de vencimiento.
-   - Token QR y firma criptográfica **HMAC-SHA256**.
+   - Unidad verificada (con sus puestos de estacionamiento y maleteros vinculados) y fecha de vencimiento.
+   - **Código QR gráfico local** (SVG/Canvas), token y firma criptográfica **HMAC-SHA256**, además de botones para **Descargar PDF** y **Reenviar PDF por correo**.
 4. Cualquier tercero puede comprobar la autenticidad y deuda viva cero ingresando folio y firma en la sección **Verificación Pública de Autenticidad** (**"Verificar Firma y Vigencia"**).
 
 ---
@@ -170,7 +172,7 @@ Si necesita demostrar que su inmueble está libre de deudas para trámites legal
 ## 10. Preguntas Frecuentes y Ayuda en Pantalla
 
 - **¿Olvidé mi contraseña, cómo la recupero?**  
-  Comuníquese con la Junta Directiva (`PRESIDENTE` o administrador) para coordinar un restablecimiento seguro (la recuperación autoservicio forma parte de la Spec 13 Fase 8).
+  En la pantalla de inicio de sesión (`/login`), pulse **"¿Olvidaste tu contraseña?"** (`/recuperar-clave`), ingrese su correo registrado y utilice el token de un solo uso recibido por correo (válido por 15 minutos) para definir una nueva contraseña; todas sus sesiones anteriores se cerrarán automáticamente. Si no tiene acceso a su correo, la Junta Directiva (`PRESIDENTE` o `VICEPRESIDENTE`) puede asignarle una clave temporal desde `/admin/usuarios`, tras la cual el sistema le pedirá cambiarla obligatoriamente en `/cambiar-clave-obligatorio`.
 - **¿Puedo tener más de un usuario por apartamento?**  
   Sí. Tanto el propietario como los inquilinos pueden solicitar su registro asociándolo a la misma unidad para su aprobación por la directiva.
 - **¿Cómo abro la ayuda en cualquier pantalla y cómo cierro sesión?**  

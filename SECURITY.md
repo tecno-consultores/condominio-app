@@ -12,7 +12,8 @@ En **Condominio App**, la seguridad de los fondos comunitarios, la privacidad de
 
 | Versión | Estado de Soporte | Requisitos de Infraestructura |
 | :--- | :--- | :--- |
-| **`1.0.x` (`v1.0.0` / `main`)** | ✅ Soporte Activo | Docker 26+, PostgreSQL 17, KeyDB Multi-Hilo, MinIO |
+| **`1.2.x` (`v1.2.0` / `main`)** | ✅ Soporte Activo | Docker 26+, PostgreSQL 17, KeyDB Multi-Hilo, MinIO |
+| **`1.0.x` – `1.1.x`** | ⚠️ Mantenimiento de Seguridad | Actualizar a `v1.2.0` |
 | **`< 1.0`** | ❌ No Soportado | Versiones preliminares descontinuadas |
 
 ---
@@ -63,9 +64,9 @@ flowchart TD
 - **Riesgo:** Un atacante inyecta atributos no autorizados en el JSON de registro o pago (ej. `"rol": "TESORERO"`, `"es_activo": true`, `"estado": "APROBADO"`).
 - **Mitigación Implementada:** Todos los esquemas Pydantic de entrada en `backend/src/schemas.py` y `backend/src/routers/auth.py` declaran `model_config = ConfigDict(extra="forbid")`, rechazando cualquier campo inesperado con HTTP 422.
 
-### 4.2. Protección Anti-CSWSH (*Cross-Site WebSocket Hijacking*)
-- **Riesgo:** Secuestro de canales en tiempo real desde orígenes cruzados maliciosos cuando el usuario posee una cookie activa.
-- **Mitigación Implementada:** La función `verify_websocket_origin` en `backend/src/security.py` inspecciona la cabecera `Origin` contra la lista blanca `ALLOWED_ORIGINS` antes de aceptar conexiones WebSocket (código de cierre `4403`).
+### 4.2. Protección Anti-CSWSH (*Cross-Site WebSocket Hijacking*) y Aislamiento Pub/Sub
+- **Riesgo:** Secuestro de canales en tiempo real desde orígenes cruzados maliciosos o filtración de eventos entre condominios/unidades cuando el usuario posee una cookie activa.
+- **Mitigación Implementada:** El endpoint en producción `WS /ws/notificaciones` (`backend/src/routers/notificaciones.py` + `backend/src/realtime_pubsub.py`) ejecuta `verify_websocket_origin` contra `ALLOWED_ORIGINS` (cierre `4403`), autentica por Cookie `HttpOnly` o `Authorization: Bearer` cerrando la sesión de BD antes de `accept()`, valida revocación por usuario/`sid`/`session_epoch` (`4401`) y filtra eventos del canal KeyDB `ws:{condominio_id}:events` estrictamente por `unidad_ids` del residente conectado.
 
 ### 4.3. Sanitización de Errores de Validación 422 (`RequestValidationError`)
 - **Riesgo:** Exposición en producción de expresiones regulares internas y estructura de esquemas en errores 422.
@@ -114,8 +115,8 @@ flowchart TD
 ### 4.15. Inspección de *Magic Bytes* Binarios en Subida de Archivos
 - **Mitigación Implementada (`docs/specs/01_ARQUITECTURA_Y_SEGURIDAD_11X.md`):** Verificación de la firma binaria real (`%PDF-`, `\x89PNG`, `\xFF\xD8\xFF`, `RIFF....WEBP`, `ftypavif`) dentro de `read_uploaded_file_safely` antes de procesar o almacenar archivos.
 
-### 4.16. Revocación Instantánea de Sesiones en KeyDB Multi-Hilo
-- **Mitigación Implementada (`docs/specs/02_DOMINIO_IDENTIDAD_ESTRUCTURA_Y_RBAC.md`):** Al desactivar un usuario o finalizar su contrato de ocupación, se registra `revoked_user:{id}` en KeyDB para invalidar en el acto cualquier JWT vigente.
+### 4.16. Revocación Instantánea de Sesiones (`session_epoch` / `sv`) y Recuperación de Contraseña en KeyDB Multi-Hilo
+- **Mitigación Implementada (`docs/specs/02_DOMINIO_IDENTIDAD_ESTRUCTURA_Y_RBAC.md`, `13_REMEDIACION_INTEGRAL...`):** Al desactivar un usuario o finalizar su contrato de ocupación, se registra `revoked_user:{id}` en KeyDB; adicionalmente, al completar `POST /api/auth/reset-password`, `POST /api/usuarios/{id}/reset-password-temporal` o `POST /api/auth/cambiar-password-obligatorio` se incrementa `session_epoch` (`sv` en JWT), invalidando de inmediato toda sesión HTTP o WebSocket anterior. Los tokens de recuperación autoservicio se almacenan exclusivamente como digest `SHA-256` de un solo uso con `TTL <= 900s` y consumo atómico en KeyDB (`src/redis_reset_tokens.py`, HTTP `401` si son inválidos o expirados).
 
 ### 4.17. No Repudio y Anti-Replay en Pases QR, Cartas Consulta y Certificados de Solvencia
 - **Mitigación Implementada (`docs/specs/07..09`):** Sello criptográfico `HMAC-SHA256` verificado con `hmac.compare_digest` para Certificados de Solvencia, Votos en Cartas Consulta y Pases de Visita QR, combinado con quema atómica de `jti` (`SET qr_used:{jti} 1 NX EX {ttl}`) en KeyDB Multi-Hilo.
@@ -139,13 +140,13 @@ flowchart TD
 
 ### 4.21. Aislamiento PG17 RLS (`condominio_app_runtime`), WORM Hash-Chain, `PRAGMA foreign_keys=ON` y Cierre RBAC/IDOR (Hitos 17.4 y 20)
 - **Mitigación Implementada:**
-  - **PG17 Runtime No-Superusuario, `FORCE RLS`, `PRAGMA foreign_keys=ON` y Migración `0010`:** Separación entre rol migrador (`condominio_admin` / `ADMIN_DATABASE_URL` en `backend/alembic/env.py`) y usuario runtime (`condominio_app` / `DATABASE_URL`) sujeto a `SET LOCAL ROLE condominio_app_runtime` (`NOBYPASSRLS`), política `tenant_isolation_policy` (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en las `27` tablas ORM, valor por defecto *fail-closed* (`app.current_tenant_id = ''`) e inyección transaccional `bind_rls_tenant()` en `database.py`, `dependencies.py`, `facturacion_lph.py` y `worker.py`, junto con `PRAGMA foreign_keys=ON` en SQLite y validación HTTP/concurrencia real sobre PostgreSQL 17 (`make -C backend qa-parity`).
+  - **PG17 Runtime No-Superusuario, `FORCE RLS`, `PRAGMA foreign_keys=ON` y Migraciones `0010..0011`:** Separación entre rol migrador (`condominio_admin` / `ADMIN_DATABASE_URL` en `backend/alembic/env.py`) y usuario runtime (`condominio_app` / `DATABASE_URL`) sujeto a `SET LOCAL ROLE condominio_app_runtime` (`NOBYPASSRLS`), política `tenant_isolation_policy` (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en las `29` tablas ORM (incluyendo `puestos_estacionamiento` y `maleteros` de `0011`), valor por defecto *fail-closed* (`app.current_tenant_id = ''`) e inyección transaccional `bind_rls_tenant()` en `database.py`, `dependencies.py`, `facturacion_lph.py` y `worker.py`, junto con `PRAGMA foreign_keys=ON` en SQLite y validación HTTP/concurrencia real sobre PostgreSQL 17 (`make -C backend qa-parity`).
   - **Claves Compuestas Multi-Tenant y Sellado WORM:** Migración `0010_rls_multitenant_worm_checks.py` convierte restricciones `UNIQUE` globales a claves compuestas con `condominio_id`, indexa claves foráneas, añade `CheckConstraint` contables y aplica cadena hash WORM (`prev_hash`/`record_hash` + `REVOKE UPDATE, DELETE` en PG17 y triggers SQLite) sobre `auditoria_recibos` y `votos_consulta`.
   - **Anti-Replay `jti`, Privacidad DTO y Cierre RBAC/IDOR:** UUIDv4 `jti` firmado con `HKDF-SHA256` + verificación viva `deuda_viva == 0` en `/api/finanzas/solvencia/verificar/{folio}`; `verificar_usuario_activo` *fail-closed*; bloqueo de escalación `VICEPRESIDENTE -> PRESIDENTE` en `/api/usuarios/{id}/asignar`; vigencia `ContratoOcupacion.fecha_fin.is_(None)` en `_verificar_acceso_unidad`; y contención horizontal/DTO en `estructura/unidades`, `finanzas/resumen`, `paqueteria`, `reservas` y `accesos/pases/mios`.
 
 ### 4.22. Endurecimiento de Contenedores No-Root, Worker Supervisado, Respaldos Cifrados, FINOS CALM `1.2` y Contención Operativa (Hitos 18 y 19)
 - **Mitigación Implementada:**
-  - **Imágenes Productivas Multi-Stage No-Root (`CONTAINER_ROLE=api|worker`) y Nginx OSHP:** Runtime backend `python:3.13-slim-bookworm` (`uv sync --frozen --no-dev`, sin `pip`/`ensurepip`, `10001:10001`) y frontend `nginx:1.27-alpine` (`101:101`, puerto `8080`, `gzip on`, `/tmp/nginx_*_temp`, `server_tokens off`, `client_max_body_size 2M` y repetición íntegra de las `9` cabeceras OSHP/CSP dentro de `location /assets/`), certificados con **`Trivy HIGH/CRITICAL = 0`** y validados en `docker-compose.yml` / `docker-compose.prod.yml` (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `backend_net` interna y puerto único `127.0.0.1:${FRONTEND_PORT:-8080}:8080`).
+  - **Imágenes Productivas Multi-Stage No-Root (`CONTAINER_ROLE=api|worker`) y Nginx OSHP:** Runtime backend `python:3.13-slim-bookworm` (`uv sync --frozen --no-dev`, sin `pip`/`ensurepip`, `10001:10001`) y frontend `nginx:1.27-alpine` (`101:101`, puerto `8080`, `gzip on`, `/tmp/nginx_*_temp`, `server_tokens off`, `client_max_body_size 2M`, `Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=()` acotada al escáner QR de garita, proxy `/ws/` con `Upgrade`/`Connection` y repetición íntegra de las `9` cabeceras OSHP/CSP dentro de `location /assets/`), certificados con **`Trivy HIGH/CRITICAL = 0`** y validados en `docker-compose.yml` / `docker-compose.prod.yml` (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `backend_net` interna y puerto único `127.0.0.1:${FRONTEND_PORT:-8080}:8080`).
   - **Worker Asíncrono Endurecido (`worker.py`, `worker_media.py`, `worker_scheduler.py`):** Sanitización anti-CRLF en cabeceras SMTP (`STARTTLS`), `BLMOVE` confiable con DLQ acotado (`queue:notifications:dlq`), `Image.MAX_IMAGE_PIXELS`, carga MinIO `AWS4-HMAC-SHA256` RFC 3986 con soporte `MINIO_USE_SSL` y supervisión `QA-HEALTH-01` por heartbeat físico.
   - **Respaldos Transaccionales y Contención Operativa (`scripts/backup-diario.sh`, `limpieza.sh`, `verificar-secretos.sh`):** Sin `|| true` en `mc mirror`, verificación `> 0 bytes`, `trap cleanup_staging EXIT`, sumas `.sha256`, cifrado `AES-256-CBC + PBKDF2` (`100000` iteraciones) y alerta `APSC-DV-001090` (`>= 75%` disco); contención exclusiva de `limpieza.sh` sobre `docker-compose*.qa.yml` protegiendo `postgres_data`/`minio_data` y `artifacts/sbom/`; y escáner `verificar-secretos.sh` con `grep -e` sobre el árbol completo desde `REPO_ROOT`.
   - **Validación FINOS CALM `1.2` y Workflows SHA-40:** Modelo `architecture/qa-11x.calm.json` validado con `7` controles de seguridad obligatorios y todas las GitHub Actions fijadas por digest SHA-40 (`SEC-CI-ACTION-REF`).

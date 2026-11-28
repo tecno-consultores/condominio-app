@@ -1,0 +1,366 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)
+"""Endpoint WebSocket autenticado en vivo (/ws/notificaciones) sobre KeyDB Pub/Sub (Hito 26)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import logging
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from typing import Any, cast
+
+import jwt
+import redis.asyncio as aioredis
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+
+from src.database import DEFAULT_CONDOMINIO_ID, AsyncSessionLocal, bind_rls_tenant, get_db
+from src.dependencies import ROLES_ACTIVOS_VALIDOS
+from src.models import ContratoOcupacion, Usuario
+from src.realtime_pubsub import (
+    WsSessionContext,
+    build_ws_channel,
+    parse_realtime_payload,
+    register_local_subscriber,
+    should_deliver_event,
+    to_client_event_json,
+    unregister_local_subscriber,
+)
+from src.redis_client import (
+    get_redis_client,
+    get_user_session_epoch,
+    is_session_id_revoked,
+    is_user_session_revoked,
+)
+from src.redis_idempotency import is_production_env
+from src.security import decode_access_token, verify_websocket_origin
+
+logger = logging.getLogger(__name__)
+
+WS_CLOSE_UNAUTHORIZED = 4401
+WS_CLOSE_FORBIDDEN_ORIGIN = 4403
+WS_CLOSE_INTERNAL_ERROR = 1011
+_PUBSUB_POLL_TIMEOUT = 0.25
+
+router = APIRouter(tags=["Notificaciones WebSocket"])
+
+
+def _clean_ws_token(raw: str) -> str:
+    limpio = raw.strip().strip('"').strip()
+    if limpio.startswith("Bearer "):
+        return limpio.removeprefix("Bearer ").strip()
+    return limpio
+
+
+def _extract_ws_token(websocket: WebSocket) -> str | None:
+    raw_cookie = websocket.cookies.get("access_token")
+    if raw_cookie:
+        return _clean_ws_token(raw_cookie) or None
+    auth_header = websocket.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header.removeprefix("Bearer ").strip() or None
+    return None
+
+
+def _decode_ws_payload(websocket: WebSocket) -> dict[str, Any] | None:
+    token = _extract_ws_token(websocket)
+    if not token:
+        return None
+    try:
+        payload = decode_access_token(token)
+    except jwt.InvalidTokenError:
+        return None
+    return payload if payload.get("sub") else None
+
+
+def _resolve_claim_condominio(payload: dict[str, Any]) -> int:
+    raw = payload.get("condominio_id")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return DEFAULT_CONDOMINIO_ID
+
+
+async def _resolve_redis(websocket: WebSocket) -> Any:
+    override = websocket.app.dependency_overrides.get(get_redis_client)
+    if override is None:
+        return get_redis_client()
+    candidate = override()
+    return await candidate if inspect.isawaitable(candidate) else candidate
+
+
+@asynccontextmanager
+async def _short_lived_db_session(websocket: WebSocket) -> AsyncIterator[AsyncSession]:
+    override = websocket.app.dependency_overrides.get(get_db)
+    if override is None:
+        async with AsyncSessionLocal() as session:
+            yield session
+        return
+    agen = override()
+    session = cast(AsyncSession, await anext(agen))
+    try:
+        yield session
+    finally:
+        await agen.aclose()
+
+
+async def _check_ws_revocation_flags(
+    redis_conn: Any,
+    user_id: int,
+    sid: str,
+    session_epoch: int,
+) -> bool:
+    if await is_user_session_revoked(redis_conn, user_id):
+        return True
+    if sid and await is_session_id_revoked(redis_conn, sid):
+        return True
+    current_epoch = await get_user_session_epoch(redis_conn, user_id)
+    return current_epoch > 0 and session_epoch != current_epoch
+
+
+async def _is_ws_session_revoked(
+    redis_conn: Any,
+    user_id: int,
+    sid: str,
+    session_epoch: int,
+) -> bool:
+    try:
+        return await _check_ws_revocation_flags(redis_conn, user_id, sid, session_epoch)
+    except HTTPException:
+        return True
+
+
+def _has_active_role(user: Usuario) -> bool:
+    if getattr(user, "es_activo", False) is not True:
+        return False
+    return str(getattr(user, "rol", "") or "") in ROLES_ACTIVOS_VALIDOS
+
+
+def _is_active_tenant_user(user: Usuario | None, claim_condo: int) -> bool:
+    if user is None or not _has_active_role(user):
+        return False
+    raw_condo = getattr(user, "condominio_id", claim_condo)
+    user_condo = int(raw_condo) if raw_condo else claim_condo
+    return user_condo == claim_condo
+
+
+async def _load_active_unit_ids(db: AsyncSession, user: Usuario) -> frozenset[int]:
+    stmt = select(ContratoOcupacion.unidad_id).where(
+        ContratoOcupacion.usuario_id == user.id,
+        ContratoOcupacion.es_activo.is_(True),
+        ContratoOcupacion.fecha_fin.is_(None),
+    )
+    unit_ids = {int(uid) for uid in (await db.execute(stmt)).scalars().all()}
+    active_pref = getattr(user, "unidad_activa_id", None)
+    if isinstance(active_pref, int) and not isinstance(active_pref, bool) and active_pref > 0:
+        unit_ids.add(active_pref)
+    return frozenset(unit_ids)
+
+
+def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int]:
+    sid_raw = payload.get("sid")
+    sv_raw = payload.get("sv")
+    sid = str(sid_raw) if sid_raw else ""
+    epoch = int(sv_raw) if sv_raw else 0
+    return sid, epoch
+
+
+async def _load_verified_user(
+    db: AsyncSession,
+    redis_conn: Any,
+    payload: dict[str, Any],
+    claim_condo: int,
+) -> Usuario | None:
+    await bind_rls_tenant(db, claim_condo)
+    res = await db.execute(select(Usuario).where(Usuario.correo == str(payload["sub"])))
+    user = res.scalars().first()
+    if not _is_active_tenant_user(user, claim_condo):
+        return None
+    verified = cast(Usuario, user)
+    sid, session_epoch = _extract_session_meta(payload)
+    if await _is_ws_session_revoked(redis_conn, int(verified.id), sid, session_epoch):
+        return None
+    return verified
+
+
+async def _authenticate_ws(websocket: WebSocket, redis_conn: Any) -> WsSessionContext | None:
+    payload = _decode_ws_payload(websocket)
+    if payload is None:
+        return None
+    claim_condo = _resolve_claim_condominio(payload)
+    sid, session_epoch = _extract_session_meta(payload)
+    async with _short_lived_db_session(websocket) as db:
+        user = await _load_verified_user(db, redis_conn, payload, claim_condo)
+        if user is None:
+            return None
+        unit_ids = await _load_active_unit_ids(db, user)
+        return WsSessionContext(
+            user_id=int(user.id),
+            condominio_id=claim_condo,
+            rol=str(user.rol),
+            unidad_ids=unit_ids,
+            sid=sid,
+            session_epoch=session_epoch,
+        )
+
+
+def _build_heartbeat_reply(raw_text: str) -> str | None:
+    cleaned = raw_text.strip()
+    if cleaned == "ping":
+        return "pong"
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict) and parsed.get("type") == "ping":
+        return json.dumps({"type": "pong"})
+    return None
+
+
+async def _handle_client_frame(websocket: WebSocket, message: Mapping[str, Any]) -> bool:
+    if message.get("type") == "websocket.disconnect":
+        return False
+    text = message.get("text")
+    if isinstance(text, str):
+        reply = _build_heartbeat_reply(text)
+        if reply is not None:
+            await websocket.send_text(reply)
+    return True
+
+
+async def _client_receive_loop(websocket: WebSocket) -> None:
+    """Vigila desconexión del cliente y responde heartbeats ping/pong tolerando tramas inválidas."""
+    try:
+        while await _handle_client_frame(websocket, await websocket.receive()):
+            pass
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+async def _forward_if_authorized(websocket: WebSocket, raw_data: Any, ctx: WsSessionContext) -> None:
+    if not isinstance(raw_data, (str, bytes)):
+        return
+    payload = parse_realtime_payload(raw_data)
+    if payload is None or not should_deliver_event(payload, ctx):
+        return
+    await websocket.send_text(to_client_event_json(payload))
+
+
+async def _pubsub_forward_loop(
+    websocket: WebSocket,
+    pubsub: aioredis.client.PubSub,
+    ctx: WsSessionContext,
+) -> None:
+    """Reenvía eventos autorizados desde el canal KeyDB Pub/Sub hacia el socket cliente."""
+    try:
+        while True:
+            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_PUBSUB_POLL_TIMEOUT)
+            if msg is None:
+                await asyncio.sleep(0.01)
+                continue
+            if msg.get("type") == "message":
+                await _forward_if_authorized(websocket, msg.get("data"), ctx)
+    except (WebSocketDisconnect, RedisError, OSError, RuntimeError):
+        return
+
+
+async def _local_queue_forward_loop(
+    websocket: WebSocket,
+    queue: asyncio.Queue[str],
+    ctx: WsSessionContext,
+) -> None:
+    """Reenvía eventos desde la cola local en entornos de prueba sin KeyDB activo."""
+    try:
+        while True:
+            raw_data = await queue.get()
+            await _forward_if_authorized(websocket, raw_data, ctx)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+async def _open_event_subscription(
+    redis_conn: Any,
+    condominio_id: int,
+) -> tuple[Any | None, asyncio.Queue[str] | None]:
+    channel = build_ws_channel(condominio_id)
+    if redis_conn is not None and hasattr(redis_conn, "pubsub"):
+        pubsub = redis_conn.pubsub()
+        try:
+            await pubsub.subscribe(channel)
+            return pubsub, None
+        except (RedisError, OSError, RuntimeError) as exc:
+            with contextlib.suppress(Exception):
+                await pubsub.aclose()
+            logger.warning("No se pudo suscribir a KeyDB Pub/Sub (%s): %s", channel, exc)
+            if is_production_env():
+                raise
+    return None, register_local_subscriber(condominio_id)
+
+
+async def _close_event_subscription(
+    pubsub: Any | None,
+    local_queue: asyncio.Queue[str] | None,
+    condominio_id: int,
+) -> None:
+    channel = build_ws_channel(condominio_id)
+    if pubsub is not None:
+        with contextlib.suppress(Exception):
+            await pubsub.unsubscribe(channel)
+        with contextlib.suppress(Exception):
+            await pubsub.aclose()
+    if local_queue is not None:
+        unregister_local_subscriber(condominio_id, local_queue)
+
+
+async def _run_ws_session_loops(
+    websocket: WebSocket,
+    ctx: WsSessionContext,
+    pubsub: Any | None,
+    local_queue: asyncio.Queue[str] | None,
+) -> None:
+    rx_task = asyncio.create_task(_client_receive_loop(websocket))
+    tx_coro = (
+        _pubsub_forward_loop(websocket, pubsub, ctx)
+        if pubsub is not None
+        else _local_queue_forward_loop(websocket, cast(asyncio.Queue[str], local_queue), ctx)
+    )
+    tx_task = asyncio.create_task(tx_coro)
+    try:
+        _, pending = await asyncio.wait({rx_task, tx_task}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        await _close_event_subscription(pubsub, local_queue, ctx.condominio_id)
+
+
+async def _handshake_guard(websocket: WebSocket, redis_conn: Any) -> WsSessionContext | None:
+    if not verify_websocket_origin(websocket.headers.get("origin")):
+        await websocket.close(code=WS_CLOSE_FORBIDDEN_ORIGIN, reason="Origen WebSocket no autorizado")
+        return None
+    ctx = await _authenticate_ws(websocket, redis_conn)
+    if ctx is None:
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Sesión no autenticada o revocada")
+        return None
+    return ctx
+
+
+@router.websocket("/ws/notificaciones")
+async def websocket_notificaciones(websocket: WebSocket) -> None:
+    """Canal WebSocket autenticado en vivo con validación Anti-CSWSH, revocación y KeyDB Pub/Sub."""
+    redis_conn = await _resolve_redis(websocket)
+    ctx = await _handshake_guard(websocket, redis_conn)
+    if ctx is None:
+        return
+    try:
+        pubsub, local_queue = await _open_event_subscription(redis_conn, ctx.condominio_id)
+    except (RedisError, OSError, RuntimeError):
+        await websocket.close(code=WS_CLOSE_INTERNAL_ERROR, reason="Bus de eventos temporalmente no disponible")
+        return
+    await websocket.accept()
+    await _run_ws_session_loops(websocket, ctx, pubsub, local_queue)

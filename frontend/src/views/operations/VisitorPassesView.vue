@@ -2,11 +2,12 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
 import { useAccessAmenitiesStore, type ModalidadPaseQR } from '../../stores/accessAmenitiesStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useOperationsStore } from '../../stores/operationsStore';
+import { buildQrSvgData, renderQrSvgString, type QrSvgData } from '../../utils/qrGenerator';
 
 const authStore = useAuthStore();
 const opsStore = useOperationsStore();
@@ -21,6 +22,18 @@ const horasValidez = ref('24');
 const feedbackExito = ref<string | null>(null);
 const validationError = ref<string | null>(null);
 const tokenCopiadoId = ref<number | null>(null);
+
+const passQrMap = computed<Record<number, QrSvgData | null>>(() => {
+  const map: Record<number, QrSvgData | null> = {};
+  for (const pase of store.pases) {
+    try {
+      map[pase.id] = buildQrSvgData(pase.qr_token, { ecLevel: 'M', quietZone: 2 });
+    } catch {
+      map[pase.id] = null;
+    }
+  }
+  return map;
+});
 
 async function refreshPassesData(): Promise<void> {
   await Promise.allSettled([store.fetchMisPases(), opsStore.fetchUnidades()]);
@@ -40,7 +53,20 @@ onMounted(async () => {
   await refreshPassesData();
 });
 
+watch(
+  () => authStore.activeUnitId,
+  (newUnitId) => {
+    if (newUnitId !== null) {
+      unidadId.value = newUnitId;
+    }
+    void store.fetchMisPases();
+  },
+);
+
 async function handleCrearPase(): Promise<void> {
+  if (store.isLoading) {
+    return;
+  }
   feedbackExito.value = null;
   validationError.value = null;
   if (!nombreVisitante.value.trim() || !cedulaVisitante.value.trim()) {
@@ -82,12 +108,47 @@ async function handleCopiarToken(paseId: number, qrToken: string): Promise<void>
 }
 
 async function handleRevocarPase(paseId: number): Promise<void> {
+  if (store.isLoading) {
+    return;
+  }
   feedbackExito.value = null;
   try {
     await store.revocarPaseVisita(paseId);
     feedbackExito.value = 'Pase de visita revocado e invalidado en garita.';
   } catch {
     // Error gestionado reactivamente en el store
+  }
+}
+
+function handleDescargarQR(pase: { id: number; nombre_visitante: string; qr_token: string }): void {
+  if (
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function' ||
+    typeof document === 'undefined'
+  ) {
+    return;
+  }
+  const svgContent = renderQrSvgString(pase.qr_token, {
+    ecLevel: 'M',
+    quietZone: 2,
+    pixelSize: 240,
+    ariaLabel: `Código QR para pase de ${pase.nombre_visitante}`,
+  });
+  const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = `pase-qr-${pase.id}.svg`;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
+function handleImprimirQR(): void {
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
   }
 }
 </script>
@@ -241,6 +302,22 @@ async function handleRevocarPase(paseId: number): Promise<void> {
             </span>
           </div>
 
+          <div v-if="passQrMap[pase.id]" class="pass-card__qr-container">
+            <svg
+              :id="`qr-pass-svg-${pase.id}`"
+              class="pass-card__qr-svg"
+              :viewBox="passQrMap[pase.id]?.viewBox"
+              width="144"
+              height="144"
+              role="img"
+              shape-rendering="crispEdges"
+              :aria-label="`Código QR para pase de ${pase.nombre_visitante}`"
+            >
+              <rect width="100%" height="100%" fill="#ffffff" />
+              <path :d="passQrMap[pase.id]?.pathData" fill="#000000" />
+            </svg>
+          </div>
+
           <div class="pass-card__token-box">
             <span class="token-label">Token QR Criptográfico ({{ pase.modalidad }}):</span>
             <code :id="`qr-token-code-${pase.id}`" class="token-value">{{ pase.qr_token }}</code>
@@ -257,10 +334,31 @@ async function handleRevocarPase(paseId: number): Promise<void> {
             </button>
 
             <button
+              :id="`btn-download-qr-${pase.id}`"
+              type="button"
+              class="btn btn--secondary"
+              :aria-label="`Descargar QR de ${pase.nombre_visitante}`"
+              @click="handleDescargarQR(pase)"
+            >
+              Descargar QR
+            </button>
+
+            <button
+              :id="`btn-print-qr-${pase.id}`"
+              type="button"
+              class="btn btn--secondary"
+              :aria-label="`Imprimir QR de ${pase.nombre_visitante}`"
+              @click="handleImprimirQR"
+            >
+              Imprimir QR
+            </button>
+
+            <button
               v-if="pase.estado === 'ACTIVO'"
               :id="`btn-revoke-qr-${pase.id}`"
               type="button"
               class="btn btn--danger"
+              :disabled="store.isLoading"
               @click="handleRevocarPase(pase.id)"
             >
               Revocar Pase
@@ -376,6 +474,21 @@ async function handleRevocarPase(paseId: number): Promise<void> {
   margin: 0.2rem 0 0;
   font-size: 0.83rem;
   color: var(--text-secondary);
+}
+
+.pass-card__qr-container {
+  align-self: center;
+  padding: 0.5rem;
+  background-color: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  inline-size: fit-content;
+}
+
+.pass-card__qr-svg {
+  display: block;
+  inline-size: 9rem;
+  block-size: 9rem;
 }
 
 .pass-card__token-box {

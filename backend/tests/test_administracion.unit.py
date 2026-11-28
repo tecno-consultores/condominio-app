@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from datetime import timedelta
 from decimal import Decimal
 from typing import cast
 
@@ -16,7 +17,7 @@ from sqlalchemy.future import select
 from src.database import get_db
 from src.dependencies import get_current_user
 from src.main import app
-from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
+from src.models import ContratoOcupacion, Estructura, Maletero, PuestoEstacionamiento, Unidad, Usuario
 from src.redis_client import get_redis_client, reset_local_security_state
 from src.security import create_access_token, get_password_hash
 from tests._sqlite_helpers import SeededCondoContext, create_sqlite_fk_factory, seed_condo_base
@@ -600,4 +601,947 @@ async def test_junta_cargos_alicuota_y_jwt_real() -> None:
                 app.dependency_overrides.clear()
     finally:
         app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+async def test_reset_password_temporal_rbac_jerarquia_e_invalidacion_sesiones() -> None:
+    """Valida RBAC, jerarquía VP->Presidente, idempotencia e invalidación de sesiones en reset temporal."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        vp = await _crear_usuario_extra(
+            factory,
+            nombre="VP Temporal",
+            cedula="V-33300001",
+            correo="vp-temp@example.com",
+            rol="VICEPRESIDENTE",
+            es_activo=True,
+        )
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        propietario = await _cargar_usuario(factory, ctx.propietario_id)
+        fake_redis = _FakeAsyncRedis()
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Residente no autorizado -> 403
+            _instalar_overrides(factory, fake_redis, usuario=propietario)
+            res_res = await client.post(
+                f"/api/usuarios/{propietario.id}/reset-password-temporal",
+                headers={"Idempotency-Key": "tmp-res-0001"},
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert res_res.status_code == 403
+
+            # 2. Falta Idempotency-Key -> 422
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            res_no_idem = await client.post(
+                f"/api/usuarios/{propietario.id}/reset-password-temporal",
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert res_no_idem.status_code == 422
+
+            # 3. Usuario inexistente -> 404
+            res_404 = await client.post(
+                "/api/usuarios/999999/reset-password-temporal",
+                headers={"Idempotency-Key": "tmp-404-0001"},
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert res_404.status_code == 404
+
+            # 4. VICEPRESIDENTE no puede resetear al PRESIDENTE -> 403
+            _instalar_overrides(factory, fake_redis, usuario=vp)
+            res_vp_pres = await client.post(
+                f"/api/usuarios/{presidente.id}/reset-password-temporal",
+                headers={"Idempotency-Key": "tmp-vp-pres-001"},
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert res_vp_pres.status_code == 403
+
+            # 5. PRESIDENTE resetea contraseña temporal del PROPIETARIO -> 200 + invalida JWT previo
+            token_previo = create_access_token(
+                {
+                    "sub": propietario.correo,
+                    "id": propietario.id,
+                    "rol": "PROPIETARIO",
+                    "condominio_id": 1,
+                    "sid": "sid-prev-temp",
+                    "sv": 0,
+                }
+            )
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            res_ok = await client.post(
+                f"/api/usuarios/{propietario.id}/reset-password-temporal",
+                headers={"Idempotency-Key": "tmp-ok-0001"},
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert res_ok.status_code == 200
+            body_ok = res_ok.json()
+            assert body_ok["usuario_id"] == propietario.id
+            assert body_ok["debe_cambiar_password"] is True
+
+            # Sin override de get_current_user, el JWT previo es rechazado con 401
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            res_old_tok = await client.get(
+                "/api/auth/me",
+                headers={"Authorization": f"Bearer {token_previo}"},
+            )
+            assert res_old_tok.status_code == 401
+
+            # Nuevo login con clave temporal funciona y reporta debe_cambiar_password=True
+            res_login_tmp = await client.post(
+                "/api/auth/login",
+                json={"correo": propietario.correo, "password": "ClaveSeguraTemp123!"},
+            )
+            assert res_login_tmp.status_code == 200
+            assert res_login_tmp.json()["debe_cambiar_password"] is True
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()
+
+
+async def _sembrar_segundo_condominio(factory: async_sessionmaker[AsyncSession]) -> int:
+    async with factory() as session:
+        est2 = Estructura(condominio_id=2, nombre="Torre Dos", tipo="TORRE")
+        session.add(est2)
+        await session.flush()
+        u2 = Unidad(
+            condominio_id=2,
+            identificador="C2-01",
+            estructura_id=est2.id,
+            alicuota=Decimal("100.0000"),
+            credito_disponible_usd=Decimal("0.00"),
+        )
+        session.add(u2)
+        await session.flush()
+        session.add(
+            PuestoEstacionamiento(
+                condominio_id=2,
+                unidad_id=u2.id,
+                codigo="E-C2-01",
+                ubicacion="Sótano Condo 2",
+                tipo="TECHADO",
+                alicuota_adicional=Decimal("0.0000"),
+                tarifa_fija_usd=Decimal("12.00"),
+                activo=True,
+            )
+        )
+        session.add(
+            Maletero(
+                condominio_id=2,
+                unidad_id=u2.id,
+                codigo="M-C2-01",
+                ubicacion="Depósito Condo 2",
+                alicuota_adicional=Decimal("0.0000"),
+                tarifa_fija_usd=Decimal("5.00"),
+                activo=True,
+            )
+        )
+        await session.commit()
+        return u2.id
+
+
+async def test_complementos_crud_rbac_idempotencia_y_multitenant() -> None:
+    """Valida CRUD completo de estacionamientos/maleteros, RBAC, idempotencia y aislamiento cross-tenant."""
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        unidad_condo2_id = await _sembrar_segundo_condominio(factory)
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        vp = await _crear_usuario_extra(
+            factory,
+            nombre="VP Complementos",
+            cedula="V-44400001",
+            correo="vp-comp@example.com",
+            rol="VICEPRESIDENTE",
+            es_activo=True,
+        )
+        tesorero = await _cargar_usuario(factory, ctx.tesorero_id)
+        propietario = await _cargar_usuario(factory, ctx.propietario_id)
+        conserje = await _cargar_usuario(factory, ctx.conserje_id)
+        fantasma = await _crear_usuario_extra(
+            factory,
+            nombre="Fantasma Complementos",
+            cedula="V-44400002",
+            correo="fantasma-comp@example.com",
+            rol="FANTASMA",
+            es_activo=False,
+        )
+        fake_redis = _FakeAsyncRedis()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # Anónimo -> 401
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            assert (await client.get("/api/estructura/complementos")).status_code == 401
+
+            # Fantasma -> 403
+            _instalar_overrides(factory, fake_redis, usuario=fantasma)
+            assert (await client.get("/api/estructura/complementos")).status_code == 403
+
+            # Propietario/Conserje/Tesorero no pueden crear estacionamientos ni maleteros -> 403
+            for usuario_no_directiva in (propietario, conserje, tesorero):
+                _instalar_overrides(factory, fake_redis, usuario=usuario_no_directiva)
+                r_forb = await client.post(
+                    "/api/estructura/estacionamientos",
+                    headers={"Idempotency-Key": f"est-forb-{usuario_no_directiva.id:04d}"},
+                    json={"codigo": "E-FORB", "ubicacion": "Sótano 1"},
+                )
+                assert r_forb.status_code == 403
+
+            # Falta Idempotency-Key -> 422
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            r_no_idem = await client.post(
+                "/api/estructura/estacionamientos",
+                json={"codigo": "E-01", "ubicacion": "Sótano 1"},
+            )
+            assert r_no_idem.status_code == 422
+
+            # Unidad inexistente o de otro condominio -> 404
+            r_cross_tenant = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-cross-0001"},
+                json={"codigo": "E-CROSS", "ubicacion": "Sótano 1", "unidad_id": unidad_condo2_id},
+            )
+            assert r_cross_tenant.status_code == 404
+
+            # Crear estacionamiento y validar replay idempotente + conflicto payload
+            payload_est = {
+                "codigo": "E-01",
+                "ubicacion": "Sótano 1",
+                "tipo": "DOBLE",
+                "unidad_id": ctx.unidad_a_id,
+                "alicuota_adicional": "0.5000",
+                "tarifa_fija_usd": "15.00",
+                "activo": True,
+            }
+            r_est = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-create-0001"},
+                json=payload_est,
+            )
+            assert r_est.status_code == 201
+            est_data = r_est.json()
+            puesto_id = est_data["id"]
+            assert est_data["codigo"] == "E-01"
+            assert est_data["identificador_unidad"] == "1-A"
+            assert Decimal(est_data["tarifa_fija_usd"]) == Decimal("15.00")
+
+            r_est_replay = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-create-0001"},
+                json=payload_est,
+            )
+            assert r_est_replay.status_code == 201
+            assert r_est_replay.headers.get("X-Idempotency-Replayed") == "true"
+
+            r_est_mismatch = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-create-0001"},
+                json={**payload_est, "codigo": "E-02"},
+            )
+            assert r_est_mismatch.status_code == 409
+
+            # Código duplicado case-insensitive en el mismo condominio -> 409
+            r_est_dup = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-dup-0001"},
+                json={**payload_est, "codigo": "e-01"},
+            )
+            assert r_est_dup.status_code == 409
+
+            # Crear otro puesto con código usado en condominio 2 -> permitido en condominio 1 (aislado)
+            r_est_2 = await client.post(
+                "/api/estructura/estacionamientos",
+                headers={"Idempotency-Key": "est-create-0002"},
+                json={"codigo": "E-C2-01", "ubicacion": "PB", "tipo": "DESCUBIERTO", "unidad_id": ctx.unidad_b_id},
+            )
+            assert r_est_2.status_code == 201
+
+            # Crear maletero -> 201
+            r_mal = await client.post(
+                "/api/estructura/maleteros",
+                headers={"Idempotency-Key": "mal-create-0001"},
+                json={
+                    "codigo": "M-01",
+                    "ubicacion": "Nivel PB",
+                    "unidad_id": ctx.unidad_a_id,
+                    "alicuota_adicional": "0.2500",
+                    "tarifa_fija_usd": "8.00",
+                },
+            )
+            assert r_mal.status_code == 201
+            maletero_id = r_mal.json()["id"]
+            assert "tipo" not in r_mal.json()
+
+            # Listado Junta sin filtro y con filtro unidad_id (condominio 2 invisible)
+            r_list_all = await client.get("/api/estructura/complementos")
+            assert r_list_all.status_code == 200
+            body_all = r_list_all.json()
+            assert [p["codigo"] for p in body_all["puestos_estacionamiento"]] == ["E-01", "E-C2-01"]
+            assert [m["codigo"] for m in body_all["maleteros"]] == ["M-01"]
+
+            r_list_b = await client.get(f"/api/estructura/complementos?unidad_id={ctx.unidad_b_id}")
+            assert r_list_b.status_code == 200
+            assert len(r_list_b.json()["puestos_estacionamiento"]) == 1
+            assert r_list_b.json()["maleteros"] == []
+
+            # Propietario solo ve sus unidades asignadas (403 si solicita unidad ajena)
+            _instalar_overrides(factory, fake_redis, usuario=propietario)
+            r_prop_own = await client.get("/api/estructura/complementos")
+            assert r_prop_own.status_code == 200
+            assert [p["codigo"] for p in r_prop_own.json()["puestos_estacionamiento"]] == ["E-01"]
+            assert [m["codigo"] for m in r_prop_own.json()["maleteros"]] == ["M-01"]
+            assert (await client.get(f"/api/estructura/complementos?unidad_id={ctx.unidad_b_id}")).status_code == 403
+
+            # Conserje sin contratos activos obtiene listas vacías cuando omite unidad_id
+            _instalar_overrides(factory, fake_redis, usuario=conserje)
+            r_cons = await client.get("/api/estructura/complementos")
+            assert r_cons.status_code == 200
+            assert r_cons.json() == {"puestos_estacionamiento": [], "maleteros": []}
+
+            # VICEPRESIDENTE actualiza parcialmente + desvincula unidad_id=None + limpia tarifa_fija_usd=None
+            _instalar_overrides(factory, fake_redis, usuario=vp)
+            r_put_est = await client.put(
+                f"/api/estructura/estacionamientos/{puesto_id}",
+                headers={"Idempotency-Key": "est-put-0001"},
+                json={"codigo": "E-01-MOD", "unidad_id": None, "tarifa_fija_usd": None, "tipo": "SIMPLE"},
+            )
+            assert r_put_est.status_code == 200
+            assert r_put_est.json()["codigo"] == "E-01-MOD"
+            assert r_put_est.json()["unidad_id"] is None
+            assert r_put_est.json()["identificador_unidad"] is None
+            assert r_put_est.json()["tarifa_fija_usd"] is None
+
+            r_put_mal = await client.put(
+                f"/api/estructura/maleteros/{maletero_id}",
+                headers={"Idempotency-Key": "mal-put-0001"},
+                json={"ubicacion": "Nivel 2", "activo": False},
+            )
+            assert r_put_mal.status_code == 200
+            assert r_put_mal.json()["ubicacion"] == "Nivel 2"
+            assert r_put_mal.json()["activo"] is False
+
+            # PUT sobre ID inexistente o de otro condominio -> 404
+            assert (
+                await client.put(
+                    "/api/estructura/estacionamientos/999999",
+                    headers={"Idempotency-Key": "est-put-404"},
+                    json={"ubicacion": "X"},
+                )
+            ).status_code == 404
+            assert (
+                await client.put(
+                    f"/api/estructura/maleteros/{maletero_id}",
+                    headers={"Idempotency-Key": "mal-put-null-422"},
+                    json={"codigo": None},
+                )
+            ).status_code == 422
+
+            # DELETE sin Idempotency-Key -> 200 y remueve el registro
+            r_del_est = await client.delete(f"/api/estructura/estacionamientos/{puesto_id}")
+            assert r_del_est.status_code == 200
+            assert r_del_est.json()["deleted"] is True
+            assert r_del_est.json()["id"] == puesto_id
+
+            r_del_mal = await client.delete(f"/api/estructura/maleteros/{maletero_id}")
+            assert r_del_mal.status_code == 200
+            assert r_del_mal.json()["deleted"] is True
+
+            assert (await client.delete(f"/api/estructura/maleteros/{maletero_id}")).status_code == 404
+
+            # Backward-compat: GET /api/estructura/unidades mantiene claves exactas para residente
+            _instalar_overrides(factory, fake_redis, usuario=propietario)
+            r_uni = await client.get("/api/estructura/unidades")
+            assert r_uni.status_code == 200
+            assert set(r_uni.json()[0].keys()) == {"id", "identificador", "estructura_id"}
+
+            # IntegrityError en commit hace rollback y devuelve 409
+            from unittest.mock import AsyncMock
+
+            from fastapi import HTTPException
+            from sqlalchemy.exc import IntegrityError
+
+            from src.complementos_service import _persistir_complemento
+
+            fake_db = AsyncMock()
+            fake_db.commit.side_effect = IntegrityError("dup", None, Exception("unique"))
+            try:
+                await _persistir_complemento(
+                    fake_db,
+                    PuestoEstacionamiento(condominio_id=1, codigo="E-X", ubicacion="S1"),
+                    "Conflicto único",
+                )
+            except HTTPException as exc_int:
+                assert exc_int.status_code == 409
+                fake_db.rollback.assert_awaited_once()
+            else:  # pragma: no cover
+                raise AssertionError("Se esperaba HTTPException 409")
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+async def test_asignar_multi_inmueble_preserva_contratos_y_reemplazo_explicito() -> None:
+    """Valida asignación multi-inmueble aditiva, selector /unidad-activa, cambio de tipo en misma unidad y reemplazo."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        residente = await _crear_usuario_extra(
+            factory,
+            nombre="Multi Unidad",
+            cedula="V-55500001",
+            correo="multi-unidad@example.com",
+            rol="FANTASMA",
+            es_activo=False,
+        )
+        fake_redis = _FakeAsyncRedis()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            r_u1 = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-u1-0001"},
+                json={"unidad_id": ctx.unidad_a_id, "tipo_ocupante": "PROPIETARIO", "rol": "PROPIETARIO"},
+            )
+            assert r_u1.status_code == 200
+
+            r_u2 = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-u2-0001"},
+                json={"unidad_id": ctx.unidad_b_id, "tipo_ocupante": "PROPIETARIO", "rol": "PROPIETARIO"},
+            )
+            assert r_u2.status_code == 200
+
+            async with factory() as session:
+                res_db = await session.get(Usuario, residente.id)
+                assert res_db is not None
+                assert res_db.unidad_activa_id == ctx.unidad_a_id
+                contratos = list(
+                    (
+                        await session.execute(
+                            select(ContratoOcupacion)
+                            .where(ContratoOcupacion.usuario_id == residente.id)
+                            .order_by(ContratoOcupacion.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert len(contratos) == 2
+                assert all(c.es_activo and c.fecha_fin is None for c in contratos)
+                assert all(c.puede_votar_asamblea is True for c in contratos)
+                assert {c.unidad_id for c in contratos} == {ctx.unidad_a_id, ctx.unidad_b_id}
+
+            # Verificar GET /api/auth/me y cambio bidireccional en PUT /api/auth/unidad-activa
+            token_res = create_access_token(
+                {
+                    "sub": residente.correo,
+                    "id": residente.id,
+                    "rol": "PROPIETARIO",
+                    "condominio_id": 1,
+                    "sid": "sid-multi-1",
+                    "sv": 0,
+                }
+            )
+            app.dependency_overrides.clear()
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            r_me = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {token_res}"})
+            assert r_me.status_code == 200
+            csrf_res = r_me.headers["X-CSRF-Token"]
+            me_json = r_me.json()
+            assert me_json["unidad_activa_id"] == ctx.unidad_a_id
+            assert {u["id"] for u in me_json["unidades_ocupadas"]} == {ctx.unidad_a_id, ctx.unidad_b_id}
+
+            r_sw_b = await client.put(
+                "/api/auth/unidad-activa",
+                headers={
+                    "Authorization": f"Bearer {token_res}",
+                    "X-CSRF-Token": csrf_res,
+                    "Idempotency-Key": "sw-u-b-0001",
+                },
+                json={"unidad_id": ctx.unidad_b_id},
+            )
+            assert r_sw_b.status_code == 200, r_sw_b.text
+            assert r_sw_b.json()["unidad_activa_id"] == ctx.unidad_b_id
+
+            r_sw_a = await client.put(
+                "/api/auth/unidad-activa",
+                headers={
+                    "Authorization": f"Bearer {token_res}",
+                    "X-CSRF-Token": csrf_res,
+                    "Idempotency-Key": "sw-u-a-0001",
+                },
+                json={"unidad_id": ctx.unidad_a_id},
+            )
+            assert r_sw_a.status_code == 200
+            assert r_sw_a.json()["unidad_activa_id"] == ctx.unidad_a_id
+
+            r_sw_b2 = await client.put(
+                "/api/auth/unidad-activa",
+                headers={
+                    "Authorization": f"Bearer {token_res}",
+                    "X-CSRF-Token": csrf_res,
+                    "Idempotency-Key": "sw-u-b-0002",
+                },
+                json={"unidad_id": ctx.unidad_b_id},
+            )
+            assert r_sw_b2.status_code == 200
+            assert r_sw_b2.json()["unidad_activa_id"] == ctx.unidad_b_id
+            client.cookies.clear()
+
+            # Cambio de tipo en unidad_a cierra solo el contrato de unidad_a y preserva unidad_b
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            r_same_unit = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-same-0001"},
+                json={"unidad_id": ctx.unidad_a_id, "tipo_ocupante": "INQUILINO", "rol": "PROPIETARIO"},
+            )
+            assert r_same_unit.status_code == 200
+
+            async with factory() as session:
+                contratos_post = list(
+                    (
+                        await session.execute(
+                            select(ContratoOcupacion)
+                            .where(ContratoOcupacion.usuario_id == residente.id)
+                            .order_by(ContratoOcupacion.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                activos = [c for c in contratos_post if c.es_activo and c.fecha_fin is None]
+                cerrados = [c for c in contratos_post if not c.es_activo and c.fecha_fin is not None]
+                assert len(cerrados) == 1 and cerrados[0].unidad_id == ctx.unidad_a_id
+                fecha_cierre_orig = cerrados[0].fecha_fin
+                assert {(c.unidad_id, c.tipo_ocupante, c.puede_votar_asamblea) for c in activos} == {
+                    (ctx.unidad_a_id, "INQUILINO", False),
+                    (ctx.unidad_b_id, "PROPIETARIO", True),
+                }
+
+            # Valor no estricto para reemplazar_contratos -> 422
+            r_nonstrict = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-422-0001"},
+                json={
+                    "unidad_id": ctx.unidad_a_id,
+                    "tipo_ocupante": "PROPIETARIO",
+                    "rol": "PROPIETARIO",
+                    "reemplazar_contratos": "true",
+                },
+            )
+            assert r_nonstrict.status_code == 422
+
+            # reemplazar_contratos=True + INQUILINO + cargo Junta -> 400 (cierra PROPIETARIO en unidad_b)
+            r_junta_block = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-400-junta"},
+                json={
+                    "unidad_id": ctx.unidad_a_id,
+                    "tipo_ocupante": "INQUILINO",
+                    "rol": "VOCERO",
+                    "reemplazar_contratos": True,
+                },
+            )
+            assert r_junta_block.status_code == 400
+
+            # reemplazar_contratos=True cierra contratos activos en otras unidades y actualiza unidad_activa_id
+            # Además, un contrato inactivo previo (es_activo=False, fecha_fin=None) en otra unidad no recibe fecha_fin
+            async with factory() as session:
+                session.add(
+                    ContratoOcupacion(
+                        condominio_id=1,
+                        usuario_id=residente.id,
+                        unidad_id=ctx.unidad_b_id,
+                        tipo_ocupante="PROPIETARIO",
+                        es_activo=False,
+                        puede_votar_asamblea=False,
+                    )
+                )
+                await session.commit()
+
+            r_replace = await client.put(
+                f"/api/usuarios/{residente.id}/asignar",
+                headers={"Idempotency-Key": "multi-replace-0001"},
+                json={
+                    "unidad_id": ctx.unidad_a_id,
+                    "tipo_ocupante": "PROPIETARIO",
+                    "rol": "PRESIDENTE",
+                    "puede_votar_asamblea": False,
+                    "reemplazar_contratos": True,
+                },
+            )
+            assert r_replace.status_code == 200
+
+            async with factory() as session:
+                res_final = await session.get(Usuario, residente.id)
+                assert res_final is not None
+                assert res_final.unidad_activa_id == ctx.unidad_a_id
+                assert res_final.rol == "PRESIDENTE"
+                contratos_final = list(
+                    (
+                        await session.execute(
+                            select(ContratoOcupacion)
+                            .where(ContratoOcupacion.usuario_id == residente.id)
+                            .order_by(ContratoOcupacion.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                activos_final = [c for c in contratos_final if c.es_activo and c.fecha_fin is None]
+                assert len(activos_final) == 1
+                assert activos_final[0].unidad_id == ctx.unidad_a_id
+                assert activos_final[0].tipo_ocupante == "PROPIETARIO"
+                assert activos_final[0].puede_votar_asamblea is False
+                assert contratos_final[0].fecha_fin == fecha_cierre_orig
+                inactivos_b = [
+                    c
+                    for c in contratos_final
+                    if c.unidad_id == ctx.unidad_b_id and not c.es_activo and c.fecha_fin is None
+                ]
+                assert len(inactivos_b) == 1
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()
+
+
+async def test_asignar_y_reset_password_temporal_aislamiento_multitenant() -> None:
+    """Valida que asignar y reset-password-temporal retornen 404 ante objetivos o unidades de otro condominio."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        unidad_condo2_id = await _sembrar_segundo_condominio(factory)
+        async with factory() as session:
+            usuario_condo2 = Usuario(
+                condominio_id=2,
+                nombre="Vecino Condo 2",
+                cedula="V-66600001",
+                correo="vecino-c2@example.com",
+                telefono="+584140006666",
+                password_hash=get_password_hash("ClaveReal11X!"),
+                es_activo=True,
+                rol="PROPIETARIO",
+            )
+            session.add(usuario_condo2)
+            await session.commit()
+            await session.refresh(usuario_condo2)
+
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        fake_redis = _FakeAsyncRedis()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            r_cross_user = await client.put(
+                f"/api/usuarios/{usuario_condo2.id}/asignar",
+                headers={"Idempotency-Key": "cross-asig-user-01"},
+                json={"unidad_id": ctx.unidad_a_id, "tipo_ocupante": "PROPIETARIO", "rol": "PROPIETARIO"},
+            )
+            assert r_cross_user.status_code == 404
+
+            r_cross_unit = await client.put(
+                f"/api/usuarios/{ctx.propietario_id}/asignar",
+                headers={"Idempotency-Key": "cross-asig-unit-01"},
+                json={"unidad_id": unidad_condo2_id, "tipo_ocupante": "PROPIETARIO", "rol": "PROPIETARIO"},
+            )
+            assert r_cross_unit.status_code == 404
+
+            r_cross_reset = await client.post(
+                f"/api/usuarios/{usuario_condo2.id}/reset-password-temporal",
+                headers={"Idempotency-Key": "cross-reset-01"},
+                json={"password_temporal": "ClaveSeguraTemp123!"},
+            )
+            assert r_cross_reset.status_code == 404
+
+        async with factory() as session:
+            u2_check = await session.get(Usuario, usuario_condo2.id)
+            assert u2_check is not None
+            assert u2_check.debe_cambiar_password is False
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()
+
+
+async def test_listar_usuarios_activos_rbac_y_autenticacion() -> None:
+    """Valida autenticación (401), RBAC (403/200) y rutas reales JWT Bearer/cookie en GET /api/usuarios/activos."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        vice = await _crear_usuario_extra(
+            factory,
+            nombre="VP Activos",
+            cedula="V-77700001",
+            correo="vp-activos@example.com",
+            rol="VICEPRESIDENTE",
+            es_activo=True,
+        )
+        fantasma = await _crear_usuario_extra(
+            factory,
+            nombre="Fantasma Inactivo",
+            cedula="V-77700002",
+            correo="fantasma-act@example.com",
+            rol="FANTASMA",
+            es_activo=False,
+        )
+        prop_inactivo = await _crear_usuario_extra(
+            factory,
+            nombre="Propietario Inactivo",
+            cedula="V-77700003",
+            correo="prop-inactivo@example.com",
+            rol="PROPIETARIO",
+            es_activo=False,
+        )
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        fake_redis = _FakeAsyncRedis()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 1) 401 sin credenciales, JWT inválido y JWT expirado (Bearer + cookie)
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            r_unauth = await client.get("/api/usuarios/activos")
+            assert r_unauth.status_code == 401
+
+            r_bad_bearer = await client.get(
+                "/api/usuarios/activos",
+                headers={"Authorization": "Bearer token-jwt-invalido"},
+            )
+            assert r_bad_bearer.status_code == 401
+
+            token_expirado = create_access_token(
+                {"sub": presidente.correo, "condominio_id": 1, "sid": "sid-exp-1"},
+                expires_delta=timedelta(minutes=-5),
+            )
+            r_exp_bearer = await client.get(
+                "/api/usuarios/activos",
+                headers={"Authorization": f"Bearer {token_expirado}"},
+            )
+            assert r_exp_bearer.status_code == 401
+
+            r_exp_cookie = await client.get(
+                "/api/usuarios/activos",
+                headers={"Cookie": f"access_token={token_expirado}"},
+            )
+            assert r_exp_cookie.status_code == 401
+
+            # 2) 403 para roles activos fuera de _ROLES_DIRECTIVA
+            for uid in (
+                ctx.tesorero_id,
+                ctx.secretario_id,
+                ctx.vocero_id,
+                ctx.conserje_id,
+                ctx.propietario_id,
+                ctx.inquilino_id,
+            ):
+                rol_user = await _cargar_usuario(factory, uid)
+                _instalar_overrides(factory, fake_redis, usuario=rol_user)
+                r_denegado = await client.get("/api/usuarios/activos")
+                assert r_denegado.status_code == 403
+
+            # 3) 403 para FANTASMA e inactivo via JWT Bearer y cookie real (sin override get_current_user)
+            app.dependency_overrides.clear()
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            for usuario_inactivo in (fantasma, prop_inactivo):
+                tok = create_access_token(
+                    {"sub": usuario_inactivo.correo, "condominio_id": 1, "sid": f"sid-{usuario_inactivo.id}"}
+                )
+                r_bearer = await client.get(
+                    "/api/usuarios/activos",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                assert r_bearer.status_code == 403
+
+                r_cookie = await client.get(
+                    "/api/usuarios/activos",
+                    headers={"Cookie": f"access_token={tok}"},
+                )
+                assert r_cookie.status_code == 403
+
+            # 4) 200 para PRESIDENTE (Bearer real) y VICEPRESIDENTE (cookie real access_token)
+            tok_pres = create_access_token({"sub": presidente.correo, "condominio_id": 1, "sid": "sid-pres-1"})
+            r_pres = await client.get(
+                "/api/usuarios/activos",
+                headers={"Authorization": f"Bearer {tok_pres}"},
+            )
+            assert r_pres.status_code == 200
+
+            tok_vp = create_access_token({"sub": vice.correo, "condominio_id": 1, "sid": "sid-vp-1"})
+            r_vp = await client.get(
+                "/api/usuarios/activos",
+                headers={"Cookie": f"access_token={tok_vp}"},
+            )
+            assert r_vp.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()
+
+
+async def test_listar_usuarios_activos_filtrado_orden_paginacion_y_schema() -> None:
+    """Valida filtrado de activos/no-fantasma, orden id.asc(), DTO UsuarioResponse, paginación y límites 422."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        vice = await _crear_usuario_extra(
+            factory,
+            nombre="VP Activos Orden",
+            cedula="V-88800001",
+            correo="vp-orden@example.com",
+            rol="VICEPRESIDENTE",
+            es_activo=True,
+        )
+        fantasma_inactivo = await _crear_usuario_extra(
+            factory,
+            nombre="Fantasma Normal",
+            cedula="V-88800002",
+            correo="fantasma-inactivo@example.com",
+            rol="FANTASMA",
+            es_activo=False,
+        )
+        prop_desactivado = await _crear_usuario_extra(
+            factory,
+            nombre="Residente Desactivado",
+            cedula="V-88800003",
+            correo="prop-desact@example.com",
+            rol="PROPIETARIO",
+            es_activo=False,
+        )
+        fantasma_anomalo = await _crear_usuario_extra(
+            factory,
+            nombre="Fantasma Anómalo Activo",
+            cedula="V-88800004",
+            correo="fantasma-anomalo@example.com",
+            rol="FANTASMA",
+            es_activo=True,
+        )
+        presidente = await _cargar_usuario(factory, ctx.presidente_id)
+        fake_redis = _FakeAsyncRedis()
+
+        expected_active_ids = sorted(
+            [
+                ctx.presidente_id,
+                ctx.tesorero_id,
+                ctx.secretario_id,
+                ctx.vocero_id,
+                ctx.conserje_id,
+                ctx.propietario_id,
+                ctx.inquilino_id,
+                vice.id,
+            ]
+        )
+        excluded_ids = {fantasma_inactivo.id, prop_desactivado.id, fantasma_anomalo.id}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            _instalar_overrides(factory, fake_redis, usuario=presidente)
+            resp = await client.get("/api/usuarios/activos")
+            assert resp.status_code == 200
+            items = resp.json()
+            assert len(items) == 8
+
+            returned_ids = [item["id"] for item in items]
+            assert returned_ids == sorted(returned_ids)
+            assert returned_ids == expected_active_ids
+            assert ctx.presidente_id in returned_ids
+            assert excluded_ids.isdisjoint(set(returned_ids))
+
+            expected_keys = {"id", "nombre", "cedula", "correo", "telefono", "es_activo", "rol"}
+            for item in items:
+                assert set(item.keys()) == expected_keys
+                assert item["es_activo"] is True
+                assert item["rol"] != "FANTASMA"
+                assert "password_hash" not in item
+                assert "condominio_id" not in item
+                assert "debe_cambiar_password" not in item
+
+            # Paginación determinista
+            r_page = await client.get("/api/usuarios/activos", params={"limit": 2, "offset": 1})
+            assert r_page.status_code == 200
+            assert [u["id"] for u in r_page.json()] == expected_active_ids[1:3]
+
+            # Validación 422 de query params
+            for invalid_params in ({"limit": 0}, {"limit": 101}, {"offset": -1}):
+                r_bad = await client.get("/api/usuarios/activos", params=invalid_params)
+                assert r_bad.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()
+
+
+async def test_listar_usuarios_activos_aislamiento_multitenant() -> None:
+    """Valida aislamiento estricto multi-tenant entre Condo 1 y Condo 2 en GET /api/usuarios/activos."""
+    reset_local_security_state()
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        await _sembrar_segundo_condominio(factory)
+        async with factory() as session:
+            pres_c2 = Usuario(
+                condominio_id=2,
+                nombre="Presidente Condo 2",
+                cedula="V-99900001",
+                correo="pres-c2@example.com",
+                telefono="+584140009901",
+                password_hash=get_password_hash("ClaveSegura123!"),
+                es_activo=True,
+                rol="PRESIDENTE",
+            )
+            prop_c2 = Usuario(
+                condominio_id=2,
+                nombre="Propietario Condo 2",
+                cedula="V-99900002",
+                correo="prop-c2@example.com",
+                telefono="+584140009902",
+                password_hash=get_password_hash("ClaveSegura123!"),
+                es_activo=True,
+                rol="PROPIETARIO",
+            )
+            session.add_all([pres_c2, prop_c2])
+            await session.commit()
+            await session.refresh(pres_c2)
+            await session.refresh(prop_c2)
+
+        condo1_ids = {
+            ctx.presidente_id,
+            ctx.tesorero_id,
+            ctx.secretario_id,
+            ctx.vocero_id,
+            ctx.conserje_id,
+            ctx.propietario_id,
+            ctx.inquilino_id,
+        }
+        condo2_ids = {pres_c2.id, prop_c2.id}
+        presidente_c1 = await _cargar_usuario(factory, ctx.presidente_id)
+        fake_redis = _FakeAsyncRedis()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 1) Presidente Condo 1 no ve ningún usuario de Condo 2
+            _instalar_overrides(factory, fake_redis, usuario=presidente_c1)
+            r_c1 = await client.get("/api/usuarios/activos")
+            assert r_c1.status_code == 200
+            ids_c1 = {u["id"] for u in r_c1.json()}
+            assert ids_c1 == condo1_ids
+            assert ids_c1.isdisjoint(condo2_ids)
+
+            # 2) Presidente Condo 2 autenticado por JWT real ve solo usuarios activos de Condo 2
+            app.dependency_overrides.clear()
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            tok_c2 = create_access_token({"sub": pres_c2.correo, "condominio_id": 2, "sid": "sid-pres-c2"})
+            r_c2 = await client.get(
+                "/api/usuarios/activos",
+                headers={"Authorization": f"Bearer {tok_c2}"},
+            )
+            assert r_c2.status_code == 200
+            ids_c2 = {u["id"] for u in r_c2.json()}
+            assert ids_c2 == condo2_ids
+            assert ids_c2.isdisjoint(condo1_ids)
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
         await engine.dispose()

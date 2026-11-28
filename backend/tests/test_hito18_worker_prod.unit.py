@@ -11,8 +11,10 @@ import os
 import secrets
 import signal
 import smtplib
+import socketserver
 import ssl
 import tempfile
+import threading
 from dataclasses import FrozenInstanceError
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
@@ -1566,3 +1568,114 @@ def test_worker_cli_contract_sync(
     assert main(["--check-health"]) == 1
     monkeypatch.setenv("WORKER_HEARTBEAT_MAX_AGE_SECONDS", "20.0")
     assert main(["--check-health"]) == 0
+
+
+async def test_loopback_smtp_end_to_end_recuperacion_correo() -> None:
+    """Verifica encolar_notificacion_correo -> queue:notifications -> worker -> SMTP loopback real."""
+    mensajes_capturados: list[str] = []
+
+    class _LoopbackSMTPHandler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            self.wfile.write(b"220 loopback.local ESMTP\r\n")
+            self.wfile.flush()
+            leyendo_data = False
+            lineas_data: list[str] = []
+            while True:
+                raw_line = self.rfile.readline(4096)
+                if not raw_line:
+                    break
+                linea = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if leyendo_data:
+                    if linea == ".":
+                        mensajes_capturados.append("\n".join(lineas_data))
+                        leyendo_data = False
+                        lineas_data.clear()
+                        self.wfile.write(b"250 OK\r\n")
+                        self.wfile.flush()
+                    else:
+                        lineas_data.append(linea)
+                    continue
+                cmd = linea.upper()
+                if cmd.startswith(("EHLO", "HELO", "MAIL FROM", "RCPT TO")):
+                    self.wfile.write(b"250 OK\r\n")
+                elif cmd == "DATA":
+                    leyendo_data = True
+                    self.wfile.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                elif cmd == "QUIT":
+                    self.wfile.write(b"221 Bye\r\n")
+                    self.wfile.flush()
+                    break
+                else:
+                    self.wfile.write(b"250 OK\r\n")
+                self.wfile.flush()
+
+    class _ReusableTCPServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+    class _QueueRedisInMemory:
+        def __init__(self) -> None:
+            self.lists: dict[str, list[str]] = {}
+
+        async def rpush(self, key: str, *values: str) -> int:
+            bucket = self.lists.setdefault(key, [])
+            bucket.extend(values)
+            return len(bucket)
+
+        async def blmove(
+            self,
+            first_list: str,
+            second_list: str,
+            timeout: float,
+            src: str,
+            dest: str,
+        ) -> str | None:
+            del timeout, src, dest
+            origen = self.lists.setdefault(first_list, [])
+            if not origen:
+                return None
+            item = origen.pop(0)
+            self.lists.setdefault(second_list, []).append(item)
+            return item
+
+        async def lrem(self, key: str, count: int, value: str) -> int:
+            del count
+            bucket = self.lists.setdefault(key, [])
+            if value in bucket:
+                bucket.remove(value)
+                return 1
+            return 0
+
+    server = _ReusableTCPServer(("127.0.0.1", 0), _LoopbackSMTPHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        fake_queue_redis = _QueueRedisInMemory()
+        token_dummy = "dummy-reset-token-loopback-001"
+        await scheduler_mod.encolar_notificacion_correo(
+            ["residente@example.com"],
+            "Recuperacion de clave",
+            f"Codigo temporal: {token_dummy}",
+            redis_client=fake_queue_redis,
+        )
+        assert len(fake_queue_redis.lists["queue:notifications"]) == 1
+
+        cfg = WorkerSettings(
+            smtp_enabled=True,
+            smtp_host="127.0.0.1",
+            smtp_port=port,
+            smtp_use_tls=False,
+            smtp_from="no-reply@example.com",
+            blpop_timeout_seconds=1,
+        )
+        await worker_mod._consumir_cola_notificaciones_tick(fake_queue_redis, cfg)
+
+        assert len(mensajes_capturados) == 1
+        assert "residente@example.com" in mensajes_capturados[0]
+        assert "Recuperacion de clave" in mensajes_capturados[0]
+        assert token_dummy in mensajes_capturados[0]
+        assert fake_queue_redis.lists.get("queue:notifications", []) == []
+        assert fake_queue_redis.lists.get("queue:notifications:processing", []) == []
+    finally:
+        server.shutdown()
+        server.server_close()

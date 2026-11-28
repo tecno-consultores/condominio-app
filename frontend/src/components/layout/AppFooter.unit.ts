@@ -12,6 +12,6 @@ describe('AppFooter.vue (In-Flow Ergonomics Anti-JSDOM)', () => {
     expect(footer.text()).toContain('v2.1.0');
 
     const defaultWrapper = mount(AppFooter);
-    expect(defaultWrapper.text()).toContain('v1.0.0');
+    expect(defaultWrapper.text()).toContain('v1.2.0');
   });
 });

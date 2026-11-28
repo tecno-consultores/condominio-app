@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import SkeletonCard from '../../components/common/SkeletonCard.vue';
 import AnnouncementsCarousel from '../../components/finance/AnnouncementsCarousel.vue';
@@ -26,6 +26,8 @@ const router = useRouter();
 const activeTab = ref<DashboardTab>('cobranza');
 const tabCobranzaRef = ref<HTMLButtonElement | null>(null);
 const tabGastosRef = ref<HTMLButtonElement | null>(null);
+const pdfFeedback = ref<string | null>(null);
+const pdfBusy = ref(false);
 
 const hasResumen = computed(() => financeStore.data.resumen !== null);
 const deudaTotalUsd = computed(() => financeStore.data.resumen?.deuda_total_usd ?? '0.00');
@@ -47,6 +49,19 @@ const activePeriod = computed(
     new Date().toISOString().slice(0, 7),
 );
 const ownUnitId = computed(() => authStore.activeUnitId);
+const activeReceipt = computed(() => {
+  const items = financeStore.data.resumen?.estado_cobranza ?? [];
+  const withId = items.filter(
+    (item): item is typeof item & { recibo_id: number } => typeof item.recibo_id === 'number',
+  );
+  if (ownUnitId.value !== null) {
+    const ownMatch = withId.find((item) => item.unidad_id === ownUnitId.value);
+    if (ownMatch) {
+      return ownMatch;
+    }
+  }
+  return withId[0] ?? null;
+});
 const unitLabels = computed<Record<number, string>>(() => {
   const labels: Record<number, string> = {};
   for (const unidad of operationsStore.data.unidades) {
@@ -92,6 +107,54 @@ const { isRefreshing, triggerRefresh } = useDualRefresh(refreshDashboardData);
 onMounted(async () => {
   await refreshDashboardData();
 });
+
+watch(
+  () => authStore.activeUnitId,
+  (newUnitId, prevUnitId) => {
+    if (newUnitId !== prevUnitId) {
+      pdfFeedback.value = null;
+      void refreshDashboardData();
+    }
+  },
+);
+
+async function handleDownloadActiveReceiptPdf(): Promise<void> {
+  if (pdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  if (!activeReceipt.value) {
+    return;
+  }
+  pdfFeedback.value = null;
+  pdfBusy.value = true;
+  try {
+    await financeStore.descargarReciboPdf(activeReceipt.value.recibo_id);
+    pdfFeedback.value = 'Recibo PDF descargado correctamente.';
+  } catch {
+    // Error expuesto en financeStore.errorMessage (#dashboard-error-banner)
+  } finally {
+    pdfBusy.value = false;
+  }
+}
+
+async function handleResendActiveReceiptPdf(): Promise<void> {
+  if (pdfBusy.value || financeStore.isLoading) {
+    return;
+  }
+  if (!activeReceipt.value) {
+    return;
+  }
+  pdfFeedback.value = null;
+  pdfBusy.value = true;
+  try {
+    const res = await financeStore.reenviarReciboPdf(activeReceipt.value.recibo_id);
+    pdfFeedback.value = res.mensaje || 'Recibo PDF encolado para envío por correo electrónico.';
+  } catch {
+    // Error expuesto en financeStore.errorMessage (#dashboard-error-banner)
+  } finally {
+    pdfBusy.value = false;
+  }
+}
 
 async function navigateTo(path: string): Promise<void> {
   await runWithViewTransition(() => router.push(path));
@@ -244,6 +307,31 @@ async function onTabKeydown(event: KeyboardEvent, current: DashboardTab): Promis
             Equivalente BCV: {{ deudaTotalVes }} VES
           </template>
           <template v-else>Equivalente BCV: Pendiente tasa oficial</template>
+        </p>
+
+        <div v-if="activeReceipt" class="hero-solvency__pdf-actions">
+          <button
+            id="btn-descargar-recibo-pdf"
+            type="button"
+            class="hero-solvency__cta"
+            :disabled="pdfBusy || financeStore.isLoading"
+            @click="handleDownloadActiveReceiptPdf"
+          >
+            Descargar PDF
+          </button>
+          <button
+            id="btn-reenviar-recibo-pdf"
+            type="button"
+            class="hero-solvency__cta"
+            :disabled="pdfBusy || financeStore.isLoading"
+            @click="handleResendActiveReceiptPdf"
+          >
+            Reenviar PDF por Correo
+          </button>
+        </div>
+
+        <p v-if="pdfFeedback" id="pdf-action-feedback" role="status" class="dashboard-feedback">
+          {{ pdfFeedback }}
         </p>
       </article>
     </section>
@@ -516,6 +604,24 @@ async function onTabKeydown(event: KeyboardEvent, current: DashboardTab): Promis
   background-color: var(--brand-600);
   border-color: var(--brand-600);
   color: var(--text-on-accent);
+}
+
+.hero-solvency__pdf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.dashboard-feedback {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok-text);
+  font-size: 0.85rem;
+  font-weight: 600;
 }
 
 .summary-card__title {

@@ -26,6 +26,7 @@ from src.finanzas import (
     generar_firma_pase_qr,
 )
 from src.models import ContratoOcupacion, PaqueteRecibido, PaseVisita, Unidad, Usuario
+from src.realtime_pubsub import RealtimeEvent, publish_realtime_event, resolve_condominio_id
 from src.redis_client import (
     burn_qr_nonce,
     get_redis_client,
@@ -378,6 +379,16 @@ async def verificar_pase_qr_en_garita(
     await db.refresh(pase)
 
     unidad = await _obtener_unidad_o_404(db, pase.unidad_id)
+    await publish_realtime_event(
+        redis_conn,
+        RealtimeEvent(
+            tipo="PASE_QR",
+            condominio_id=resolve_condominio_id(unidad, usuario),
+            unidad_id=unidad.id,
+            titulo=f"Ingreso autorizado — {pase.nombre_visitante}",
+            detalle=f"Pase QR validado en garita para Unidad {unidad.identificador}.",
+        ),
+    )
     return VerificarPaseQRResponse(
         autorizado=True,
         pase_id=pase.id,
@@ -482,6 +493,16 @@ async def registrar_paquete_en_garita(
     await db.refresh(paquete)
 
     await _notificar_paquete_unidad(db, redis_conn, unidad, paquete)
+    await publish_realtime_event(
+        redis_conn,
+        RealtimeEvent(
+            tipo="PAQUETE",
+            condominio_id=resolve_condominio_id(unidad, usuario),
+            unidad_id=unidad.id,
+            titulo=f"Paquete recibido — Unidad {unidad.identificador}",
+            detalle=f"{paquete.empresa_envio}: {paquete.descripcion}",
+        ),
+    )
     return _serializar_paquete(paquete, unidad.identificador)
 
 
@@ -523,6 +544,7 @@ async def confirmar_entrega_paquete(
     paquete_id: int,
     db: AsyncSession = Depends(get_db),
     usuario: Usuario = Depends(get_current_user),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
 ) -> PaqueteResponse:
     """Marca un paquete como ENTREGADO registrando fecha y usuario que retira o confirma."""
     verificar_usuario_activo(usuario)
@@ -551,4 +573,14 @@ async def confirmar_entrega_paquete(
     await db.commit()
     await db.refresh(paquete)
     unidad = await _obtener_unidad_o_404(db, paquete.unidad_id)
+    await publish_realtime_event(
+        redis_conn,
+        RealtimeEvent(
+            tipo="PAQUETE",
+            condominio_id=resolve_condominio_id(unidad, usuario),
+            unidad_id=unidad.id,
+            titulo=f"Paquete entregado — Unidad {unidad.identificador}",
+            detalle=f"Entrega confirmada: {paquete.descripcion}",
+        ),
+    )
     return _serializar_paquete(paquete, unidad.identificador)

@@ -51,6 +51,7 @@ services:
       DATABASE_URL: 'sqlite+aiosqlite:////tmp/qa_api.db'
       REDIS_URL: 'redis://redis:6379/0'
       APP_ENV: 'qa_test'
+      ALLOWED_ORIGINS: 'http://localhost:8080,http://localhost:5173,http://api:8000'
       METRICS_AUTH_TOKEN: 'fake-qa-metrics-token-11x'
       BOOTSTRAP_ADMIN_CORREO: 'presidente.bootstrap@condominio.test'
       BOOTSTRAP_ADMIN_PASSWORD: '${BOOTSTRAP_ADMIN_PASSWORD:-fake-qa-bootstrap-123456!}'

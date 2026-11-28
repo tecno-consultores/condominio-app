@@ -415,4 +415,75 @@ describe('Guardias de Navegación Vue Router (router/index.ts)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('aplica /recuperar-clave con allowAuthenticated y obliga /cambiar-clave-obligatorio cuando debe_cambiar_password=true', async () => {
+    const authStore = useAuthStore();
+    const router = buildAppRouter(true);
+
+    // Usuario no autenticado puede abrir /recuperar-clave
+    await router.push('/recuperar-clave');
+    expect(router.currentRoute.value.path).toBe('/recuperar-clave');
+
+    // Usuario activo con debe_cambiar_password=true también puede abrir /recuperar-clave
+    authStore.setProfileForTesting({
+      id: 7,
+      nombre: 'Temporal',
+      cedula: 'V-7',
+      correo: 'temp@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'INQUILINO',
+      debe_cambiar_password: true,
+    });
+    await router.push('/recuperar-clave');
+    expect(router.currentRoute.value.path).toBe('/recuperar-clave');
+
+    // Pero al intentar ir a /dashboard o /accesos/pases queda retenido en /cambiar-clave-obligatorio
+    await router.push('/dashboard');
+    expect(router.currentRoute.value.path).toBe('/cambiar-clave-obligatorio');
+    await router.push('/accesos/pases');
+    expect(router.currentRoute.value.path).toBe('/cambiar-clave-obligatorio');
+
+    // evaluateNavigationGuard directo para public/ghostOnly con mustChangePassword=true
+    expect(
+      evaluateNavigationGuard(
+        { meta: { public: true } },
+        {
+          isAuthenticated: true,
+          isGhostUser: false,
+          isActiveUser: true,
+          userRole: 'INQUILINO',
+          mustChangePassword: true,
+        },
+      ),
+    ).toBe('/cambiar-clave-obligatorio');
+    expect(
+      evaluateNavigationGuard(
+        { meta: { ghostOnly: true } },
+        {
+          isAuthenticated: true,
+          isGhostUser: false,
+          isActiveUser: true,
+          userRole: 'INQUILINO',
+          mustChangePassword: true,
+        },
+      ),
+    ).toBe('/cambiar-clave-obligatorio');
+
+    // Tras cambiar la clave, /cambiar-clave-obligatorio redirige a /dashboard
+    authStore.setProfileForTesting({
+      id: 7,
+      nombre: 'Temporal',
+      cedula: 'V-7',
+      correo: 'temp@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'INQUILINO',
+      debe_cambiar_password: false,
+    });
+    await router.push('/incidencias');
+    expect(router.currentRoute.value.path).toBe('/incidencias');
+    await router.push('/cambiar-clave-obligatorio');
+    expect(router.currentRoute.value.path).toBe('/dashboard');
+  });
 });

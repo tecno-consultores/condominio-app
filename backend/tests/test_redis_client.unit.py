@@ -17,11 +17,12 @@ import redis.asyncio as aioredis
 from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from src import redis_client, redis_idempotency
+from src import redis_client, redis_idempotency, redis_reset_tokens
 from src.redis_client import (
     LOGIN_ACCOUNT_MAX_ATTEMPTS,
     LOGIN_MAX_ATTEMPTS,
     MAX_LOCAL_SECURITY_ENTRIES,
+    PWD_RESET_TTL_SECONDS,
     IdempotencyResponsePayload,
     IdempotencySlotResult,
     __all__ as redis_exports,
@@ -30,14 +31,21 @@ from src.redis_client import (
     _local_idempotency_records,
     acquire_idempotency_slot,
     build_idempotency_key,
+    build_password_reset_key,
     build_qr_nonce_key,
     build_scoped_idempotency_key,
+    build_user_session_epoch_key,
+    bump_user_session_epoch,
     burn_qr_nonce,
     check_and_set_idempotency_key,
     clear_login_failures,
     clear_user_session_revocation,
+    consume_password_reset_token,
+    create_password_reset_token,
     get_redis_client,
     get_refresh_token_from_grace_period,
+    get_user_session_epoch,
+    hash_password_reset_token,
     is_login_locked_out,
     is_qr_nonce_burned,
     is_session_id_revoked,
@@ -112,12 +120,19 @@ class _FakeAsyncRedis:
                 deleted += 1
         return deleted
 
+    async def getdel(self, key: str) -> Any:
+        self._purge_if_expired(key)
+        entry = self.kv.pop(key, None)
+        return entry[0] if entry is not None else None
+
     async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
         self.eval_calls.append((script, numkeys, keys_and_args))
         if self.eval_return_override is not _UNSET:
             return self.eval_return_override
         assert numkeys == 1
         key = str(keys_and_args[0])
+        if len(keys_and_args) == 1:
+            return await self.getdel(key)
         ttl = int(keys_and_args[1])
         self._purge_if_expired(key)
         entry = self.kv.get(key)
@@ -131,6 +146,9 @@ class _FailingAsyncRedis:
     """Inyector de fallos de red Redis/KeyDB para validar fallback local vs Fail-Closed."""
 
     async def get(self, _key: str) -> str | None:
+        raise RedisConnectionError("KeyDB no alcanzable")
+
+    async def getdel(self, _key: str) -> str | None:
         raise RedisConnectionError("KeyDB no alcanzable")
 
     async def set(self, _key: str, _value: str, *, nx: bool = False, ex: int | None = None) -> bool:
@@ -150,6 +168,7 @@ def _instalar_reloj_falso(monkeypatch: pytest.MonkeyPatch, initial: float = 1000
     fake_time = SimpleNamespace(monotonic=lambda: clock[0])
     monkeypatch.setattr(redis_client, "time", fake_time)
     monkeypatch.setattr(redis_idempotency, "time", fake_time)
+    monkeypatch.setattr(redis_reset_tokens, "time", fake_time)
     return clock
 
 
@@ -167,7 +186,7 @@ def _aislar_estado_redis() -> Generator[None]:
 
 async def test_exports_y_singleton_get_redis_client() -> None:
     """Valida __all__, inicialización perezosa singleton y reinicio limpio del cliente."""
-    assert len(redis_exports) == 30
+    assert len(redis_exports) == 38
     for symbol in redis_exports:
         assert hasattr(redis_client, symbol)
 
@@ -828,9 +847,109 @@ async def test_politica_fail_closed_503_en_produccion(monkeypatch: pytest.Monkey
         rotate_refresh_token_with_grace_period(failing, "fam", "tok"),
         get_refresh_token_from_grace_period(None, "fam"),
         get_refresh_token_from_grace_period(failing, "fam"),
+        create_password_reset_token(None, 1),
+        create_password_reset_token(failing, 1),
+        consume_password_reset_token(None, "dummy-reset-token-123456"),
+        consume_password_reset_token(failing, "dummy-reset-token-123456"),
+        bump_user_session_epoch(None, 1),
+        bump_user_session_epoch(failing, 1),
+        get_user_session_epoch(None, 1),
+        get_user_session_epoch(failing, 1),
     ]
     for coro in calls:
         with pytest.raises(HTTPException) as exc:
             await coro
         assert exc.value.status_code == 503
         assert exc.value.detail == _DETAIL_KEYDB_503
+
+
+async def test_password_reset_token_unico_uso_y_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifica generación >= 256 bits, TTL <= 900s, consumo atómico único uso y expiración."""
+    clock = _instalar_reloj_falso(monkeypatch, initial=2000.0)
+    fake = _FakeAsyncRedis()
+    fake_client = cast(aioredis.Redis, fake)
+
+    raw_tok = await create_password_reset_token(fake_client, 42, ttl_seconds=3600)
+    assert len(raw_tok) >= 40
+    expected_key = build_password_reset_key(hash_password_reset_token(raw_tok))
+    assert fake.set_calls[-1] == (expected_key, "42", False, PWD_RESET_TTL_SECONDS)
+
+    assert await consume_password_reset_token(fake_client, raw_tok) == 42
+    assert await consume_password_reset_token(fake_client, raw_tok) is None
+    assert await consume_password_reset_token(fake_client, "   ") is None
+
+    # Fallback local en memoria con expiración por TTL y límite <= 900s
+    local_tok = await create_password_reset_token(None, 7, ttl_seconds=300)
+    clock[0] += 301.0
+    assert await consume_password_reset_token(None, local_tok) is None
+
+
+async def test_session_epoch_monotonico_redis_y_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida incremento monotónico del epoch de sesión en Redis, fallback local, límites TTL y Lua."""
+    clock = _instalar_reloj_falso(monkeypatch, initial=5000.0)
+    assert PWD_RESET_TTL_SECONDS == 900
+    assert redis_reset_tokens.DEFAULT_SESSION_EPOCH_TTL_SECONDS == 7 * 86_400
+    assert build_password_reset_key("abc") == "pwd_reset:abc"
+    assert hash_password_reset_token("  tok-123  ") == hash_password_reset_token("tok-123")
+    assert redis_reset_tokens._parse_positive_int(True) is None
+    assert redis_reset_tokens._parse_positive_int(None) is None
+    assert redis_reset_tokens._parse_positive_int(0) is None
+    assert redis_reset_tokens._parse_positive_int(-5) is None
+    assert redis_reset_tokens._parse_positive_int("abc") is None
+    assert redis_reset_tokens._parse_positive_int("7") == 7
+
+    fake = _FakeAsyncRedis()
+    fake_client = cast(aioredis.Redis, fake)
+    assert build_user_session_epoch_key(9) == "user_session_epoch:9"
+    assert await get_user_session_epoch(fake_client, 9) == 0
+    assert await bump_user_session_epoch(fake_client, 9) == 1
+    assert await bump_user_session_epoch(fake_client, 9) == 2
+    assert await get_user_session_epoch(fake_client, 9) == 2
+
+    # Cliente sin getdel usa script Lua _LUA_GETDEL y TTL mínimo de 1s
+    class _EvalOnlyRedis:
+        def __init__(self) -> None:
+            self.kv: dict[str, str] = {}
+            self.ttls: list[int] = []
+            self.eval_calls: list[tuple[Any, ...]] = []
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            self.kv[key] = value
+            if ex is not None:
+                self.ttls.append(ex)
+            return True
+
+        async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+            self.eval_calls.append((script, numkeys, *args))
+            return self.kv.pop(str(args[0]), None)
+
+    eval_only = _EvalOnlyRedis()
+    tok_min = await create_password_reset_token(cast(aioredis.Redis, eval_only), 33, ttl_seconds=0)
+    assert eval_only.ttls[-1] == 1
+    assert await consume_password_reset_token(cast(aioredis.Redis, eval_only), tok_min) == 33
+    assert eval_only.eval_calls[-1][0] == redis_reset_tokens._LUA_GETDEL
+    assert eval_only.eval_calls[-1][1] == 1
+
+    # Fallback local: incremento, lectura con expiración y purga de capacidad
+    assert await get_user_session_epoch(None, 12) == 0
+    assert await bump_user_session_epoch(None, 12, ttl_seconds=60) == 1
+    assert await bump_user_session_epoch(None, 12, ttl_seconds=60) == 2
+    assert await get_user_session_epoch(None, 12) == 2
+    clock[0] += 61.0
+    assert await get_user_session_epoch(None, 12) == 0
+    assert 12 not in redis_reset_tokens._local_user_session_epochs
+
+    # Evicción por capacidad máxima en _store_local_int_ttl y no-op en producción
+    local_map: dict[str, tuple[int, float]] = {
+        f"k{i}": (i + 1, clock[0] + 10.0 + i) for i in range(MAX_LOCAL_SECURITY_ENTRIES)
+    }
+    redis_reset_tokens._store_local_int_ttl(local_map, "extra", 99, 50)
+    assert "k0" not in local_map and "extra" in local_map
+    assert redis_reset_tokens._pop_local_int_ttl(local_map, "extra") == 99
+
+    monkeypatch.setenv("APP_ENV", "production")
+    redis_reset_tokens._store_local_int_ttl(local_map, "blocked", 5, 50)
+    assert "blocked" not in local_map
+    assert redis_reset_tokens._pop_local_int_ttl(local_map, "k1") is None
+    assert redis_reset_tokens._read_local_int_ttl(local_map, "k1") == 0
+    monkeypatch.setenv("APP_ENV", "development")

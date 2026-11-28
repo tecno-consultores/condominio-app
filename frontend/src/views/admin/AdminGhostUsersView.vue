@@ -6,6 +6,8 @@ import { onMounted, reactive, ref } from 'vue';
 import EmptyStateCard from '../../components/common/EmptyStateCard.vue';
 import SkeletonCard from '../../components/common/SkeletonCard.vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
+import { useIdempotency } from '../../composables/useIdempotency';
+import type { UsuarioPerfil } from '../../stores/authStore';
 import {
   useOperationsStore,
   type RolResidente,
@@ -13,6 +15,7 @@ import {
 } from '../../stores/operationsStore';
 
 const operationsStore = useOperationsStore();
+const { currentKey, rotateKey } = useIdempotency();
 
 interface PendingRowConfig {
   unidad_id: number;
@@ -23,8 +26,19 @@ interface PendingRowConfig {
 
 const rowConfigs = reactive<Record<number, PendingRowConfig>>({});
 const successBanner = ref<string | null>(null);
+const activeResetUserId = ref<number | null>(null);
+const tempPasswordInputs = reactive<Record<number, string>>({});
+const tempResetSuccess = ref<string | null>(null);
+const tempResetError = ref<string | null>(null);
 
-const { isRefreshing, triggerRefresh } = useDualRefresh(() => operationsStore.fetchAdminData());
+async function loadUsersAdminData(): Promise<void> {
+  await Promise.allSettled([
+    operationsStore.fetchAdminData(),
+    operationsStore.fetchUsuariosActivos(),
+  ]);
+}
+
+const { isRefreshing, triggerRefresh } = useDualRefresh(loadUsersAdminData);
 
 function getRowConfig(userId: number): PendingRowConfig {
   if (!rowConfigs[userId]) {
@@ -52,8 +66,39 @@ function handleOcupanteChange(userId: number): void {
 }
 
 onMounted(() => {
-  void operationsStore.fetchAdminData();
+  void loadUsersAdminData();
 });
+
+function openTempReset(userId: number): void {
+  tempResetError.value = null;
+  tempResetSuccess.value = null;
+  activeResetUserId.value = activeResetUserId.value === userId ? null : userId;
+  if (tempPasswordInputs[userId] === undefined) {
+    tempPasswordInputs[userId] = '';
+  }
+}
+
+async function handleConfirmTempReset(user: UsuarioPerfil): Promise<void> {
+  tempResetError.value = null;
+  tempResetSuccess.value = null;
+
+  const tempPassword = String(tempPasswordInputs[user.id] ?? '');
+  if (tempPassword.length < 8 || tempPassword.length > 128) {
+    tempResetError.value = 'La contraseña temporal debe tener entre 8 y 128 caracteres.';
+    return;
+  }
+
+  try {
+    await operationsStore.resetPasswordTemporal(user.id, tempPassword, currentKey.value);
+    rotateKey();
+    tempPasswordInputs[user.id] = '';
+    activeResetUserId.value = null;
+    tempResetSuccess.value = `Contraseña temporal asignada para ${user.nombre}. Deberá cambiarla al iniciar sesión.`;
+  } catch {
+    tempResetError.value =
+      operationsStore.errorMessage || 'No se pudo asignar la contraseña temporal.';
+  }
+}
 
 async function handleActivateGhost(userId: number): Promise<void> {
   successBanner.value = null;
@@ -229,6 +274,89 @@ async function handleActivateGhost(userId: number): Promise<void> {
         </div>
       </article>
     </div>
+
+    <section id="active-users-section" class="active-users" aria-labelledby="active-users-heading">
+      <div class="active-users__header">
+        <h2 id="active-users-heading" class="active-users__title">
+          Residentes Activos — Contraseña Temporal
+        </h2>
+        <p class="ghost-users__subtitle">
+          Asigne una contraseña temporal de un solo uso y revoque sesiones activas del residente.
+        </p>
+      </div>
+
+      <div
+        v-if="tempResetError"
+        id="temp-reset-error-banner"
+        class="ghost-users__alert ghost-users__alert--danger"
+        role="alert"
+      >
+        {{ tempResetError }}
+      </div>
+
+      <div
+        v-if="tempResetSuccess"
+        id="temp-reset-success-banner"
+        class="ghost-users__alert ghost-users__alert--success"
+        role="status"
+      >
+        {{ tempResetSuccess }}
+      </div>
+
+      <div v-if="operationsStore.data.usuariosActivos.length > 0" class="ghost-users__list">
+        <article
+          v-for="user in operationsStore.data.usuariosActivos"
+          :key="`active-${user.id}`"
+          :data-testid="`active-user-card-${user.id}`"
+          class="ghost-users__card"
+        >
+          <div class="active-users__row">
+            <div class="ghost-users__info">
+              <h3 class="ghost-users__name">{{ user.nombre }}</h3>
+              <p class="ghost-users__meta">
+                Rol: <strong>{{ user.rol }}</strong> · Cédula: {{ user.cedula }} · Correo:
+                {{ user.correo }}
+              </p>
+            </div>
+
+            <button
+              :id="`btn-temp-reset-${user.id}`"
+              :data-testid="`btn-temp-reset-${user.id}`"
+              type="button"
+              class="ghost-users__btn ghost-users__btn--secondary"
+              @click="openTempReset(user.id)"
+            >
+              Clave de acceso provisional
+            </button>
+          </div>
+
+          <div v-if="activeResetUserId === user.id" class="active-users__temp-form">
+            <label :for="`input-temp-password-${user.id}`" class="ghost-users__label">
+              Contraseña temporal
+              <input
+                :id="`input-temp-password-${user.id}`"
+                v-model="tempPasswordInputs[user.id]"
+                type="password"
+                autocomplete="new-password"
+                minlength="8"
+                maxlength="128"
+                class="ghost-users__input"
+              />
+            </label>
+
+            <button
+              :id="`btn-confirm-temp-reset-${user.id}`"
+              type="button"
+              class="ghost-users__btn"
+              :disabled="operationsStore.isLoading"
+              @click="handleConfirmTempReset(user)"
+            >
+              Confirmar clave temporal
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -370,5 +498,54 @@ async function handleActivateGhost(userId: number): Promise<void> {
   font-weight: 700;
   font-size: 0.85rem;
   cursor: pointer;
+}
+
+.ghost-users__btn--secondary {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-control);
+  color: var(--text-primary);
+}
+
+.ghost-users__input {
+  min-block-size: 2.75rem;
+  min-inline-size: 14rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+}
+
+.active-users {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.active-users__title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.active-users__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.active-users__temp-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--border-subtle);
 }
 </style>

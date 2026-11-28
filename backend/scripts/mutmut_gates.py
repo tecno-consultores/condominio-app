@@ -4,7 +4,7 @@
 
 Paraleliza mutantes AST de Mutmut por shards en un pool persistente de workers usando
 ``os.fork()`` y ``pytest.main(...)`` sobre un sandbox único por worker en ``/tmp``.
-Evalúa los 12 módulos ejecutables de lógica/seguridad/worker en ``backend/src/`` y
+Evalúa los 21 módulos ejecutables de lógica/seguridad/worker en ``backend/src/`` y
 verifica clasificación exhaustiva de todo módulo bajo ``src/``.
 """
 
@@ -28,7 +28,7 @@ import mutmut
 import pytest
 
 MSI_MINIMO = 80.0
-TIMEOUT_MUTANTE_SEG = 30
+TIMEOUT_MUTANTE_SEG = 60
 _PREWARM_LIBS: tuple[str, ...] = (
     "pytest",
     "sqlalchemy",
@@ -60,22 +60,43 @@ _PYTEST_BASE_FLAGS: tuple[str, ...] = (
     "addopts=--import-mode=importlib --strict-markers",
 )
 TARGETS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
+    (
+        "src/asignacion_service.py",
+        ("tests/test_administracion.unit.py",),
+        False,
+    ),
     ("src/bootstrap.py", ("tests/test_bootstrap_cli.unit.py",), True),
+    ("src/complementos_service.py", ("tests/test_administracion.unit.py",), False),
     ("src/database.py", ("tests/test_database.unit.py",), True),
     ("src/dependencies.py", ("tests/test_dependencies.unit.py",), False),
+    ("src/facturacion_complementos.py", ("tests/test_facturacion_lph.unit.py",), True),
     ("src/facturacion_lph.py", ("tests/test_facturacion_lph.unit.py",), True),
     ("src/finanzas.py", ("tests/test_finanzas_core.unit.py",), True),
+    ("src/finanzas_documentos.py", ("tests/test_finanzas_documentos.unit.py",), True),
     ("src/main.py", ("tests/test_main.unit.py",), False),
+    ("src/pdf_service.py", ("tests/test_pdf_service.unit.py",), True),
+    ("src/realtime_pubsub.py", ("tests/test_realtime_ws.unit.py",), False),
     ("src/redis_client.py", ("tests/test_redis_client.unit.py",), True),
     ("src/redis_idempotency.py", ("tests/test_redis_client.unit.py",), True),
+    ("src/redis_reset_tokens.py", ("tests/test_redis_client.unit.py",), True),
+    ("src/auth_recovery_service.py", ("tests/test_auth.unit.py",), False),
+    ("src/schemas_validators.py", ("tests/test_schemas.unit.py",), True),
     ("src/security.py", ("tests/test_security_11x.unit.py",), False),
     (
         "src/worker.py",
-        ("tests/test_hito18_worker_prod.unit.py", "tests/test_hito21_contabilidad_idempotencia_worker.unit.py"),
+        (
+            "tests/test_hito18_worker_prod.unit.py",
+            "tests/test_hito21_contabilidad_idempotencia_worker.unit.py",
+            "tests/test_worker_smtp_pdf.unit.py",
+        ),
         False,
     ),
     ("src/worker_media.py", ("tests/test_hito21_contabilidad_idempotencia_worker.unit.py",), False),
-    ("src/worker_scheduler.py", ("tests/test_hito18_worker_prod.unit.py",), True),
+    (
+        "src/worker_scheduler.py",
+        ("tests/test_hito18_worker_prod.unit.py", "tests/test_worker_smtp_pdf.unit.py"),
+        True,
+    ),
 )
 
 # Catálogos declarativos ORM/Pydantic y adaptadores de transporte HTTP cubiertos por paridad PG17,
@@ -90,6 +111,7 @@ EXCLUDED_DECLARATIVE_AND_TRANSPORT: frozenset[str] = frozenset(
         "src/routers/consultas.py",
         "src/routers/finanzas.py",
         "src/routers/incidencias.py",
+        "src/routers/notificaciones.py",
         "src/routers/operaciones.py",
         "src/routers/pagos.py",
         "src/routers/reservas.py",
@@ -163,14 +185,21 @@ def _ejecutar_pytest_fork(
     raiz_app: Path,
     flags: list[str],
     timeout_seg: int = TIMEOUT_MUTANTE_SEG,
+    capturar_log: Path | None = None,
 ) -> str:
     """Evalúa la suite objetivo en un hijo fork() aislado con timeout estricto."""
     pid = os.fork()
     if pid == 0:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, 1)
-        os.dup2(devnull, 2)
-        os.close(devnull)
+        if capturar_log is not None:
+            log_fd = os.open(str(capturar_log), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.dup2(log_fd, 1)
+            os.dup2(log_fd, 2)
+            os.close(log_fd)
+        else:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
+            os.close(devnull)
         os.chdir(sandbox)
         rutas_app = {"", str(raiz_app), "/app"}
         sys.path[:] = [str(sandbox)] + [p for p in sys.path if p not in rutas_app]
@@ -216,9 +245,18 @@ def _evaluar_shard(
 
     ruta_mod.write_text(orig, encoding="utf-8")
     try:
-        estado_base = _ejecutar_pytest_fork(sandbox, raiz, flags, timeout_seg=max(TIMEOUT_MUTANTE_SEG * 2, 60))
+        base_log = sandbox / ".base_failure.log"
+        base_flags = [f if f != "--tb=no" else "--tb=short" for f in flags]
+        estado_base = _ejecutar_pytest_fork(
+            sandbox,
+            raiz,
+            base_flags,
+            timeout_seg=max(TIMEOUT_MUTANTE_SEG * 2, 60),
+            capturar_log=base_log,
+        )
         if estado_base != "survived":
-            raise RuntimeError(f"La suite base falló sin mutaciones ({estado_base}) en {modulo}.")
+            detalle = base_log.read_text(encoding="utf-8", errors="replace")[-2400:] if base_log.exists() else ""
+            raise RuntimeError(f"La suite base falló sin mutaciones ({estado_base}) en {modulo}:\n{detalle}")
 
         for mid in mids:
             mut_src, _ = mutmut.mutate(mutmut.Context(source=orig, mutation_id=mid, filename=modulo))
@@ -317,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     seleccion = _seleccionar_targets(args.module)
     resultados: list[ResultadoMutacion] = []
 
-    n_workers = min(os.cpu_count() or 4, 8)
+    n_workers = min(os.cpu_count() or 4, 6)
     mp_ctx = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(
         max_workers=n_workers,

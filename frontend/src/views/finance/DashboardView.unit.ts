@@ -160,5 +160,166 @@ describe('DashboardView.vue', () => {
     expect(wrapper.text()).toContain('Equivalente BCV: Pendiente tasa oficial');
     await wrapper.find('#btn-hero-solvencia').trigger('click');
     expect(pushMock).toHaveBeenCalledWith('/finanzas/solvencia');
+
+    // Cambio reactivo de unidad activa dispara refresco financiero del dashboard
+    const authStore = useAuthStore();
+    const financeStore = useFinanceStore();
+    authStore.setProfileForTesting({
+      id: 1,
+      nombre: 'Ana',
+      cedula: 'V-1',
+      correo: 'ana@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 1,
+    });
+    await flushPromises();
+    const dashSpy = vi.spyOn(financeStore, 'fetchDashboardData').mockResolvedValue();
+    authStore.data = { ...authStore.data!, unidad_activa_id: 2 };
+    await flushPromises();
+    expect(dashSpy).toHaveBeenCalledOnce();
+  });
+
+  it('selecciona el recibo de la unidad activa y permite descargar o reenviar su PDF por correo', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 1,
+      nombre: 'Ana Multi',
+      cedula: 'V-1',
+      correo: 'ana@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 2,
+    });
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/finanzas/resumen') {
+        return {
+          deuda_total_usd: '50.00',
+          total_egresos_usd: '100.00',
+          gastos_por_categoria: {},
+          estado_cobranza: [
+            {
+              recibo_id: 1,
+              unidad_id: 1,
+              periodo: '2026-10',
+              estado: 'PENDIENTE',
+              saldo_usd: '50.00',
+            },
+            {
+              recibo_id: 2,
+              unidad_id: 2,
+              periodo: '2026-10',
+              estado: 'PENDIENTE',
+              saldo_usd: '50.00',
+            },
+          ],
+        };
+      }
+      return [];
+    });
+
+    const financeStore = useFinanceStore();
+    const downloadSpy = vi
+      .spyOn(financeStore, 'descargarReciboPdf')
+      .mockResolvedValue({ filename: 'recibo_2_PRELIMINAR.pdf', size: 128 });
+    const resendSpy = vi.spyOn(financeStore, 'reenviarReciboPdf').mockResolvedValue({
+      mensaje: 'Recibo encolado para envío por correo SMTP.',
+      estado: 'ENCOLADO',
+    });
+
+    const wrapper = mount(DashboardView);
+    await flushPromises();
+
+    await wrapper.find('#btn-descargar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(downloadSpy).toHaveBeenCalledWith(2);
+    expect(wrapper.find('#pdf-action-feedback').text()).toContain('descargado');
+
+    await wrapper.find('#btn-reenviar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(resendSpy).toHaveBeenCalledWith(2);
+    expect(wrapper.find('#pdf-action-feedback').text().toLowerCase()).toContain('correo');
+
+    // Error al reenviar muestra #dashboard-error-banner
+    resendSpy.mockImplementationOnce(async () => {
+      financeStore.errorMessage = 'Fallo SMTP simulado';
+      throw new ApiError(503, 'Fallo SMTP simulado');
+    });
+    await wrapper.find('#btn-reenviar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#dashboard-error-banner').text()).toContain('Fallo SMTP simulado');
+
+    // Error al descargar también se captura limpiamente
+    downloadSpy.mockRejectedValueOnce(new ApiError(403, 'Sin acceso'));
+    await wrapper.find('#btn-descargar-recibo-pdf').trigger('click');
+    await flushPromises();
+
+    // Si estado_cobranza queda vacío, no se renderizan los botones
+    financeStore.data.resumen = {
+      deuda_total_usd: '0.00',
+      total_egresos_usd: '0.00',
+      gastos_por_categoria: {},
+      estado_cobranza: [],
+    };
+    await flushPromises();
+    expect(wrapper.find('#btn-descargar-recibo-pdf').exists()).toBe(false);
+    expect(wrapper.find('#btn-reenviar-recibo-pdf').exists()).toBe(false);
+  });
+
+  it('bloquea doble clic simultáneo en descarga y reenvío PDF del recibo activo', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/finanzas/resumen') {
+        return {
+          deuda_total_usd: '50.00',
+          total_egresos_usd: '100.00',
+          gastos_por_categoria: {},
+          estado_cobranza: [
+            {
+              recibo_id: 2,
+              unidad_id: 1,
+              periodo: '2026-10',
+              estado: 'PENDIENTE',
+              saldo_usd: '50.00',
+            },
+          ],
+        };
+      }
+      return [];
+    });
+
+    const financeStore = useFinanceStore();
+    let resolveDownload!: (res: { filename: string; size: number }) => void;
+    const downloadSpy = vi.spyOn(financeStore, 'descargarReciboPdf').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+
+    let resolveResend!: (res: { mensaje: string; estado: string }) => void;
+    const resendSpy = vi.spyOn(financeStore, 'reenviarReciboPdf').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveResend = resolve;
+        }),
+    );
+
+    const wrapper = mount(DashboardView);
+    await flushPromises();
+
+    const dlBtn = wrapper.find('#btn-descargar-recibo-pdf');
+    await Promise.all([dlBtn.trigger('click'), dlBtn.trigger('click')]);
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    resolveDownload({ filename: 'recibo_2.pdf', size: 120 });
+    await flushPromises();
+
+    const rsBtn = wrapper.find('#btn-reenviar-recibo-pdf');
+    await Promise.all([rsBtn.trigger('click'), rsBtn.trigger('click')]);
+    expect(resendSpy).toHaveBeenCalledTimes(1);
+    resolveResend({ mensaje: 'Recibo enviado por correo.', estado: 'ENCOLADO' });
+    await flushPromises();
   });
 });

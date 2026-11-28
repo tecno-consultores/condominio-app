@@ -1066,4 +1066,135 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
     expect(res404).toEqual([u1Upd, u2]);
     expect(store.isStale).toBe(false);
   });
+
+  it('gestiona usuarios activos, reset temporal y CRUD completo de estacionamientos y maleteros', async () => {
+    const store = useOperationsStore();
+    const getSpy = vi.spyOn(apiClient, 'get');
+    const postSpy = vi.spyOn(apiClient, 'post');
+    const putSpy = vi.spyOn(apiClient, 'put');
+    const delSpy = vi.spyOn(apiClient, 'delete');
+
+    const activeUser = buildUsuario({ id: 109, es_activo: true, rol: 'INQUILINO' });
+    getSpy.mockResolvedValueOnce([activeUser]);
+    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser]);
+    expect(getSpy).toHaveBeenLastCalledWith('/api/usuarios/activos');
+
+    getSpy.mockRejectedValueOnce(new Error('Err activos'));
+    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser]);
+    expect(store.isStale).toBe(true);
+
+    postSpy.mockResolvedValueOnce({
+      usuario_id: 109,
+      debe_cambiar_password: true,
+      mensaje: 'Temporal asignada',
+    });
+    await store.resetPasswordTemporal(109, 'ClaveTemporal123!', 'idemp-tmp-1');
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/usuarios/109/reset-password-temporal',
+      { password_temporal: 'ClaveTemporal123!' },
+      { idempotencyKey: 'idemp-tmp-1' },
+    );
+    expect(store.data.usuariosActivos[0]?.debe_cambiar_password).toBe(true);
+
+    postSpy.mockRejectedValueOnce(new Error('403 VP'));
+    await expect(store.resetPasswordTemporal(104, 'ClaveTemporal123!')).rejects.toThrow('403 VP');
+
+    const parking = {
+      id: 1,
+      condominio_id: 1,
+      unidad_id: 1,
+      identificador_unidad: 'A-101',
+      codigo: 'E-1',
+      ubicacion: 'Sótano 1',
+      tipo: 'TECHADO',
+      alicuota_adicional: '0.5000',
+      tarifa_fija_usd: '10.00',
+      activo: true,
+    };
+    const storage = {
+      id: 2,
+      condominio_id: 1,
+      unidad_id: 1,
+      identificador_unidad: 'A-101',
+      codigo: 'M-1',
+      ubicacion: 'Mezanina',
+      alicuota_adicional: '0.2500',
+      tarifa_fija_usd: '5.00',
+      activo: true,
+    };
+
+    getSpy.mockResolvedValueOnce({ puestos_estacionamiento: [parking], maleteros: [storage] });
+    await store.fetchComplementos(1);
+    expect(getSpy).toHaveBeenLastCalledWith('/api/estructura/complementos?unidad_id=1');
+    expect(store.data.puestosEstacionamiento).toEqual([parking]);
+    expect(store.data.maleteros).toEqual([storage]);
+
+    getSpy.mockRejectedValueOnce(new Error('Err comp'));
+    const fallbackComp = await store.fetchComplementos();
+    expect(fallbackComp.puestos_estacionamiento).toHaveLength(1);
+    expect(store.isStale).toBe(true);
+
+    postSpy.mockResolvedValueOnce({ ...parking, id: 3, codigo: 'E-2' });
+    await store.crearPuestoEstacionamiento(
+      { codigo: 'E-2', ubicacion: 'Sótano 2' },
+      'idemp-park-create',
+    );
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/estructura/estacionamientos',
+      { codigo: 'E-2', ubicacion: 'Sótano 2' },
+      { idempotencyKey: 'idemp-park-create' },
+    );
+
+    putSpy.mockResolvedValueOnce({ ...parking, tarifa_fija_usd: '12.00' });
+    await store.actualizarPuestoEstacionamiento(1, { tarifa_fija_usd: '12.00' }, 'idemp-park-upd');
+    expect(putSpy).toHaveBeenLastCalledWith(
+      '/api/estructura/estacionamientos/1',
+      { tarifa_fija_usd: '12.00' },
+      { idempotencyKey: 'idemp-park-upd' },
+    );
+
+    delSpy.mockResolvedValueOnce({ deleted: true, id: 1, mensaje: 'Ok' });
+    await store.eliminarPuestoEstacionamiento(1);
+    expect(delSpy).toHaveBeenLastCalledWith('/api/estructura/estacionamientos/1');
+    expect(store.data.puestosEstacionamiento.map((p) => p.id)).toEqual([3]);
+
+    postSpy.mockRejectedValueOnce(new Error('Err park'));
+    await expect(
+      store.crearPuestoEstacionamiento({ codigo: 'E-X', ubicacion: 'X' }),
+    ).rejects.toThrow();
+    putSpy.mockRejectedValueOnce(new Error('Err park upd'));
+    await expect(
+      store.actualizarPuestoEstacionamiento(3, { tarifa_fija_usd: '1.00' }),
+    ).rejects.toThrow();
+    delSpy.mockRejectedValueOnce(new Error('Err park del'));
+    await expect(store.eliminarPuestoEstacionamiento(3)).rejects.toThrow();
+
+    postSpy.mockResolvedValueOnce({ ...storage, id: 4, codigo: 'M-2' });
+    await store.crearMaletero({ codigo: 'M-2', ubicacion: 'PB' }, 'idemp-stor-create');
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/estructura/maleteros',
+      { codigo: 'M-2', ubicacion: 'PB' },
+      { idempotencyKey: 'idemp-stor-create' },
+    );
+
+    putSpy.mockResolvedValueOnce({ ...storage, tarifa_fija_usd: '7.50' });
+    await store.actualizarMaletero(2, { tarifa_fija_usd: '7.50' }, 'idemp-stor-upd');
+    expect(putSpy).toHaveBeenLastCalledWith(
+      '/api/estructura/maleteros/2',
+      { tarifa_fija_usd: '7.50' },
+      { idempotencyKey: 'idemp-stor-upd' },
+    );
+
+    delSpy.mockResolvedValueOnce({ deleted: true, id: 2, mensaje: 'Ok' });
+    await store.eliminarMaletero(2);
+    expect(delSpy).toHaveBeenLastCalledWith('/api/estructura/maleteros/2');
+    expect(store.data.maleteros.map((m) => m.id)).toEqual([4]);
+
+    postSpy.mockRejectedValueOnce(new Error('Err stor'));
+    await expect(store.crearMaletero({ codigo: 'M-X', ubicacion: 'X' })).rejects.toThrow();
+    putSpy.mockRejectedValueOnce(new Error('Err stor upd'));
+    await expect(store.actualizarMaletero(4, { tarifa_fija_usd: '1.00' })).rejects.toThrow();
+    delSpy.mockRejectedValueOnce(new Error('Err stor del'));
+    await expect(store.eliminarMaletero(4)).rejects.toThrow();
+  });
 });

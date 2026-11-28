@@ -39,6 +39,10 @@ class Usuario(Base):
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
     es_activo: Mapped[bool] = mapped_column(Boolean, default=False)
     rol: Mapped[str] = mapped_column(String, default="FANTASMA")
+    debe_cambiar_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    unidad_activa_id: Mapped[int | None] = mapped_column(
+        ForeignKey("unidades.id", ondelete="SET NULL"), nullable=True, default=None, index=True
+    )
 
 
 class Estructura(Base):
@@ -542,3 +546,54 @@ class ReservaAreaSocial(Base):
     tarea_inspeccion_id: Mapped[int | None] = mapped_column(ForeignKey("tareas_diarias.id"), nullable=True, index=True)
     observaciones_inspeccion: Mapped[str | None] = mapped_column(Text, nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PuestoEstacionamiento(Base):
+    """Puesto de estacionamiento asignable a una unidad inmobiliaria (Hito 24)."""
+
+    __tablename__ = "puestos_estacionamiento"
+    __table_args__ = (
+        UniqueConstraint("condominio_id", "codigo", name="uq_puesto_estacionamiento_condominio_codigo"),
+        CheckConstraint("alicuota_adicional >= 0 AND alicuota_adicional <= 100", name="ck_puestos_alicuota_rango"),
+        CheckConstraint("tarifa_fija_usd IS NULL OR tarifa_fija_usd >= 0", name="ck_puestos_tarifa_no_neg"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    condominio_id: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False, index=True)
+    unidad_id: Mapped[int | None] = mapped_column(
+        ForeignKey("unidades.id", ondelete="SET NULL"), nullable=True, default=None, index=True
+    )
+    codigo: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    ubicacion: Mapped[str] = mapped_column(String(120), nullable=False)
+    tipo: Mapped[str] = mapped_column(String(30), default="TECHADO", server_default="TECHADO", nullable=False)
+    alicuota_adicional: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), default=Decimal("0.0000"), server_default="0.0000", nullable=False
+    )
+    tarifa_fija_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True, default=None)
+    activo: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class Maletero(Base):
+    """Maletero o depósito asignable a una unidad inmobiliaria (Hito 24)."""
+
+    __tablename__ = "maleteros"
+    __table_args__ = (
+        UniqueConstraint("condominio_id", "codigo", name="uq_maletero_condominio_codigo"),
+        CheckConstraint("alicuota_adicional >= 0 AND alicuota_adicional <= 100", name="ck_maleteros_alicuota_rango"),
+        CheckConstraint("tarifa_fija_usd IS NULL OR tarifa_fija_usd >= 0", name="ck_maleteros_tarifa_no_neg"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    condominio_id: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False, index=True)
+    unidad_id: Mapped[int | None] = mapped_column(
+        ForeignKey("unidades.id", ondelete="SET NULL"), nullable=True, default=None, index=True
+    )
+    codigo: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    ubicacion: Mapped[str] = mapped_column(String(120), nullable=False)
+    alicuota_adicional: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), default=Decimal("0.0000"), server_default="0.0000", nullable=False
+    )
+    tarifa_fija_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True, default=None)
+    activo: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

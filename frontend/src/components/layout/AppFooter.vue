@@ -7,7 +7,7 @@ defineProps<{
 <template>
   <footer id="app-inflow-footer" class="app-footer">
     <p class="app-footer__text">
-      Condominio App v{{ version || '1.0.0' }} — Gobernanza &amp; Transparencia Residencial (MIT)
+      Condominio App v{{ version || '1.2.0' }} — Gobernanza &amp; Transparencia Residencial (MIT)
     </p>
   </footer>
 </template>

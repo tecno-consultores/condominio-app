@@ -15,7 +15,18 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.database import Base, engine
-from src.routers import accesos, administracion, auth, consultas, finanzas, incidencias, operaciones, pagos, reservas
+from src.routers import (
+    accesos,
+    administracion,
+    auth,
+    consultas,
+    finanzas,
+    incidencias,
+    notificaciones,
+    operaciones,
+    pagos,
+    reservas,
+)
 from src.schemas import HealthResponse
 from src.security import (
     decode_token_unverified_exp,
@@ -30,7 +41,14 @@ logger = logging.getLogger(__name__)
 
 _METODOS_OPENAPI = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 _CSRF_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_CSRF_PUBLIC_PREAUTH_PATHS = frozenset({"/api/auth/login", "/api/auth/register"})
+_CSRF_PUBLIC_PREAUTH_PATHS = frozenset(
+    {
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/auth/forgot-password",
+        "/api/auth/reset-password",
+    }
+)
 _DOCS_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
 _DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset(
     {"localhost", "127.0.0.1", "::1", "api", "condominio_backend_api", "testserver", "test"}
@@ -66,7 +84,7 @@ _IS_PROD = _es_produccion()
 
 app = FastAPI(
     title="Condominio App API",
-    version="1.0.0",
+    version="1.2.0",
     lifespan=lifespan,
     docs_url=None if _IS_PROD else "/docs",
     redoc_url=None if _IS_PROD else "/redoc",
@@ -356,6 +374,7 @@ app.include_router(operaciones.router)
 app.include_router(consultas.router)
 app.include_router(accesos.router)
 app.include_router(reservas.router)
+app.include_router(notificaciones.router)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])

@@ -101,7 +101,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: condominio-app-backend:1.0.0
+    image: condominio-app-backend:1.2.0
     container_name: condominio_prod_api
     hostname: api
     restart: unless-stopped
@@ -155,7 +155,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: condominio-app-backend:1.0.0
+    image: condominio-app-backend:1.2.0
     container_name: condominio_prod_worker
     hostname: worker
     restart: unless-stopped
@@ -210,7 +210,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    image: condominio-app-frontend:1.0.0
+    image: condominio-app-frontend:1.2.0
     container_name: condominio_prod_frontend
     hostname: frontend
     restart: unless-stopped

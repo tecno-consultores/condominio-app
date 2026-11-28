@@ -22,12 +22,16 @@ from src.main import app
 from src.models import (
     AreaSocial,
     AuditoriaRecibo,
+    CertificadoSolvencia,
     ConsultaComunitaria,
     ContratoOcupacion,
     Estructura,
+    Maletero,
     OpcionConsulta,
     PagoReportado,
+    PuestoEstacionamiento,
     Recibo,
+    ReciboItem,
     ReservaAreaSocial,
     TasaCambio,
     Unidad,
@@ -35,6 +39,7 @@ from src.models import (
     VotoConsulta,
 )
 from src.redis_client import get_redis_client
+from src.routers.auth import _crear_par_tokens
 from src.security import get_password_hash
 
 
@@ -398,5 +403,281 @@ async def test_pg17_http_login_concurrencia_e_idempotencia() -> None:
         app.dependency_overrides.clear()
         if "estructura_id" in ids:
             await _limpiar_escenario_pg17(factory, ids)
+        await redis_conn.aclose()
+        await engine.dispose()
+
+
+async def _limpiar_escenario_solvencia_pg17(
+    factory: async_sessionmaker[AsyncSession],
+    ids: dict[str, int],
+) -> None:
+    """Elimina en orden estricto de FK los registros multi-condominio sembrados en PG17."""
+    async with factory() as s_clean:
+        s_clean.sync_session.info["disable_runtime_role"] = True
+        s_clean.sync_session.info["is_superadmin"] = True
+        u1 = ids.get("u1_id", 0)
+        u2 = ids.get("u2_id", 0)
+        rec_c2 = ids.get("rec_c2_id", 0)
+        if u2:
+            await s_clean.execute(text("DELETE FROM certificados_solvencia WHERE unidad_id = :u2"), {"u2": u2})
+            await s_clean.execute(text("DELETE FROM puestos_estacionamiento WHERE unidad_id = :u2"), {"u2": u2})
+            await s_clean.execute(text("DELETE FROM maleteros WHERE unidad_id = :u2"), {"u2": u2})
+            await s_clean.execute(text("DELETE FROM recibos_items WHERE recibo_id = :rid"), {"rid": rec_c2})
+            await s_clean.execute(text("DELETE FROM recibos WHERE unidad_id = :u2"), {"u2": u2})
+        for uid in (u1, u2):
+            if uid:
+                await s_clean.execute(text("DELETE FROM contratos_ocupacion WHERE unidad_id = :uid"), {"uid": uid})
+        user_ids = [v for k, v in ids.items() if k in ("tes1_id", "tes2_id") and v]
+        if user_ids:
+            await s_clean.execute(
+                text("DELETE FROM usuarios WHERE id = ANY(:uids)"),
+                {"uids": user_ids},
+            )
+        unit_ids = [v for v in (u1, u2) if v]
+        if unit_ids:
+            await s_clean.execute(text("DELETE FROM unidades WHERE id = ANY(:uids)"), {"uids": unit_ids})
+        est_ids = [v for k, v in ids.items() if k in ("e1_id", "e2_id") and v]
+        if est_ids:
+            await s_clean.execute(text("DELETE FROM estructuras WHERE id = ANY(:eids)"), {"eids": est_ids})
+        await s_clean.commit()
+
+
+@pytest.mark.asyncio
+async def test_pg17_solvencia_condominio_2_emision_verificacion_y_aislamiento() -> None:
+    """Valida emisión, verificación pública y aislamiento RLS de solvencia/desglose en condominio_id=2 sobre PG17."""
+    pg_url, redis_url = _require_pg_and_redis()
+    engine = create_async_engine(pg_url, echo=False, pool_size=10, max_overflow=10)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    redis_conn = aioredis.from_url(redis_url, decode_responses=True)
+    assert await redis_conn.ping() is True
+
+    sufijo = uuid.uuid4().hex[:8]
+    pw_hash = get_password_hash(f"Pg17Solv!{sufijo}")
+    ids: dict[str, int] = {}
+
+    try:
+        async with factory() as s:
+            s.sync_session.info["tenant_id"] = "1"
+            s.sync_session.info["is_superadmin"] = True
+
+            e1 = Estructura(condominio_id=1, nombre=f"Torre-C1-{sufijo}", tipo="TORRE")
+            e2 = Estructura(condominio_id=2, nombre=f"Torre-C2-{sufijo}", tipo="TORRE")
+            s.add_all([e1, e2])
+            await s.flush()
+
+            u1 = Unidad(
+                condominio_id=1,
+                identificador=f"C1-{sufijo[:6]}",
+                estructura_id=e1.id,
+                alicuota=Decimal("100.0000"),
+            )
+            u2 = Unidad(
+                condominio_id=2,
+                identificador=f"C2-{sufijo[:6]}",
+                estructura_id=e2.id,
+                alicuota=Decimal("100.0000"),
+            )
+            s.add_all([u1, u2])
+            await s.flush()
+
+            tes1 = Usuario(
+                condominio_id=1,
+                nombre="Tesorero C1 PG17",
+                cedula=f"V-71{sufijo[:6]}",
+                correo=f"tes1.pg17.{sufijo}@condo.test",
+                telefono="+584147100001",
+                password_hash=pw_hash,
+                es_activo=True,
+                rol="TESORERO",
+            )
+            tes2 = Usuario(
+                condominio_id=2,
+                nombre="Tesorero C2 PG17",
+                cedula=f"V-72{sufijo[:6]}",
+                correo=f"tes2.pg17.{sufijo}@condo.test",
+                telefono="+584147200002",
+                password_hash=pw_hash,
+                es_activo=True,
+                rol="TESORERO",
+            )
+            s.add_all([tes1, tes2])
+            await s.flush()
+
+            s.add_all(
+                [
+                    PuestoEstacionamiento(
+                        condominio_id=2,
+                        unidad_id=u2.id,
+                        codigo="E-C2-01",
+                        ubicacion="Sótano PG17 C2",
+                        tipo="TECHADO",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("15.00"),
+                        activo=True,
+                    ),
+                    Maletero(
+                        condominio_id=2,
+                        unidad_id=u2.id,
+                        codigo="M-C2-01",
+                        ubicacion="Nivel PG17 C2",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("5.00"),
+                        activo=True,
+                    ),
+                ]
+            )
+
+            rec_c2 = Recibo(
+                condominio_id=2,
+                unidad_id=u2.id,
+                periodo=f"208{int(sufijo[0], 16) % 9}-01",
+                monto_usd=Decimal("120.00"),
+                monto_pagado_usd=Decimal("120.00"),
+                estado="PAGADO",
+                bloqueado=True,
+            )
+            s.add(rec_c2)
+            await s.flush()
+
+            s.add(
+                ReciboItem(
+                    condominio_id=2,
+                    recibo_id=rec_c2.id,
+                    descripcion="Gasto Común PG17 C2",
+                    tipo_item="GASTO_COMUN",
+                    monto_usd=Decimal("100.00"),
+                )
+            )
+            await s.commit()
+
+            ids.update(
+                {
+                    "e1_id": e1.id,
+                    "e2_id": e2.id,
+                    "u1_id": u1.id,
+                    "u2_id": u2.id,
+                    "tes1_id": tes1.id,
+                    "tes2_id": tes2.id,
+                    "rec_c2_id": rec_c2.id,
+                }
+            )
+            u2_identificador = u2.identificador
+
+        async def _override_pg_db() -> AsyncIterator[AsyncSession]:
+            async with factory() as session:
+                session.sync_session.info.setdefault("tenant_id", "")
+                yield session
+
+        app.dependency_overrides[get_db] = _override_pg_db
+        app.dependency_overrides[get_redis_client] = lambda: redis_conn
+
+        tok1, _, csrf1 = _crear_par_tokens(tes1, sid=f"pg17-c1-{sufijo}")
+        tok2, _, csrf2 = _crear_par_tokens(tes2, sid=f"pg17-c2-{sufijo}")
+
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+                cookies={"access_token": f"Bearer {tok1}", "csrf_token": csrf1},
+            ) as client_c1,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+                cookies={"access_token": f"Bearer {tok2}", "csrf_token": csrf2},
+            ) as client_c2,
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client_pub,
+        ):
+            r_c1_desg = await client_c1.get(f"/api/finanzas/recibos/{ids['rec_c2_id']}/desglose")
+            assert r_c1_desg.status_code == 404
+
+            r_c1_solv = await client_c1.post(
+                f"/api/finanzas/solvencia/{ids['u2_id']}",
+                headers={"Idempotency-Key": str(uuid.uuid4()), "X-CSRF-Token": csrf1},
+            )
+            assert r_c1_solv.status_code == 404
+
+            r_c2_solv = await client_c2.post(
+                f"/api/finanzas/solvencia/{ids['u2_id']}",
+                headers={"Idempotency-Key": str(uuid.uuid4()), "X-CSRF-Token": csrf2},
+            )
+            assert r_c2_solv.status_code == 201
+            solv_c2 = r_c2_solv.json()
+            assert [e["codigo"] for e in solv_c2["estacionamientos"]] == ["E-C2-01"]
+            assert [m["codigo"] for m in solv_c2["maleteros"]] == ["M-C2-01"]
+
+            async with factory() as s_chk1:
+                s_chk1.sync_session.info["tenant_id"] = "1"
+                hidden = (
+                    (
+                        await s_chk1.execute(
+                            select(CertificadoSolvencia).where(CertificadoSolvencia.folio == solv_c2["folio"])
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                assert hidden is None
+
+            async with factory() as s_chk2:
+                s_chk2.sync_session.info["tenant_id"] = "2"
+                cert_c2 = (
+                    await s_chk2.execute(
+                        select(CertificadoSolvencia).where(CertificadoSolvencia.folio == solv_c2["folio"])
+                    )
+                ).scalar_one()
+                assert cert_c2.condominio_id == 2
+
+            r_pub = await client_pub.get(
+                f"/api/finanzas/solvencia/verificar/{solv_c2['folio']}?sig={solv_c2['firma_hmac']}&condominio_id=2"
+            )
+            assert r_pub.status_code == 200
+            pub_body = r_pub.json()
+            assert pub_body["valido"] is True
+            assert pub_body["vigente"] is True
+            assert pub_body["identificador_unidad"] == u2_identificador
+            assert [e["codigo"] for e in pub_body["estacionamientos"]] == ["E-C2-01"]
+            assert [m["codigo"] for m in pub_body["maleteros"]] == ["M-C2-01"]
+
+            bad_sig = "0" * len(solv_c2["firma_hmac"])
+            r_bad_sig = await client_pub.get(
+                f"/api/finanzas/solvencia/verificar/{solv_c2['folio']}?sig={bad_sig}&condominio_id=2"
+            )
+            assert r_bad_sig.status_code == 400
+
+            async with factory() as s_mora:
+                s_mora.sync_session.info["tenant_id"] = "2"
+                s_mora.add(
+                    Recibo(
+                        condominio_id=2,
+                        unidad_id=ids["u2_id"],
+                        periodo=f"208{int(sufijo[0], 16) % 9}-02",
+                        monto_usd=Decimal("50.00"),
+                        monto_pagado_usd=Decimal("0.00"),
+                        estado="PENDIENTE",
+                        bloqueado=False,
+                    )
+                )
+                await s_mora.commit()
+
+            r_mora = await client_pub.get(
+                f"/api/finanzas/solvencia/verificar/{solv_c2['folio']}?sig={solv_c2['firma_hmac']}&condominio_id=2"
+            )
+            assert r_mora.status_code == 200
+            mora_body = r_mora.json()
+            assert mora_body["valido"] is True
+            assert mora_body["vigente"] is False
+            assert Decimal(mora_body["deuda_verificada_usd"]) == Decimal("50.00")
+
+        # Verificar que una sesión fresca sigue fail-closed (tenant_id="", is_superadmin=False)
+        async for fresh_session in _override_pg_db():
+            assert fresh_session.sync_session.info.get("tenant_id") == ""
+            assert not fresh_session.sync_session.info.get("is_superadmin")
+            leaked = (await fresh_session.execute(select(CertificadoSolvencia))).scalars().all()
+            assert leaked == []
+            break
+    finally:
+        app.dependency_overrides.clear()
+        if ids:
+            await _limpiar_escenario_solvencia_pg17(factory, ids)
         await redis_conn.aclose()
         await engine.dispose()

@@ -48,6 +48,10 @@ async function onSubmit(): Promise<void> {
       await router.push('/espera-aprobacion');
       return;
     }
+    if (profile.debe_cambiar_password) {
+      await router.push('/cambiar-clave-obligatorio');
+      return;
+    }
     const redirectParam = typeof route.query?.redirect === 'string' ? route.query.redirect : null;
     const destino = isSafeRedirectUrl(redirectParam) ? (redirectParam as string) : '/dashboard';
     await router.push(destino);
@@ -140,6 +144,12 @@ async function onSubmit(): Promise<void> {
           {{ authStore.isLoading ? 'Verificando...' : 'Iniciar sesión' }}
         </button>
       </form>
+
+      <p class="auth-card__footer">
+        <router-link id="link-forgot-password" to="/recuperar-clave" class="auth-card__link">
+          ¿Olvidó su contraseña? Recuperar acceso
+        </router-link>
+      </p>
 
       <p class="auth-card__footer">
         ¿Nuevo residente en el condominio?

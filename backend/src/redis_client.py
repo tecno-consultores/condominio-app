@@ -28,11 +28,23 @@ from src.redis_idempotency import (
     store_idempotency_response,
     store_local_ttl,
 )
+from src.redis_reset_tokens import (
+    PWD_RESET_TTL_SECONDS,
+    build_password_reset_key,
+    build_user_session_epoch_key,
+    bump_user_session_epoch,
+    consume_password_reset_token,
+    create_password_reset_token,
+    get_user_session_epoch,
+    hash_password_reset_token,
+    reset_local_reset_token_state,
+)
 
 __all__ = [
     "GRACE_PERIOD_SECONDS",
     "IDEMPOTENCY_TTL_SECONDS",
     "MAX_LOCAL_SECURITY_ENTRIES",
+    "PWD_RESET_TTL_SECONDS",
     "IdempotencyResponsePayload",
     "IdempotencySlotResult",
     "_local_grace_tokens",
@@ -40,14 +52,21 @@ __all__ = [
     "_local_idempotency_records",
     "acquire_idempotency_slot",
     "build_idempotency_key",
+    "build_password_reset_key",
     "build_qr_nonce_key",
     "build_scoped_idempotency_key",
+    "build_user_session_epoch_key",
+    "bump_user_session_epoch",
     "burn_qr_nonce",
     "check_and_set_idempotency_key",
     "clear_login_failures",
     "clear_user_session_revocation",
+    "consume_password_reset_token",
+    "create_password_reset_token",
     "get_redis_client",
     "get_refresh_token_from_grace_period",
+    "get_user_session_epoch",
+    "hash_password_reset_token",
     "is_login_locked_out",
     "is_qr_nonce_burned",
     "is_session_id_revoked",
@@ -94,6 +113,7 @@ def reset_local_security_state() -> None:
     _local_burned_qrs.clear()
     _local_login_failures.clear()
     _local_used_refresh_jtis.clear()
+    reset_local_reset_token_state()
     reset_local_idempotency_state()
 
 

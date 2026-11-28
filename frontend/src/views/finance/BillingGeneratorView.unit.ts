@@ -128,11 +128,49 @@ describe('BillingGeneratorView.vue', () => {
     await flushPromises();
     expect(crearFondoSpy).toHaveBeenCalledOnce();
 
-    // Inspeccionar y cerrar desglose de recibo
+    // Inspeccionar, descargar/reenviar PDF dentro del modal y cerrar desglose de recibo
+    const pdfDownloadSpy = vi
+      .spyOn(store, 'descargarReciboPdf')
+      .mockResolvedValue({ filename: 'recibo_1_PRELIMINAR.pdf', size: 100 });
+    const pdfResendSpy = vi
+      .spyOn(store, 'reenviarReciboPdf')
+      .mockResolvedValue({ mensaje: 'Recibo enviado por correo SMTP.', estado: 'ENCOLADO' });
+
     await wrapper.find('#btn-inspect-recibo-1').trigger('click');
     await flushPromises();
     expect(desgloseSpy).toHaveBeenCalledWith(1);
     expect(wrapper.find('#modal-recibo-desglose').exists()).toBe(true);
+
+    await wrapper.find('#modal-recibo-desglose #btn-descargar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(pdfDownloadSpy).toHaveBeenCalledWith(1);
+    expect(wrapper.find('#modal-recibo-desglose #pdf-action-feedback').text()).toContain(
+      'descargado',
+    );
+
+    await wrapper.find('#modal-recibo-desglose #btn-reenviar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(pdfResendSpy).toHaveBeenCalledWith(1);
+    expect(
+      wrapper.find('#modal-recibo-desglose #pdf-action-feedback').text().toLowerCase(),
+    ).toContain('correo');
+
+    pdfDownloadSpy.mockImplementationOnce(async () => {
+      store.errorMessage = 'Error PDF';
+      throw new Error('Error PDF');
+    });
+    await wrapper.find('#modal-recibo-desglose #btn-descargar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#modal-pdf-error').text()).toContain('Error PDF');
+
+    pdfResendSpy.mockImplementationOnce(async () => {
+      store.errorMessage = 'Error SMTP';
+      throw new Error('Error SMTP');
+    });
+    await wrapper.find('#modal-recibo-desglose #btn-reenviar-recibo-pdf').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#modal-pdf-error').text()).toContain('Error SMTP');
+
     await wrapper.find('#btn-close-desglose').trigger('click');
     expect(wrapper.find('#modal-recibo-desglose').exists()).toBe(false);
 
@@ -188,5 +226,79 @@ describe('BillingGeneratorView.vue', () => {
     expect(wrapper.text()).toContain('Fondo Legal');
     expect(wrapper.text()).toContain('Unidad habitacional');
     expect(wrapper.find('#btn-inspect-recibo-1').exists()).toBe(true);
+  });
+
+  it('bloquea doble clic simultáneo en descarga y reenvío PDF dentro del modal de desglose', async () => {
+    const store = useFinanceStore();
+    const operationsStore = useOperationsStore();
+    vi.spyOn(store, 'fetchDashboardData').mockResolvedValue();
+    vi.spyOn(store, 'fetchFondos').mockResolvedValue();
+    vi.spyOn(operationsStore, 'fetchUnidades').mockResolvedValue([
+      { id: 1, identificador: 'Apto 1-A', estructura_id: 1, alicuota: '25.0000' },
+    ]);
+    vi.spyOn(store, 'fetchReciboDesglose').mockImplementation(async () => {
+      store.data.desgloseActivo = {
+        recibo_id: 1,
+        unidad_id: 1,
+        identificador_unidad: 'Apto 1-A',
+        alicuota_aplicada: '25.0000',
+        periodo: '2026-10',
+        monto_usd: '25.00',
+        monto_pagado_usd: '0.00',
+        saldo_pendiente_usd: '25.00',
+        credito_descontado_usd: '0.00',
+        estado: 'PENDIENTE',
+        bloqueado: false,
+        items: [],
+      };
+      return store.data.desgloseActivo;
+    });
+    store.data.resumen = {
+      deuda_total_usd: '25.00',
+      total_egresos_usd: '60.00',
+      gastos_por_categoria: {},
+      estado_cobranza: [
+        {
+          recibo_id: 1,
+          unidad_id: 1,
+          periodo: '2026-10',
+          estado: 'PENDIENTE',
+          saldo_usd: '25.00',
+        },
+      ],
+    };
+
+    let resolveDownload!: (res: { filename: string; size: number }) => void;
+    const downloadSpy = vi.spyOn(store, 'descargarReciboPdf').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+
+    let resolveResend!: (res: { mensaje: string; estado: string }) => void;
+    const resendSpy = vi.spyOn(store, 'reenviarReciboPdf').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveResend = resolve;
+        }),
+    );
+
+    const wrapper = mount(BillingGeneratorView);
+    await flushPromises();
+    await wrapper.find('#btn-inspect-recibo-1').trigger('click');
+    await flushPromises();
+
+    const dlBtn = wrapper.find('#modal-recibo-desglose #btn-descargar-recibo-pdf');
+    await Promise.all([dlBtn.trigger('click'), dlBtn.trigger('click')]);
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    resolveDownload({ filename: 'recibo_1.pdf', size: 120 });
+    await flushPromises();
+
+    const rsBtn = wrapper.find('#modal-recibo-desglose #btn-reenviar-recibo-pdf');
+    await Promise.all([rsBtn.trigger('click'), rsBtn.trigger('click')]);
+    expect(resendSpy).toHaveBeenCalledTimes(1);
+    resolveResend({ mensaje: 'Recibo enviado por correo.', estado: 'ENCOLADO' });
+    await flushPromises();
   });
 });

@@ -17,6 +17,7 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
   it('lista usuarios fantasma pendientes, deshabilita voto asamblea para INQUILINO y activa cuenta', async () => {
     const store = useOperationsStore();
     const fetchSpy = vi.spyOn(store, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(store, 'fetchUsuariosActivos').mockResolvedValue([]);
     store.data.unidades = [
       { id: 1, identificador: 'Apto 1-A', estructura_id: 1 },
       { id: 2, identificador: 'Apto 1-B', estructura_id: 1 },
@@ -74,6 +75,7 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
   it('muestra estado vacío, banner de caché/error real y maneja error en asignación', async () => {
     const store = useOperationsStore();
     vi.spyOn(store, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(store, 'fetchUsuariosActivos').mockResolvedValue([]);
     store.isStale = true;
     store.errorMessage = 'Caché de usuarios fantasma activa';
     store.data.unidades = [];
@@ -105,5 +107,70 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
     await flushPromises();
     expect(wrapper.find('#ghost-error-banner').text()).toContain('Permiso denegado');
     expect(wrapper.find('#ghost-success-banner').exists()).toBe(false);
+  });
+
+  it('permite asignar contraseña temporal a usuarios activos y valida longitud mínima/errores RBAC', async () => {
+    const store = useOperationsStore();
+    vi.spyOn(store, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(store, 'fetchUsuariosActivos').mockResolvedValue([]);
+    store.data.usuariosActivos = [
+      {
+        id: 109,
+        nombre: 'Luis Inquilino',
+        cedula: 'V-99999999',
+        correo: 'inquilino@condominio.test',
+        telefono: '0414-0000009',
+        es_activo: true,
+        rol: 'INQUILINO',
+      },
+      {
+        id: 104,
+        nombre: 'Mateo Presidente',
+        cedula: 'V-44444444',
+        correo: 'presidente@condominio.test',
+        telefono: '0414-0000004',
+        es_activo: true,
+        rol: 'PRESIDENTE',
+      },
+    ];
+    const resetSpy = vi
+      .spyOn(store, 'resetPasswordTemporal')
+      .mockResolvedValueOnce({
+        usuario_id: 109,
+        debe_cambiar_password: true,
+        mensaje: 'Contraseña temporal asignada.',
+      })
+      .mockImplementationOnce(async () => {
+        store.errorMessage = 'Un Vicepresidente no puede asignar clave temporal al Presidente.';
+        throw new Error('403');
+      });
+
+    const wrapper = mount(AdminGhostUsersView);
+    await flushPromises();
+
+    const trigger109 = wrapper.find('#btn-temp-reset-109');
+    expect(trigger109.attributes('data-testid')).toBe('btn-temp-reset-109');
+    expect(trigger109.text()).toBe('Clave de acceso provisional');
+    expect(trigger109.text()).not.toMatch(/temporal|restablecer clave|asignar|confirmar/i);
+
+    await trigger109.trigger('click');
+    await trigger109.trigger('click');
+    await trigger109.trigger('click');
+    await wrapper.find('#input-temp-password-109').setValue('123');
+    await wrapper.find('#btn-confirm-temp-reset-109').trigger('click');
+    expect(resetSpy).not.toHaveBeenCalled();
+    expect(wrapper.find('#temp-reset-error-banner').text()).toContain('entre 8 y 128');
+
+    await wrapper.find('#input-temp-password-109').setValue('ClaveSeguraTemp123!');
+    await wrapper.find('#btn-confirm-temp-reset-109').trigger('click');
+    await flushPromises();
+    expect(resetSpy).toHaveBeenCalledWith(109, 'ClaveSeguraTemp123!', expect.any(String));
+    expect(wrapper.find('#temp-reset-success-banner').text()).toContain('temporal');
+
+    await wrapper.find('#btn-temp-reset-104').trigger('click');
+    await wrapper.find('#input-temp-password-104').setValue('ClaveSeguraTemp123!');
+    await wrapper.find('#btn-confirm-temp-reset-104').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#temp-reset-error-banner').text()).toContain('Presidente');
   });
 });

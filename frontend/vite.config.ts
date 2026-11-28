@@ -13,6 +13,11 @@ export default defineConfig({
         target: 'http://api:8000',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'ws://api:8000',
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
 });

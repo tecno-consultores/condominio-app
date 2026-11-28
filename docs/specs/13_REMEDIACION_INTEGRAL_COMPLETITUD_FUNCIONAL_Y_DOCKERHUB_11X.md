@@ -1,6 +1,6 @@
 # 🚀 Especificación 13: Remediación Integral Post-Auditoría, Completitud Funcional PropTech y Distribución Docker Hub (`v1.1.0` – `v1.2.0`)
 
-**Estado:** ✅ Completado (Fase 7 al 100%, Fase 8 planificada v1.2.0) — **Hitos 19 al 23 completados** (Hitos 24 al 26 planificados para `v1.2.0`)  
+**Estado:** ✅ Completado (`100%` — Fases 7 y 8 certificadas para `v1.2.0`) — **Hitos 19 al 26 completados**  
 **Ecosistema:** FastAPI + SQLAlchemy 2.0 Async + PostgreSQL 17 (RLS) + KeyDB Multi-Hilo + Vue 3 / Pinia + Docker Hub Multi-Arch + `@sinfallas/mcp-qa-11x` `v3.1.0`  
 **Origen de Auditoría:** Auditoría integral de solo lectura sobre los 306 archivos del repositorio (`2026-11-17`) y definiciones de alcance productivas aprobadas  
 
@@ -93,9 +93,9 @@
 
 ---
 
-## 3. FASE 8: Completitud Funcional PropTech Prometida (`v1.2.0` — Hitos 24 al 26)
+## 3. FASE 8: Completitud Funcional PropTech Prometida (`v1.2.0` — Hitos 24 al 26) ✅ (`100% Completada`)
 
-### 3.1. Hito 24: Recuperación de Contraseña, Selector Multi-Inmueble y Estacionamientos/Maleteros (Migración `0011`)
+### 3.1. Hito 24: Recuperación de Contraseña, Selector Multi-Inmueble y Estacionamientos/Maleteros (Migración `0011`) ✅ (`Completado`)
 1. **Recuperación de Contraseña Autoservicio y Reseteo Temporal por Junta:**
    - Backend (`auth.py`, `administracion.py`, `redis_client.py`, `worker.py`): endpoints `POST /api/auth/forgot-password` y `POST /api/auth/reset-password` con respuesta uniforme anti-enumeración, token aleatorio de un solo uso (`>= 256 bits`, `TTL <= 900s` en KeyDB, envío SMTP vía worker), más endpoint `POST /api/usuarios/{id}/reset-password-temporal` para Junta Directiva con bandera `debe_cambiar_password = True` y revocación inmediata de todas las sesiones activas al cambiar clave.
    - Frontend: rutas `/recuperar-clave` y cambio obligatorio tras login temporal integradas al flujo de autenticación.
@@ -106,7 +106,7 @@
    - ORM/Alembic (`0011_funcionalidad_proptech_complementaria.py`): modelado de unidades accesorias o atributos vinculados (`PuestoEstacionamiento` / `Maletero` asignables a `Unidad` con opción de alícuota/tarifa asociada) y endpoints CRUD bajo `administracion.py`.
    - Frontend: extensión de `AdminStructureView.vue` para asignar/editar puestos de estacionamiento y maleteros, reflejándolos en la ficha de la unidad, desglose de recibos y certificados de solvencia.
 
-### 3.2. Hito 25: Motor PDF Determinista + Envío SMTP y Código QR Gráfico Real con Escáner de Cámara
+### 3.2. Hito 25: Motor PDF Determinista + Envío SMTP y Código QR Gráfico Real con Escáner de Cámara ✅ (`Completado`)
 1. **Generación de Documentos PDF Deterministas y Distribución SMTP:**
    - Motor PDF ligero compatible con imagen productiva `--no-dev` no-root (`read_only: true`, generación en `/tmp` y almacenamiento opcional en MinIO): generación de **Recibo de Condominio** (`PRELIMINAR` al emitir facturación/Día 1 y `OFICIAL` tras cierre mensual) y **Certificado de Solvencia Digital**.
    - Endpoints `GET /api/finanzas/recibos/{recibo_id}/pdf` y `GET /api/finanzas/solvencia/{certificado_id}/pdf` (con `Content-Disposition: attachment` y validación estricta RBAC/titularidad), además de cola en `worker.py` para envío automático por correo SMTP al aprobar cierre o emitir certificado.
@@ -115,7 +115,7 @@
    - Generación local determinista en cliente (SVG/Canvas sin llamadas a APIs externas, respetando CSP estricto) del código QR firmado en `VisitorPassesView.vue` y `SolvencyCertificateView.vue`, con opción de descarga/impresión del pase.
    - Escáner en tiempo real mediante cámara web en `GatehouseScannerView.vue` (`MediaDevices.getUserMedia` + `BarcodeDetector` / decodificador local puro en bundle) manteniendo el campo manual `#input-scan-qr-token` como fallback accesible, y ajuste acotado `Permissions-Policy: camera=(self)` en `frontend/nginx.conf` / `nginx.qa.conf`.
 
-### 3.3. Hito 26: Notificaciones en Vivo por WebSocket (`/ws/`) Autenticado y Cierre `v1.2.0`
+### 3.3. Hito 26: Notificaciones en Vivo por WebSocket (`/ws/`) Autenticado y Cierre `v1.2.0` ✅ (`Completado`)
 1. **Servidor WebSocket FastAPI + Pub/Sub KeyDB:**
    - Endpoint `WS /ws/notificaciones` autenticado mediante sesión/cookie verificada al handshake, validando `verify_websocket_origin` (`ALLOWED_ORIGINS`), rechazo ante sesiones revocadas, heartbeat `ping/pong` y distribución multi-worker vía canales Pub/Sub en KeyDB por condominio/rol/unidad ante eventos de comunicados, aprobación de pagos, llegada de paquetes, uso de pase QR, apertura/cierre de consultas e incidencias.
 2. **Proxy Nginx/Vite, Composable SPA y Certificación `v1.2.0`:**

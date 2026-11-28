@@ -606,4 +606,44 @@ describe('Cliente HTTP Resiliente (apiClient.ts)', () => {
     expect(refreshCount).toBe(1);
     expect(apiCalls).toBe(2);
   });
+
+  it('no dispara refresh ni callback 401 en change-password y excluye forgot/reset de auto-idempotencia', async () => {
+    const unauthSpy = vi.fn();
+    registerUnauthorizedCallback(unauthSpy);
+    const spyFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: 'La contraseña actual es incorrecta.' }),
+    });
+    vi.stubGlobal('fetch', spyFetch);
+
+    await expect(
+      apiClient.post('/api/auth/change-password', {
+        password_actual: 'bad',
+        nueva_password: 'NewPassword123!',
+      }),
+    ).rejects.toMatchObject({ status: 401, refreshAttempted: false });
+
+    expect(spyFetch).toHaveBeenCalledTimes(1);
+    expect(unauthSpy).not.toHaveBeenCalled();
+    const [, cpInit] = spyFetch.mock.calls[0] as [string, RequestInit];
+    expect((cpInit.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy();
+
+    spyFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ mensaje: 'ok' }),
+    });
+    await apiClient.post('/api/auth/forgot-password', { correo: 'a@b.com' });
+    await apiClient.post('/api/auth/reset-password', {
+      token: 't',
+      nueva_password: 'Password123!',
+    });
+    const [, forgotInit] = spyFetch.mock.calls[1] as [string, RequestInit];
+    const [, resetInit] = spyFetch.mock.calls[2] as [string, RequestInit];
+    expect((forgotInit.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined();
+    expect((resetInit.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined();
+  });
 });

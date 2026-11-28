@@ -5,7 +5,7 @@
 
 **Condominio App — Sistema Integral de Gestión Residencial y PropTech**  
 *Conforme a la Ley de Propiedad Horizontal (LPH) y al Estándar Corporativo de Calidad Nivel 11X*  
-**Versión de Documentación:** 1.0.0 (Lanzamiento Oficial — Hitos 1 al 23)  
+**Versión de Documentación:** 1.2.0 (Lanzamiento Oficial — Fases 1 a 8, Hitos 1 al 26)  
 **Fecha de Emisión:** Noviembre 2026
 
 ---
@@ -60,8 +60,8 @@ La plataforma se despliega íntegramente mediante contenedores Docker orquestado
 2. **`keydb` (Motor de Caché en Memoria, Colas y Bloqueo de Idempotencia):** KeyDB Multi-Threaded (`eqalpha/keydb:alpine`) ejecutado en modo `--read-only` con autenticación `--requirepass`, comandos administrativos peligrosos deshabilitados (`FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `SHUTDOWN`) y soporte de `--server-threads 2`.
 3. **`minio` (Almacenamiento de Objetos S3 Compatible):** MinIO Server (`minio/minio:RELEASE.2025-02-18T16-25-55Z`) en red interna para resguardar fotografías AVIF, evidencias de pagos e imágenes de incidencias vecinales.
 4. **`api` (API REST y Lógica de Negocio):** FastAPI asíncrono con Python 3.13 construyendo una imagen multi-stage sin dependencias dev (`uv sync --frozen --no-dev`), sin `pip`/`ensurepip`, en modo `--read-only` bajo usuario no privilegiado `UID/GID 10001`.
-5. **`worker` (Worker Asíncrono Real `python -m src.worker` y Supervisor `QA-HEALTH-01`):** Contenedor hermano no-root (`10001:10001`, `--read-only`) encargado de conversión real `Pillow` AVIF + carga autenticada `AWS4-HMAC-SHA256` a MinIO, consumidor `BLPOP` SMTP `STARTTLS` con Dead-Letter Queue (`queue:notifications:dlq`), scheduler diario idempotente (`uq_tarea_diaria_plantilla_fecha`) y heartbeat físico verificado por `python -m src.worker --check-health`.
-6. **`frontend` (Lienzo Web Progresivo SPA + Proxy Reverso):** Aplicación Vue 3 compilada y servida por `nginx:1.27-alpine` endurecido no-root (`UID/GID 101:101`, `--read-only`, puerto `8080`), único puerto expuesto hacia `127.0.0.1:${FRONTEND_PORT:-8080}:8080`, con proxy inverso hacia `/api/`, `/health` y `/ws/` (reservado para WebSockets en vivo en Spec 13 Fase 8), `server_tokens off`, cuota `2M` y cabeceras OSHP/STIG.
+5. **`worker` (Worker Asíncrono Real `python -m src.worker` y Supervisor `QA-HEALTH-01`):** Contenedor hermano no-root (`10001:10001`, `--read-only`) encargado de conversión real `Pillow` AVIF + carga autenticada `AWS4-HMAC-SHA256` a MinIO, consumidor `BLMOVE` SMTP `STARTTLS` con soporte de adjuntos PDF y Dead-Letter Queue (`queue:notifications:dlq`), publicación en KeyDB Pub/Sub para notificaciones WebSocket, scheduler diario idempotente (`uq_tarea_diaria_plantilla_fecha`) y heartbeat físico verificado por `python -m src.worker --check-health`.
+6. **`frontend` (Lienzo Web Progresivo SPA + Proxy Reverso):** Aplicación Vue 3 compilada y servida por `nginx:1.27-alpine` endurecido no-root (`UID/GID 101:101`, `--read-only`, puerto `8080`), único puerto expuesto hacia `127.0.0.1:${FRONTEND_PORT:-8080}:8080`, con proxy inverso hacia `/api/`, `/health` y `/ws/` (`WS /ws/notificaciones` activo con `Upgrade`/`Connection`), `Permissions-Policy: camera=(self)` acotada al escáner QR de garita, `server_tokens off`, cuota `2M` y cabeceras OSHP/STIG.
 
 ---
 
@@ -218,7 +218,8 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' https:;" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' https: ws: wss:;" always;
+    add_header Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()" always;
 
     # Límite máximo de carga de comprobantes (2 MB)
     client_max_body_size 2M;
@@ -380,6 +381,7 @@ La Ley de Propiedad Horizontal exige que los gastos comunes sean distribuidos de
 
 - **Alícuota Porcentual (%):** Ingrese el porcentaje exacto de cada apartamento (ejemplo: `2.4560%`). El sistema utiliza el algoritmo matemático de **Hamilton / Resto Mayor** para garantizar que la suma de todos los recibos coincida hasta el último centavo con el total de gastos comunes sin generar centavos perdidos.
 - **Cuota Fija Mensual (USD):** Si su comunidad acordó en asamblea cobrar una cuota fija plana en dólares (ejemplo: `$30.00 USD` mensuales por unidad), puede establecer dicho valor. Cuando se facture bajo esta modalidad, el sistema enviará automáticamente cualquier excedente o déficit al **Fondo de Reserva del Condominio**.
+- **Puestos de Estacionamiento y Maleteros (Complementos de Estructura):** Desde la misma vista (`/admin/estructura`), la Junta (`PRESIDENTE` o `VICEPRESIDENTE`) puede crear, editar, reasignar o eliminar **Puestos de Estacionamiento** y **Maleteros / Depósitos** vinculados a cada unidad. Estos complementos aparecen automáticamente en el desglose de recibos, en el PDF del recibo y en los Certificados Digitales de Solvencia.
 
 ---
 
@@ -395,6 +397,7 @@ Por motivos de seguridad, cuando un vecino se registra en la plataforma, su cuen
 3. Compruebe la **Unidad Inmobiliaria** solicitada. Si hubo un error en la selección del apartamento, corríjalo en el desplegable.
 4. Seleccione su condición: `PROPIETARIO`, `INQUILINO` o `CONSERJE`.
 5. Presione **"Activar Usuario"**: A partir de ese instante, el vecino tendrá acceso inmediato a su estado de cuenta y utilidades comunitarias.
+6. **Restablecimiento de Contraseña Temporal (Usuarios Activos):** En la sección de usuarios activos de `/admin/usuarios`, el `PRESIDENTE` (o `VICEPRESIDENTE`, salvo sobre la cuenta del Presidente) puede asignar una contraseña temporal a cualquier residente que haya perdido acceso a su correo. Esta acción revoca de inmediato todas las sesiones HTTP y WebSocket previas (`session_epoch`) y obliga al residente a definir una nueva contraseña personal en `/cambiar-clave-obligatorio` al iniciar sesión.
 
 ---
 
@@ -448,7 +451,7 @@ El **Candado Contable** es una salvaguarda de auditoría corporativa que impide 
 2. Establezca la **Tasa Oficial de Cambio BCV** para liquidar pagos mixtos en bolívares.
 3. Asegúrese de que no queden pagos sin revisar en la mesa de aprobación.
 4. Presione el botón **"Ejecutar Candado Contable"** y confirme en el diálogo de seguridad.
-5. **Efecto Jurídico:** A partir de ese momento, la contabilidad de dicho mes queda sellada criptográficamente en modo de solo lectura. Ningún usuario ni administrador podrá alterar, borrar ni reabrir recibos de períodos cerrados.
+5. **Efecto Jurídico y Distribución PDF:** A partir de ese momento, la contabilidad de dicho mes queda sellada criptográficamente en modo de solo lectura. Ningún usuario ni administrador podrá alterar, borrar ni reabrir recibos de períodos cerrados. Los recibos del período pasan a estado **OFICIAL** (antes del cierre se descargan como **PRELIMINAR**) y pueden descargarse como **PDF 1.4 determinista** o reenviarse por correo SMTP con adjunto PDF desde el desglose del recibo.
 
 ---
 
@@ -460,8 +463,8 @@ Para trámites de compra-venta, arrendamiento o protocolización notarial ante e
 
 1. El sistema evalúa en tiempo real si el inmueble tiene saldo exactamente igual a `$0.00 USD`.
 2. Si la unidad es solvente, se genera un **Certificado Digital de Solvencia** que incluye:
-   - Folio único e identificador de registro.
-   - Código QR legible por cualquier teléfono inteligente.
+   - Folio único e identificador de registro (`jti`), junto con los puestos de estacionamiento y maleteros vinculados al inmueble.
+   - **Código QR gráfico local** (SVG/Canvas) legible por cualquier teléfono inteligente y descarga/reenvío en **PDF 1.4 determinista** (`GET /api/finanzas/solvencia/{id}/pdf` y reenvío SMTP).
    - Firma digital en tiempo constante basada en algoritmo criptográfico **HMAC-SHA256**.
 3. Cualquier interesado o registrador público puede escanear el QR y verificar instantáneamente la validez jurídica del documento sin necesidad de sellos húmedos tradicionales.
 
@@ -506,9 +509,9 @@ Herramientas operativas diseñadas para el personal de conserjería y miembros a
 
 ### 16.1. Lector y Escáner QR de Garita (`/operaciones/garita-qr`)
 - **Roles Autorizados:** `CONSERJE`, `PRESIDENTE` y `VOCERO`.
-- Cuando un visitante llega a la garita vehicular o peatonal, presenta el token o código QR emitido por el residente desde su teléfono.
-- El conserje o miembro autorizado introduce o verifica el token del pase en el verificador de garita.
-- El sistema comprueba en fracciones de segundo la firma `HKDF-SHA256`, la identidad del visitante, cédula, unidad de destino y tiempo de validez.
+- Cuando un visitante llega a la garita vehicular o peatonal, presenta el código QR gráfico o token emitido por el residente desde su teléfono.
+- El conserje o miembro autorizado puede pulsar **"Activar Escáner de Cámara"** para leer el código QR directamente con la cámara del dispositivo (`Permissions-Policy: camera=(self)` + `BarcodeDetector` local sin servicios externos) o utilizar el campo de verificación manual como respaldo accesible.
+- El sistema comprueba en fracciones de segundo la firma `HKDF-SHA256`, la identidad del visitante, cédula, unidad de destino y tiempo de validez, emitiendo una notificación en tiempo real por **WebSocket (`/ws/notificaciones`)** al residente anfitrión.
 - **Quemado de Nonce Anti-Reutilización:** En modalidad `UNICO_USO`, al validarse el ingreso, el identificador `jti` se quema atómicamente en KeyDB, impidiendo que el mismo pase sea reutilizado por otra persona.
 
 ### 16.2. Casillero Digital de Paquetería (`/operaciones/paqueteria`)

@@ -13,6 +13,7 @@
     "src/utils/security.ts",
     "src/utils/decimal.ts",
     "src/utils/navigationCatalog.ts",
+    "src/utils/qrGenerator.ts",
     "!src/utils/screenHelpCatalog.ts",
     "!src/utils/navIcons.ts",
     "src/composables/*.ts",

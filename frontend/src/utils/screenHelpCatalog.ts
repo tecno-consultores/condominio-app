@@ -82,6 +82,37 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
         ],
       };
 
+    case '/recuperar-clave':
+      return {
+        title: 'Recuperación y Restablecimiento de Contraseña',
+        purpose:
+          'Permite solicitar un token temporal de recuperación por correo electrónico y definir una nueva contraseña segura.',
+        steps: [
+          'Ingrese su correo electrónico registrado y envíe la solicitud de recuperación.',
+          'Revise su bandeja de correo y copie el token de un solo uso recibido (vigencia máxima de 15 minutos).',
+          'Ingrese el token y su nueva contraseña en el formulario de restablecimiento.',
+        ],
+        tips: [
+          'La nueva contraseña debe tener entre 8 y 128 caracteres.',
+          'Al completar el restablecimiento, todas las sesiones previas se cierran automáticamente por seguridad.',
+        ],
+      };
+
+    case '/cambiar-clave-obligatorio':
+      return {
+        title: 'Cambio Obligatorio de Contraseña Temporal',
+        purpose:
+          'Garantiza que todo residente con contraseña temporal asignada por la Junta defina su propia clave personal antes de operar.',
+        steps: [
+          'Ingrese la contraseña temporal proporcionada por la Junta de Condominio.',
+          'Escriba una nueva contraseña personal diferente a la actual (mínimo 8 caracteres).',
+          'Pulse "Actualizar contraseña" para desbloquear el acceso completo al panel.',
+        ],
+        tips: [
+          'Si olvidó su contraseña temporal, solicite una nueva recuperación desde /recuperar-clave o contacte a la Directiva.',
+        ],
+      };
+
     case '/espera-aprobacion':
       return {
         title: 'Cuenta Pendiente de Aprobación',
@@ -396,16 +427,15 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
       return {
         title: 'Constructor de Estructura y Unidades',
         purpose:
-          'Configuración inicial o ampliación de torres, edificios, plantas, alícuotas y cuotas fijas.',
+          'Configuración inicial o ampliación de torres, edificios, plantas, alícuotas, cuotas fijas, estacionamientos y maleteros.',
         steps: [
-          'Defina el nombre del edificio o torre (ejemplo: Torre A).',
-          'Indique los identificadores de unidades separados por coma (ejemplo: 1-A, 1-B, 2-A, 2-B).',
-          'Presione "Generar Estructura".',
-          'Posteriormente, ajuste las alícuotas porcentuales o cuotas fijas de cada unidad en la tabla inferior.',
+          'Defina el nombre del edificio o torre (ejemplo: Torre A) y las unidades separadas por coma.',
+          'Presione "Generar Estructura" y ajuste las alícuotas o cuotas fijas por unidad.',
+          'Use las pestañas de Estacionamientos y Maleteros para registrar, editar o desvincular complementos inmobiliarios.',
         ],
         tips: [
           'La suma de las alícuotas del condominio debe aproximarse al 100.00% según documento de condominio.',
-          'Esta operación es idempotente: no duplicará unidades ya registradas.',
+          'Los puestos de estacionamiento y maleteros vinculados se reflejan automáticamente en recibos y certificados de solvencia.',
         ],
       };
 

@@ -2,9 +2,10 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
+import { getActivePinia } from 'pinia';
 import { useTopLayerDialog } from '../../composables/useTopLayerDialog';
-import type { RolUsuario } from '../../stores/authStore';
+import { useAuthStore, type RolUsuario, type UnidadOcupadaResumen } from '../../stores/authStore';
 import { NAV_ICON_PATHS } from '../../utils/navIcons';
 import { getVisibleNavigationSections } from '../../utils/navigationCatalog';
 import ThemeToggleButton from './ThemeToggleButton.vue';
@@ -14,16 +15,56 @@ const props = defineProps<{
   userName: string;
   role: RolUsuario | null;
   currentPath: string;
+  occupiedUnits?: UnidadOcupadaResumen[];
+  activeUnitId?: number | null;
+  switchingUnit?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'navigate', to: string): void;
   (e: 'logout'): void;
+  (e: 'change-unit', unidadId: number): void;
 }>();
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
+const mobileSelectRef = ref<HTMLSelectElement | null>(null);
 const visibleSections = computed(() => getVisibleNavigationSections(props.role));
+
+const resolvedOccupiedUnits = computed<UnidadOcupadaResumen[]>(() => {
+  if (props.occupiedUnits !== undefined) {
+    return props.occupiedUnits;
+  }
+  const pinia = getActivePinia();
+  return pinia ? useAuthStore(pinia).occupiedUnits : [];
+});
+
+const resolvedActiveUnitId = computed<number | null>(() => {
+  if (props.activeUnitId !== undefined) {
+    return props.activeUnitId;
+  }
+  const pinia = getActivePinia();
+  return pinia ? useAuthStore(pinia).activeUnitId : null;
+});
+
+watch([resolvedActiveUnitId, () => props.switchingUnit], ([uid, switching]) => {
+  if (!switching && mobileSelectRef.value) {
+    mobileSelectRef.value.value = uid !== null ? String(uid) : '';
+  }
+});
+
+async function handleUnitChange(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const nextId = Number(select.value);
+  if (!Number.isInteger(nextId) || nextId <= 0 || nextId === resolvedActiveUnitId.value) {
+    return;
+  }
+  emit('change-unit', nextId);
+  await nextTick();
+  if (!props.switchingUnit && resolvedActiveUnitId.value !== nextId) {
+    select.value = resolvedActiveUnitId.value !== null ? String(resolvedActiveUnitId.value) : '';
+  }
+}
 
 const { dialogProps, onPointerDown, onPointerUp, onBackdropClick } = useTopLayerDialog({
   dialogRef,
@@ -73,6 +114,25 @@ function handleLogoutClick(): void {
           ✕
         </button>
       </header>
+
+      <div class="mobile-drawer__unit-box">
+        <label for="mobile-unit-selector" class="mobile-drawer__unit-label">Inmueble activo</label>
+        <select
+          id="mobile-unit-selector"
+          ref="mobileSelectRef"
+          data-testid="unit-selector"
+          aria-label="Inmueble activo"
+          class="mobile-drawer__unit-select"
+          :value="resolvedActiveUnitId !== null ? String(resolvedActiveUnitId) : ''"
+          :disabled="switchingUnit || resolvedOccupiedUnits.length <= 1"
+          @change="handleUnitChange"
+        >
+          <option v-if="resolvedOccupiedUnits.length === 0" value="">Sin unidad asignada</option>
+          <option v-for="unit in resolvedOccupiedUnits" :key="unit.id" :value="String(unit.id)">
+            {{ unit.identificador }}
+          </option>
+        </select>
+      </div>
 
       <nav class="mobile-drawer__nav" aria-label="Rutas autorizadas móvil">
         <section
@@ -194,6 +254,31 @@ function handleLogoutClick(): void {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+.mobile-drawer__unit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.mobile-drawer__unit-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+}
+
+.mobile-drawer__unit-select {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .mobile-drawer__section-title {

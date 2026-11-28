@@ -16,17 +16,23 @@ from sqlalchemy.future import select
 
 from src.facturacion_lph import (
     _TIPOS_FACTURACION_MENSUAL,
-    _ContextoAuditoriaLote,
-    _EntradaLoteUnidad,
+    ComplementosUnidad,
     _actualizar_fondo_reserva,
+    _anexar_cargos_complementos,
+    _calcular_monto_complemento,
     _construir_items_recibo,
+    _ContextoAuditoriaLote,
     _crear_recibo_e_items_unidad,
     _decimal_or_default,
+    _EntradaLoteUnidad,
     _fusionar_recibo_existente,
+    _lineas_estacionamientos,
+    _lineas_maleteros,
     _motivo_auditoria_lote,
     _obtener_id_recibo,
     _validar_fondo_ausente,
     calcular_cargos_modalidad,
+    cargar_complementos_unidades,
     cargar_contexto_facturacion,
     persistir_lote_facturacion,
     verificar_periodo_facturable,
@@ -36,6 +42,8 @@ from src.models import (
     AuditoriaRecibo,
     Egreso,
     FondoCondominio,
+    Maletero,
+    PuestoEstacionamiento,
     Recibo,
     ReciboItem,
     ReporteMensual,
@@ -1104,5 +1112,218 @@ async def test_cargar_contexto_y_persistir_lote_integracion_completa() -> None:
             assert aud_2.prev_hash == aud_1.record_hash
             payload_2 = f"{rec_prev.id}|None|None|PENDIENTE->PENDIENTE|Fusión facturación mensual 2026-11"
             assert aud_2.record_hash == compute_worm_record_hash(aud_2.prev_hash, payload_2)
+    finally:
+        await engine.dispose()
+
+
+def test_calculo_y_lineas_complementos_limites_y_modalidades() -> None:
+    """Valida cálculo, emisión condicional (>0) y compatibilidad con modalidades LPH para mutmut."""
+    assert _calcular_monto_complemento(Decimal("200.00"), Decimal("2.5000"), Decimal("5.00")) == Decimal("10.00")
+    assert _calcular_monto_complemento(Decimal("200.00"), Decimal("0.0000"), None) == Decimal("0.00")
+    assert _calcular_monto_complemento(Decimal("0.00"), Decimal("5.0000"), Decimal("3.25")) == Decimal("3.25")
+    assert _calcular_monto_complemento(Decimal("-100.00"), Decimal("-1.0000"), Decimal("-5.00")) == Decimal("0.00")
+    assert _calcular_monto_complemento(Decimal("100.00"), None, Decimal("4.555")) == Decimal("4.56")
+
+    p_activo = PuestoEstacionamiento(
+        id=1,
+        condominio_id=1,
+        unidad_id=1,
+        codigo="E-01",
+        ubicacion="S1",
+        tipo="TECHADO",
+        alicuota_adicional=Decimal("1.0000"),
+        tarifa_fija_usd=Decimal("5.00"),
+        activo=True,
+    )
+    p_cero = PuestoEstacionamiento(
+        id=2,
+        condominio_id=1,
+        unidad_id=1,
+        codigo="E-02",
+        ubicacion="S1",
+        tipo="SIMPLE",
+        alicuota_adicional=Decimal("0.0000"),
+        tarifa_fija_usd=Decimal("0.00"),
+        activo=True,
+    )
+    m_activo = Maletero(
+        id=3,
+        condominio_id=1,
+        unidad_id=1,
+        codigo="M-01",
+        ubicacion="PB",
+        alicuota_adicional=Decimal("0.5000"),
+        tarifa_fija_usd=None,
+        activo=True,
+    )
+    m_cero = Maletero(
+        id=4,
+        condominio_id=1,
+        unidad_id=1,
+        codigo="M-02",
+        ubicacion="PB",
+        alicuota_adicional=Decimal("0.0000"),
+        tarifa_fija_usd=None,
+        activo=True,
+    )
+
+    lineas_est = _lineas_estacionamientos([p_activo, p_cero], Decimal("100.00"))
+    assert lineas_est == [("ESTACIONAMIENTO", "Estacionamiento E-01 (TECHADO)", Decimal("6.00"))]
+    lineas_mal = _lineas_maleteros([m_activo, m_cero], Decimal("100.00"))
+    assert lineas_mal == [("MALETERO", "Maletero M-01 (PB)", Decimal("0.50"))]
+
+    unidades = [
+        _unidad_mem(1, Decimal("60.0000"), Decimal("20.00")),
+        _unidad_mem(2, Decimal("40.0000"), Decimal("20.00")),
+    ]
+    comp_map = {1: ComplementosUnidad(puestos=(p_activo, p_cero), maleteros=(m_activo, m_cero))}
+
+    items_sin, _ = calcular_cargos_modalidad(
+        FacturarPeriodoRequest(periodo="2026-10", modalidad="ALICUOTA", incluir_fondo_reserva=False),
+        unidades,
+        Decimal("100.00"),
+        Decimal("0.00"),
+        complementos_por_unidad=None,
+    )
+    assert all(t not in ("ESTACIONAMIENTO", "MALETERO") for t, _, _ in items_sin[1])
+
+    _anexar_cargos_complementos(unidades, Decimal("100.00"), items_sin, {})
+    assert all(t not in ("ESTACIONAMIENTO", "MALETERO") for t, _, _ in items_sin[1])
+
+    items_al, sup_al = calcular_cargos_modalidad(
+        FacturarPeriodoRequest(periodo="2026-10", modalidad="ALICUOTA", incluir_fondo_reserva=True),
+        unidades,
+        Decimal("100.00"),
+        Decimal("10.00"),
+        complementos_por_unidad=comp_map,
+    )
+    assert sup_al == Decimal("0.00")
+    assert ("ESTACIONAMIENTO", "Estacionamiento E-01 (TECHADO)", Decimal("6.00")) in items_al[1]
+    assert ("MALETERO", "Maletero M-01 (PB)", Decimal("0.50")) in items_al[1]
+    assert len(items_al[2]) == 2
+
+    items_fija, sup_fija = calcular_cargos_modalidad(
+        FacturarPeriodoRequest(
+            periodo="2026-10",
+            modalidad="CUOTA_FIJA",
+            monto_cuota_fija_usd=Decimal("20.00"),
+            incluir_fondo_reserva=False,
+        ),
+        unidades,
+        Decimal("30.00"),
+        Decimal("0.00"),
+        complementos_por_unidad=comp_map,
+    )
+    assert sup_fija == Decimal("10.00")
+    assert ("ESTACIONAMIENTO", "Estacionamiento E-01 (TECHADO)", Decimal("5.30")) in items_fija[1]
+
+
+async def test_cargar_complementos_unidades_y_persistencia_con_credito() -> None:
+    """Verifica aislamiento por condominio, activos/asignados y paridad sum(items) == recibo.monto_usd."""
+    engine, factory = await create_sqlite_fk_factory()
+    try:
+        ctx = await seed_condo_base(factory)
+        async with factory() as session:
+            assert await cargar_complementos_unidades(session, [], condominio_id=1) == {}
+
+            session.add_all(
+                [
+                    PuestoEstacionamiento(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="E-ACT",
+                        ubicacion="S1",
+                        tipo="TECHADO",
+                        alicuota_adicional=Decimal("2.0000"),
+                        tarifa_fija_usd=Decimal("5.00"),
+                        activo=True,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="E-INACT",
+                        ubicacion="S1",
+                        tipo="SIMPLE",
+                        alicuota_adicional=Decimal("10.0000"),
+                        tarifa_fija_usd=Decimal("50.00"),
+                        activo=False,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=1,
+                        unidad_id=None,
+                        codigo="E-LIBRE",
+                        ubicacion="S1",
+                        tipo="SIMPLE",
+                        alicuota_adicional=Decimal("5.0000"),
+                        tarifa_fija_usd=Decimal("10.00"),
+                        activo=True,
+                    ),
+                    PuestoEstacionamiento(
+                        condominio_id=2,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="E-CONDO2",
+                        ubicacion="S2",
+                        tipo="DOBLE",
+                        alicuota_adicional=Decimal("5.0000"),
+                        tarifa_fija_usd=Decimal("25.00"),
+                        activo=True,
+                    ),
+                    Maletero(
+                        condominio_id=1,
+                        unidad_id=ctx.unidad_a_id,
+                        codigo="M-ACT",
+                        ubicacion="PB",
+                        alicuota_adicional=Decimal("0.0000"),
+                        tarifa_fija_usd=Decimal("4.00"),
+                        activo=True,
+                    ),
+                ]
+            )
+            uni_a = (await session.execute(select(Unidad).where(Unidad.id == ctx.unidad_a_id))).scalar_one()
+            uni_b = (await session.execute(select(Unidad).where(Unidad.id == ctx.unidad_b_id))).scalar_one()
+            uni_a.credito_disponible_usd = Decimal("10.00")
+            await session.commit()
+
+            comp_map = await cargar_complementos_unidades(
+                session,
+                [ctx.unidad_a_id, ctx.unidad_b_id],
+                condominio_id=1,
+            )
+            assert list(comp_map.keys()) == [ctx.unidad_a_id]
+            assert [p.codigo for p in comp_map[ctx.unidad_a_id].puestos] == ["E-ACT"]
+            assert [m.codigo for m in comp_map[ctx.unidad_a_id].maleteros] == ["M-ACT"]
+
+            items, sup = calcular_cargos_modalidad(
+                FacturarPeriodoRequest(periodo="2026-10", modalidad="PARTES_IGUALES", incluir_fondo_reserva=False),
+                [uni_a, uni_b],
+                Decimal("100.00"),
+                Decimal("0.00"),
+                complementos_por_unidad=comp_map,
+            )
+            bruto, cred, neto = await persistir_lote_facturacion(
+                session,
+                [uni_a, uni_b],
+                "2026-10",
+                "PARTES_IGUALES",
+                items,
+                None,
+                Decimal("0.00"),
+                sup,
+                condominio_id=1,
+            )
+            # U_A: 50.00 + E-ACT (2% de 100 + 5 = 7.00) + M-ACT (4.00) = 61.00; U_B: 50.00
+            assert (bruto, cred, neto) == (Decimal("111.00"), Decimal("10.00"), Decimal("101.00"))
+
+        async with factory() as verify:
+            rec_a = (
+                await verify.execute(
+                    select(Recibo).where(Recibo.unidad_id == ctx.unidad_a_id, Recibo.periodo == "2026-10")
+                )
+            ).scalar_one()
+            items_a = list(
+                (await verify.execute(select(ReciboItem).where(ReciboItem.recibo_id == rec_a.id))).scalars().all()
+            )
+            assert rec_a.monto_usd == Decimal("51.00")
+            assert sum((it.monto_usd for it in items_a), Decimal("0.00")) == rec_a.monto_usd
     finally:
         await engine.dispose()

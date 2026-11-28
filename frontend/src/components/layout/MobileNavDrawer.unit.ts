@@ -59,5 +59,37 @@ describe('MobileNavDrawer.vue — Cajón móvil completo y cierre de sesión < 7
     Object.defineProperty(drawerEl, 'open', { configurable: true, value: true });
     await wrapper.setProps({ open: false });
     expect(HTMLDialogElement.prototype.close).toHaveBeenCalled();
+
+    const multiWrapper = mount(MobileNavDrawer, {
+      props: {
+        open: true,
+        userName: 'Ana Multi',
+        role: 'PROPIETARIO',
+        currentPath: '/dashboard',
+        occupiedUnits: [
+          { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+          { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+        ],
+        activeUnitId: 1,
+        switchingUnit: false,
+      },
+    });
+    await flushPromises();
+    const mobileSel = multiWrapper.find('#mobile-unit-selector');
+    const mobileLabel = multiWrapper.find('label[for="mobile-unit-selector"]');
+    expect(mobileLabel.text()).toBe('Inmueble activo');
+    expect(mobileLabel.text()).not.toMatch(/unidad/i);
+    expect(mobileSel.attributes('id')).toBe('mobile-unit-selector');
+    expect(mobileSel.attributes('data-testid')).toBe('unit-selector');
+    expect(mobileSel.attributes('aria-label')).toBe('Inmueble activo');
+    expect(mobileSel.attributes('aria-label')).not.toMatch(/unidad/i);
+    expect(mobileSel.findAll('option')).toHaveLength(2);
+    await mobileSel.setValue('2');
+    expect(multiWrapper.emitted('change-unit')?.[0]).toEqual([2]);
+    await mobileSel.setValue('1');
+    expect(multiWrapper.emitted('change-unit')).toHaveLength(1);
+    await multiWrapper.setProps({ switchingUnit: true });
+    await multiWrapper.setProps({ switchingUnit: false, activeUnitId: 2 });
+    expect((mobileSel.element as HTMLSelectElement).value).toBe('2');
   });
 });

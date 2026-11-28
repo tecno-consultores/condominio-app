@@ -11,11 +11,17 @@ from src import schemas as schemas_module
 from src.routers.auth import LoginData
 from src.schemas import (
     CierreMensualRequest,
+    ComplementoFinancieroResumen,
     ComunicadoCreate,
     EgresoCreate,
+    MaleteroCreate,
+    MaleteroResponse,
+    MaleteroUpdate,
     PagoRechazo,
     PagoReportar,
     PaseVisitaCreate,
+    PuestoEstacionamientoCreate,
+    PuestoEstacionamientoUpdate,
     ReciboCreate,
     TasaCambioCreate,
     UnidadResponse,
@@ -757,6 +763,119 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"correo": "ana@example.com", "password": "Password123!"},
         {"correo": "ana@example.com", "password": "123"},
     ),
+    "ForgotPasswordRequest": (
+        {"correo": "ana@example.com"},
+        {"correo": "no-es-correo"},
+    ),
+    "ResetPasswordRequest": (
+        {"token": "dummy-reset-token-123456", "nueva_password": "ClaveSeguraNueva123!"},
+        {"token": "corto", "nueva_password": "123"},
+    ),
+    "ChangePasswordRequest": (
+        {"password_actual": "ClaveSeguraActual123!", "nueva_password": "ClaveSeguraNueva123!"},
+        {"password_actual": "123", "nueva_password": "123"},
+    ),
+    "TemporalPasswordResetRequest": (
+        {"password_temporal": "ClaveSeguraTemporal123!"},
+        {"password_temporal": "123"},
+    ),
+    "UnidadActivaUpdateRequest": (
+        {"unidad_id": 1},
+        {"unidad_id": 0},
+    ),
+    "UnidadOcupadaResumen": (
+        {"id": 1, "identificador": "1-A", "tipo": "PROPIETARIO", "alicuota": "5.0000"},
+        {"id": 1, "identificador": "1-A", "tipo": "PROPIETARIO", "extra_campo": True},
+    ),
+    "MensajeResponse": ({"mensaje": "Operación completada."}, {}),
+    "ChangePasswordResponse": ({"mensaje": "Contraseña actualizada.", "debe_cambiar_password": False}, {}),
+    "TemporalPasswordResetResponse": (
+        {"usuario_id": 2, "debe_cambiar_password": True, "mensaje": "Temporal asignada."},
+        {},
+    ),
+    "PuestoEstacionamientoCreate": (
+        {
+            "codigo": "E-01",
+            "ubicacion": "Sótano 1",
+            "tipo": "TECHADO",
+            "unidad_id": 1,
+            "alicuota_adicional": "0.5000",
+            "tarifa_fija_usd": "10.00",
+            "activo": True,
+        },
+        {"codigo": "   ", "ubicacion": "Sótano 1"},
+    ),
+    "PuestoEstacionamientoUpdate": (
+        {"codigo": "E-01B", "unidad_id": None, "tarifa_fija_usd": None},
+        {"codigo": None, "ubicacion": "Sótano 1"},
+    ),
+    "PuestoEstacionamientoResponse": (
+        {
+            "id": 1,
+            "condominio_id": 1,
+            "unidad_id": 1,
+            "identificador_unidad": "1-A",
+            "codigo": "E-01",
+            "ubicacion": "Sótano 1",
+            "tipo": "TECHADO",
+            "alicuota_adicional": "0.5000",
+            "tarifa_fija_usd": "10.00",
+            "activo": True,
+        },
+        {},
+    ),
+    "MaleteroCreate": (
+        {
+            "codigo": "M-01",
+            "ubicacion": "Nivel PB",
+            "unidad_id": 1,
+            "alicuota_adicional": "0.2500",
+            "tarifa_fija_usd": "5.00",
+            "activo": True,
+        },
+        {"codigo": "", "ubicacion": "Nivel PB"},
+    ),
+    "MaleteroUpdate": (
+        {"ubicacion": "Nivel Mezanina", "unidad_id": None, "tarifa_fija_usd": None},
+        {"activo": None},
+    ),
+    "MaleteroResponse": (
+        {
+            "id": 1,
+            "condominio_id": 1,
+            "unidad_id": None,
+            "identificador_unidad": None,
+            "codigo": "M-01",
+            "ubicacion": "Nivel PB",
+            "alicuota_adicional": "0.0000",
+            "tarifa_fija_usd": None,
+            "activo": True,
+        },
+        {},
+    ),
+    "ComplementosEstructuraResponse": (
+        {"puestos_estacionamiento": [], "maleteros": []},
+        {},
+    ),
+    "ComplementoEliminadoResponse": (
+        {"deleted": True, "id": 1, "mensaje": "Eliminado correctamente."},
+        {},
+    ),
+    "ComplementoFinancieroResumen": (
+        {
+            "id": 1,
+            "codigo": "E-01",
+            "ubicacion": "Sótano 1",
+            "tipo": "TECHADO",
+            "alicuota_adicional": "0.5000",
+            "tarifa_fija_usd": "10.00",
+        },
+        {},
+    ),
+    "ReenvioPdfResponse": (
+        {"mensaje": "Recibo PDF encolado para envío por correo SMTP.", "estado": "ENCOLADO"},
+        {"mensaje": "Recibo PDF encolado", "estado": "OTRO"},
+    ),
 }
 
 
@@ -824,3 +943,67 @@ def test_validadores_personalizados_enteros_urls_y_normalizacion() -> None:
     )
     assert pase.valido_desde is not None
     assert pase.valido_desde.tzinfo == UTC
+
+
+def test_esquemas_estacionamiento_y_maletero_validaciones_estrictas() -> None:
+    """Valida stripping, rechazo NaN/Inf/negativos/>100, extra=forbid y nulos explícitos en Update."""
+    puesto = PuestoEstacionamientoCreate.model_validate(
+        {
+            "codigo": "  E-12  ",
+            "ubicacion": "  Sótano 2  ",
+            "tipo": "  DOBLE  ",
+            "alicuota_adicional": "1.2500",
+            "tarifa_fija_usd": "15.50",
+        }
+    )
+    assert puesto.codigo == "E-12"
+    assert puesto.ubicacion == "Sótano 2"
+    assert puesto.tipo == "DOBLE"
+
+    for payload_invalido in (
+        {"codigo": "   ", "ubicacion": "Sótano 1"},
+        {"codigo": "E-1", "ubicacion": "   "},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "tipo": "   "},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "alicuota_adicional": "100.0001"},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "alicuota_adicional": "-0.0001"},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "alicuota_adicional": "NaN"},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "tarifa_fija_usd": "-1.00"},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "tarifa_fija_usd": "Infinity"},
+        {"codigo": "E-1", "ubicacion": "Sótano 1", "extra": 123},
+    ):
+        with pytest.raises(ValidationError):
+            PuestoEstacionamientoCreate.model_validate(payload_invalido)
+
+    for campo_no_nulo in ("codigo", "ubicacion", "tipo", "alicuota_adicional", "activo"):
+        with pytest.raises(ValidationError):
+            PuestoEstacionamientoUpdate.model_validate({campo_no_nulo: None})
+
+    update_unlink = PuestoEstacionamientoUpdate.model_validate({"unidad_id": None, "tarifa_fija_usd": None})
+    assert "unidad_id" in update_unlink.model_fields_set
+    assert update_unlink.unidad_id is None
+    assert "tarifa_fija_usd" in update_unlink.model_fields_set
+    assert update_unlink.tarifa_fija_usd is None
+
+    for campo_no_nulo in ("codigo", "ubicacion", "alicuota_adicional", "activo"):
+        with pytest.raises(ValidationError):
+            MaleteroUpdate.model_validate({campo_no_nulo: None})
+
+    with pytest.raises(ValidationError):
+        MaleteroCreate.model_validate({"codigo": "M-1", "ubicacion": "PB", "tipo": "TECHADO"})
+
+    maletero_orm = SimpleNamespace(
+        id=7,
+        condominio_id=1,
+        unidad_id=2,
+        codigo="M-07",
+        ubicacion="PB",
+        alicuota_adicional=Decimal("0.1000"),
+        tarifa_fija_usd=Decimal("4.00"),
+        activo=True,
+        created_at=None,
+    )
+    mal_resp = MaleteroResponse.model_validate(maletero_orm)
+    assert mal_resp.codigo == "M-07"
+    resumen = ComplementoFinancieroResumen.model_validate(maletero_orm)
+    assert resumen.tipo is None
+    assert resumen.tarifa_fija_usd == Decimal("4.00")

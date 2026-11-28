@@ -33,9 +33,9 @@
 | **Hito 21** | Exactitud Contable LPH, Idempotencia con Replay y Worker Real (Fase 7) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
 | **Hito 22** | Rescate Frontend Mobile-First, Shell Unificado y WCAG 2.2 AA (Fase 7) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
 | **Hito 23** | Erradicación Anti-Mock Blindness QA 11X y Docs Thin-Repo (Fase 7) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
-| **Hito 24** | Recuperación de Contraseña, Multi-Inmueble y Estacionamientos/Maleteros (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ⏳ Pendiente | `0%` |
-| **Hito 25** | Motor PDF + Envío SMTP y Código QR Gráfico con Escáner de Cámara (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ⏳ Pendiente | `0%` |
-| **Hito 26** | Notificaciones en Vivo por WebSocket (`/ws/`) y Cierre `v1.2.0` (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ⏳ Pendiente | `0%` |
+| **Hito 24** | Recuperación de Contraseña, Multi-Inmueble y Estacionamientos/Maleteros (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
+| **Hito 25** | Motor PDF + Envío SMTP y Código QR Gráfico con Escáner de Cámara (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
+| **Hito 26** | Notificaciones en Vivo por WebSocket (`/ws/`) y Cierre `v1.2.0` (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
 
 - **Leyenda:**
   - `✅ Completado` = Hito certificado bajo el estándar QA Nivel 11X en contenedores Docker efímeros (`>= 95%` cobertura, 0 errores SAST/lint/complejidad, paridad Alembic↔ORM en PostgreSQL 17 y escenarios BDD Karate Labs).
@@ -273,23 +273,23 @@
 
 ---
 
-> **✨ FASE 8: Completitud Funcional PropTech Prometida `v1.2.0` (Hitos 24 al 26 — Spec 13) — `[0% PENDIENTE]`**
+> **✨ FASE 8: Completitud Funcional PropTech Prometida `v1.2.0` (Hitos 24 al 26 — Spec 13) — `[100% COMPLETADA]`**
 
-## ⏳ Hito 24: Recuperación de Contraseña, Multi-Inmueble y Estacionamientos/Maleteros
+## ✅ Hito 24: Recuperación de Contraseña, Multi-Inmueble y Estacionamientos/Maleteros
 - **Especificación:** [`docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md`](./docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md) (Sección 3.1)
 - **Sub-tareas de Implementación:**
-  - [ ] **Sub-tarea 24.1 (Recuperación de Contraseña Autoservicio y Junta Directiva):** Implementar `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` (token de un solo uso en KeyDB `TTL <= 900s` + envío SMTP) y `POST /api/usuarios/{id}/reset-password-temporal` con bandera `debe_cambiar_password`, revocación de sesiones previas y flujo GUI `/recuperar-clave`.
-  - [ ] **Sub-tarea 24.2 (Selector de Unidad Activa `unidad_activa_id`):** Implementar `PUT /api/auth/unidad-activa` validando `ContratoOcupacion` vigente y selector global en `AppShellLayout.vue`/`SidebarNav.vue` refrescando los stores de dominio por inmueble seleccionado.
-  - [ ] **Sub-tarea 24.3 (Puestos de Estacionamiento y Maleteros — Migración `0011`):** Crear migración `0011_funcionalidad_proptech_complementaria.py`, modelar y exponer endpoints CRUD para puestos de estacionamiento y maleteros vinculados a `Unidad` e integrarlos en `AdminStructureView.vue`, recibos y solvencias (con suites unitarias, PG17 y BDD).
+  - [x] **Sub-tarea 24.1 (Recuperación de Contraseña Autoservicio y Junta Directiva):** Implementados `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` (token SHA-256 de un solo uso en KeyDB `TTL <= 900s` + envío SMTP + HTTP `401` ante token inválido/expirado), `POST /api/usuarios/{id}/reset-password-temporal` con bandera `debe_cambiar_password`, `POST /api/auth/change-password`, incremento de `session_epoch` (`sv`) revocando sesiones previas y vistas GUI `/recuperar-clave` (`ForgotResetPasswordView.vue`) y `/cambiar-clave-obligatorio` (`ForceChangePasswordView.vue`).
+  - [x] **Sub-tarea 24.2 (Selector de Unidad Activa `unidad_activa_id`):** Implementado `PUT /api/auth/unidad-activa` validando `ContratoOcupacion` vigente, listado `unidades_disponibles` en `/api/auth/me` y selector global en `AppShellLayout.vue`/`SidebarNav.vue` refrescando los stores de dominio por inmueble seleccionado.
+  - [x] **Sub-tarea 24.3 (Puestos de Estacionamiento y Maleteros — Migración `0011`):** Creada migración `0011_funcionalidad_proptech_complementaria.py` (`29` tablas ORM con `ENABLE`/`FORCE RLS` en PG17), modelados `PuestoEstacionamiento` y `Maletero` con CRUD completo en `administracion.py` (`complementos_service.py`) e integrados en `AdminStructureView.vue`, `ReceiptBreakdownModal.vue`, recibos y certificados de solvencia.
 
-## ⏳ Hito 25: Motor PDF + Envío SMTP y Código QR Gráfico con Escáner de Cámara
+## ✅ Hito 25: Motor PDF + Envío SMTP y Código QR Gráfico con Escáner de Cámara
 - **Especificación:** [`docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md`](./docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md) (Sección 3.2)
 - **Sub-tareas de Implementación:**
-  - [ ] **Sub-tarea 25.1 (Motor PDF Determinista y Distribución SMTP):** Implementar generación PDF no-root compatible con `read_only: true` para recibos (`PRELIMINAR` y `OFICIAL`) y certificados de solvencia, endpoints `GET /api/finanzas/recibos/{id}/pdf` y `GET /api/finanzas/solvencia/{id}/pdf`, envío automático vía `worker.py` y botones de descarga/reenvío en GUI.
-  - [ ] **Sub-tarea 25.2 (Código QR Gráfico SVG/Canvas y Escáner de Cámara en Garita):** Renderizar matrices QR locales sin dependencias externas en `VisitorPassesView.vue` y `SolvencyCertificateView.vue`, habilitar escaneo por cámara en `GatehouseScannerView.vue` (`Permissions-Policy: camera=(self)` acotado con fallback manual accesible) y certificar con pruebas E2E, WCAG y Karate BDD.
+  - [x] **Sub-tarea 25.1 (Motor PDF Determinista y Distribución SMTP):** Implementado `backend/src/pdf_service.py` y `backend/src/finanzas_documentos.py` (generación PDF 1.4 pura en memoria compatible con `read_only: true` y sin dependencias externas para recibos `PRELIMINAR`/`OFICIAL` y solvencias), endpoints `GET /api/finanzas/recibos/{id}/pdf`, `POST /api/finanzas/recibos/{id}/reenviar-pdf`, `GET /api/finanzas/solvencia/{id}/pdf` y `POST /api/finanzas/solvencia/{id}/reenviar-pdf`, envío SMTP con adjunto PDF desde `worker.py` y descarga/reenvío en `DashboardView.vue`, `ReceiptBreakdownModal.vue` y `SolvencyCertificateView.vue`.
+  - [x] **Sub-tarea 25.2 (Código QR Gráfico SVG/Canvas y Escáner de Cámara en Garita):** Implementado `frontend/src/utils/qrGenerator.ts` (matrices QR SVG/Canvas locales sin servicios externos) integrado en `VisitorPassesView.vue` y `SolvencyCertificateView.vue`, escáner por cámara `getUserMedia` + `BarcodeDetector` en `GatehouseScannerView.vue` con `Permissions-Policy: camera=(self)` en Nginx y fallback manual accesible, certificado con Playwright (`320/320`), WCAG 2.1 AA (`0` violaciones) y Karate UI BDD (`56/56`).
 
-## ⏳ Hito 26: Notificaciones en Vivo por WebSocket (`/ws/`) y Cierre `v1.2.0`
+## ✅ Hito 26: Notificaciones en Vivo por WebSocket (`/ws/`) y Cierre `v1.2.0`
 - **Especificación:** [`docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md`](./docs/specs/13_REMEDIACION_INTEGRAL_COMPLETITUD_FUNCIONAL_Y_DOCKERHUB_11X.md) (Sección 3.3)
 - **Sub-tareas de Implementación:**
-  - [ ] **Sub-tarea 26.1 (Servidor `WS /ws/notificaciones` + Pub/Sub KeyDB):** Implementar handshake autenticado en FastAPI con `verify_websocket_origin`, validación de revocación, heartbeat `ping/pong` y publicación de eventos en tiempo real desde routers y `worker.py` vía KeyDB Pub/Sub.
-  - [ ] **Sub-tarea 26.2 (Proxy Nginx/Vite, Composable `useRealtimeNotifications` y Lanzamiento `v1.2.0`):** Habilitar proxy `/ws/` en `nginx.conf`/`vite.config.ts`, integrar reconexión exponencial junto a `useDualRefresh` en SPA, certificar los 13 niveles QA 11X (incluyendo caos Pumba WS y `Trivy = 0`), sincronizar manuales y publicar tag multi-arch `v1.2.0` en Docker Hub (`sinfallas/condominio-backend` y `sinfallas/condominio-frontend`).
+  - [x] **Sub-tarea 26.1 (Servidor `WS /ws/notificaciones` + Pub/Sub KeyDB):** Implementados `backend/src/realtime_pubsub.py` y `backend/src/routers/notificaciones.py` (`WS /ws/notificaciones`) con `verify_websocket_origin` (`4403`), autenticación dual Cookie/Bearer + cierre temprano de sesión DB + revocación `user`/`sid`/`session_epoch` (`4401`), suscripción Pub/Sub por `ws:{condominio_id}:events` con filtrado por `unidad_ids`, heartbeat `ping`/`pong`, limpieza de suscripción y publicación de eventos en vivo desde `operaciones.py`, `pagos.py`, `accesos.py`, `consultas.py`, `incidencias.py` y `worker.py`.
+  - [x] **Sub-tarea 26.2 (Proxy Nginx/Vite, Composable `useRealtimeNotifications` y Cierre `v1.2.0`):** Habilitado proxy `/ws` en `frontend/vite.config.ts`, `frontend/nginx.conf` y `frontend/nginx.qa.conf`; implementado `useRealtimeNotifications.ts` con reconexión exponencial y badge en vivo en `AppShellLayout.vue` sincronizado con `useDualRefresh`; bump de versión `v1.2.0` en manifiestos y `docker-compose*.yml`; certificados los 13 niveles QA 11X (incluyendo caos Pumba + Locust WS `0%` fallos y `Trivy = 0`), manuales y compuerta 10/10 (tag `v1.2.0` y publicación multi-arch en Docker Hub listos para aprobación humana explícita bajo `QA-GIT-GATE-01`).

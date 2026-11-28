@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
 import {
   useAccessAmenitiesStore,
@@ -78,6 +78,15 @@ const { isRefreshing, triggerRefresh } = useDualRefresh(refreshAmenitiesData);
 onMounted(async () => {
   await refreshAmenitiesData();
 });
+
+watch(
+  () => authStore.activeUnitId,
+  (newUnitId) => {
+    if (newUnitId !== null) {
+      reservaUnidadId.value = newUnitId;
+    }
+  },
+);
 
 async function handleCrearArea(): Promise<void> {
   feedbackExito.value = null;

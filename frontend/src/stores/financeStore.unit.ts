@@ -1370,5 +1370,165 @@ describe('financeStore — Mutantes 11X: Estados, Guardas, Caché y Carga', () =
     );
     expect(store.isStale).toBe(true);
     expect(store.isLoading).toBe(false);
+
+    getSpy.mockResolvedValueOnce({ ...sampleVerificacion, estacionamientos: [], maleteros: [] });
+    await store.verificarCertificadoSolvencia('SOLV-1', 'sig', 2);
+    expect(getSpy).toHaveBeenLastCalledWith(
+      '/api/finanzas/solvencia/verificar/SOLV-1?sig=sig&condominio_id=2',
+    );
+  });
+
+  it('descarga recibos/solvencias PDF con fetch + Blob y maneja errores HTTP/red/401', async () => {
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 1,
+      nombre: 'Ana',
+      cedula: 'V-1',
+      correo: 'ana@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+    });
+    const store = useFinanceStore();
+
+    const createObjectUrlSpy = vi.fn().mockReturnValue('blob:mock-pdf');
+    const revokeObjectUrlSpy = vi.fn();
+    vi.stubGlobal('URL', {
+      createObjectURL: createObjectUrlSpy,
+      revokeObjectURL: revokeObjectUrlSpy,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Descarga recibo con Content-Disposition
+    const pdfBlob = new Blob(['%PDF-1.4\n'], { type: 'application/pdf' });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-disposition': 'attachment; filename="recibo_1_OFICIAL.pdf"',
+      }),
+      blob: async () => pdfBlob,
+    });
+    const res1 = await store.descargarReciboPdf(1);
+    expect(fetchMock).toHaveBeenCalledWith('/api/finanzas/recibos/1/pdf', {
+      credentials: 'include',
+    });
+    expect(res1.filename).toBe('recibo_1_OFICIAL.pdf');
+    expect(res1.size).toBe(pdfBlob.size);
+    expect(createObjectUrlSpy).toHaveBeenCalledWith(pdfBlob);
+    expect(clickSpy).toHaveBeenCalledOnce();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-pdf');
+
+    // 2. Descarga solvencia sin Content-Disposition -> filename fallback
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      blob: async () => pdfBlob,
+    });
+    const resSolv = await store.descargarSolvenciaPdf(10);
+    expect(fetchMock).toHaveBeenCalledWith('/api/finanzas/solvencia/10/pdf', {
+      credentials: 'include',
+    });
+    expect(resSolv.filename).toBe('solvencia_10.pdf');
+
+    // 3. Error 403 JSON con detail string
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: 'No tiene permiso para este recibo.' }),
+    });
+    await expect(store.descargarReciboPdf(2)).rejects.toThrow('No tiene permiso para este recibo.');
+    expect(store.errorMessage).toBe('No tiene permiso para este recibo.');
+    expect(store.isStale).toBe(false);
+
+    // 4. Error 422 JSON con detail array
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: [{ msg: 'ID inválido' }] }),
+    });
+    await expect(store.descargarSolvenciaPdf(0)).rejects.toThrow('ID inválido');
+
+    // 5. Error 500 no-JSON y JSON corrupto
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      headers: new Headers({ 'content-type': 'text/plain' }),
+    });
+    await expect(store.descargarReciboPdf(3)).rejects.toThrow('Error HTTP 500');
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => {
+        throw new Error('bad json');
+      },
+    });
+    await expect(store.descargarSolvenciaPdf(4)).rejects.toThrow('Error HTTP 502');
+
+    // 6. Fallo de red
+    fetchMock.mockRejectedValueOnce(new Error('Network down'));
+    await expect(store.descargarReciboPdf(5)).rejects.toThrow('Sin conexión con el servidor');
+
+    fetchMock.mockRejectedValueOnce(new Error('Network down'));
+    await expect(store.descargarSolvenciaPdf(6)).rejects.toThrow('Sin conexión con el servidor');
+
+    // 7. 401 dispara cierre de sesión
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: 'Sesión expirada' }),
+    });
+    await expect(store.descargarReciboPdf(7)).rejects.toThrow('Sesión expirada');
+    expect(authStore.isAuthenticated).toBe(false);
+
+    vi.unstubAllGlobals();
+  });
+
+  it('reenvía recibos y solvencias PDF por SMTP con idempotencia y manejo de errores', async () => {
+    const store = useFinanceStore();
+    const postSpy = vi.spyOn(apiClient, 'post');
+
+    const dRec = createDeferred<{ mensaje: string; estado: string }>();
+    postSpy.mockReturnValueOnce(dRec.promise);
+    store.isStale = true;
+    await assertLoadingLifecycle(store, dRec, () => store.reenviarReciboPdf(1, 'idemp-rec-pdf-1'), {
+      ok: true,
+      value: { mensaje: 'Recibo encolado para correo SMTP.', estado: 'ENCOLADO' },
+    });
+    expect(postSpy).toHaveBeenCalledWith('/api/finanzas/recibos/1/reenviar-pdf', undefined, {
+      idempotencyKey: 'idemp-rec-pdf-1',
+    });
+    expect(store.isStale).toBe(false);
+
+    postSpy.mockRejectedValueOnce(new ApiError(503, 'Error SMTP temporal'));
+    await expect(store.reenviarReciboPdf(1)).rejects.toThrow('Error SMTP temporal');
+    expect(store.errorMessage).toBe('Error SMTP temporal');
+
+    const dSolv = createDeferred<{ mensaje: string; estado: string }>();
+    postSpy.mockReturnValueOnce(dSolv.promise);
+    store.isStale = true;
+    await assertLoadingLifecycle(
+      store,
+      dSolv,
+      () => store.reenviarSolvenciaPdf(9, 'idemp-solv-pdf-9'),
+      { ok: true, value: { mensaje: 'Solvencia encolada para correo SMTP.', estado: 'ENCOLADO' } },
+    );
+    expect(postSpy).toHaveBeenCalledWith('/api/finanzas/solvencia/9/reenviar-pdf', undefined, {
+      idempotencyKey: 'idemp-solv-pdf-9',
+    });
+    expect(store.isStale).toBe(false);
+
+    postSpy.mockRejectedValueOnce(new ApiError(503, 'SMTP caído'));
+    await expect(store.reenviarSolvenciaPdf(9)).rejects.toThrow('SMTP caído');
+    expect(store.errorMessage).toBe('SMTP caído');
   });
 });

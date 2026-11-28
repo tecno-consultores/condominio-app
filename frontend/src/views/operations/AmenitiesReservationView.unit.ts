@@ -326,5 +326,14 @@ describe('AmenitiesReservationView.vue', () => {
     await wrapper.find('#form-crear-area').trigger('submit.prevent');
     await flushPromises();
     expect(wrapper.find('#amenities-error-banner').text()).toContain('El área ya existe');
+
+    // Cambio reactivo de unidad activa sincroniza #input-reserva-unidad
+    opsStore.data.unidades = [
+      { id: 1, identificador: 'A-101', estructura_id: 1 },
+      { id: 2, identificador: 'A-102', estructura_id: 1 },
+    ];
+    authStore.data = { ...authStore.data!, unidad_activa_id: 2 };
+    await flushPromises();
+    expect((wrapper.find('#input-reserva-unidad').element as HTMLSelectElement).value).toBe('2');
   });
 });
