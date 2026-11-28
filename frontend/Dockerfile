@@ -16,7 +16,7 @@ COPY --chown=10001:10001 index.html tsconfig.json vite.config.ts ./
 COPY --chown=10001:10001 src ./src
 RUN pnpm run build
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.30-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
 
 RUN apk upgrade --no-cache \
     && rm -rf /etc/nginx/conf.d/default.conf /docker-entrypoint.d/* \

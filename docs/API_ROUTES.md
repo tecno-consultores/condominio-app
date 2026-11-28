@@ -24,7 +24,7 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
   * `POST /api/auth/refresh`: Rota el par `access_token` / `refresh_token` con periodo de gracia concurrente de `5s`, revoca el `sid` completo ante reuso tardío (`401`), preserva `debe_cambiar_password`, `unidad_activa_id` y `unidades_ocupadas` en la respuesta y rota `X-CSRF-Token`.
   * `POST /api/auth/logout`: Revoca individualmente la sesión activa del dispositivo (`sid` y `jti`) en KeyDB (cerrando también cualquier `WS /ws/notificaciones` activo con `4401`), purga cookies y emite `Clear-Site-Data: "cookies", "storage", "cache"`.
   * `GET /api/auth/me`: Retorna perfil DTO completo (`id`, `nombre`, `cedula`, `correo`, `telefono`, `es_activo`, `rol`, `debe_cambiar_password`, `unidad_activa_id`, `unidades_disponibles`) y rehidrata la cookie/cabecera `X-CSRF-Token`.
-  * `POST /api/auth/forgot-password`: Genera token aleatorio SHA-256 (`TTL <= 900s` en KeyDB) y encola envío SMTP con respuesta uniforme anti-enumeración (`200`).
+  * `POST /api/auth/forgot-password`: Aplica enfriamiento por correo en KeyDB (`TTL 60s`, *fail-closed* `503` en producción), genera token aleatorio SHA-256 (`TTL <= 900s` en KeyDB) y encola envío SMTP manteniendo respuesta uniforme anti-enumeración (`200`).
   * `POST /api/auth/reset-password`: Consume atómicamente el token de un solo uso (`401` si es inválido/expirado), actualiza clave, limpia contadores de lockout (`login_fail:*`) e incrementa `session_epoch` (`sv`) revocando sesiones anteriores.
   * `POST /api/auth/change-password`: Única mutación habilitada para usuarios activos con `debe_cambiar_password = true` (mientras el resto de rutas privadas y `WS /ws/notificaciones` bloquean con `403`/cierre); rechaza contraseña idéntica a la actual (`400`), limpia `debe_cambiar_password`, incrementa `session_epoch` y emite un nuevo par de tokens. *[Header: `Idempotency-Key`]*
   * `PUT /api/auth/unidad-activa`: Exige usuario activo sin cambio de clave pendiente (`403`) y cambia el inmueble activo (`unidad_activa_id`) validando `ContratoOcupacion` vigente (`403` sin contrato activo). *[Header: `Idempotency-Key`]*
@@ -254,11 +254,11 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 5 | `POST` | `/api/auth/logout` | `auth.py` | Sesión activa / cookie; revoca `sid`/`jti` |
 | 6 | `POST` | `/api/auth/refresh` | `auth.py` | Cookie `refresh_token` (`5s` grace period) |
 | 7 | `GET` | `/api/auth/me` | `auth.py` | Autenticado (incluye `FANTASMA`) |
-| 8 | `POST` | `/api/auth/forgot-password` | `auth.py` | Público (respuesta uniforme anti-enumeración, token SHA-256 `TTL <= 900s`) |
+| 8 | `POST` | `/api/auth/forgot-password` | `auth.py` | Público (respuesta uniforme anti-enumeración, cooldown KeyDB `60s`, token SHA-256 `TTL <= 900s`) |
 | 9 | `POST` | `/api/auth/reset-password` | `auth.py` | Público (token único en KeyDB; `401` si inválido/expirado; rota `sv`) |
 | 10 | `POST` | `/api/auth/change-password` | `auth.py` | Autenticado + `Idempotency-Key` (limpia `debe_cambiar_password`, rota `sv`) |
 | 11 | `PUT` | `/api/auth/unidad-activa` | `auth.py` | Activo (titular con contrato vigente) + `Idempotency-Key` |
-| 12 | `GET` | `/api/estructura/unidades` | `administracion.py` | Público/Autenticado (DTO dual Junta vs Público) |
+| 12 | `GET` | `/api/estructura/unidades` | `administracion.py` | Público/Autenticado (DTO dual Junta operativa sin clave temporal pendiente vs Público) |
 | 13 | `POST` | `/api/estructura/generar` | `administracion.py` | `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key` |
 | 14 | `GET` | `/api/usuarios/pendientes` | `administracion.py` | `PRESIDENTE`, `VICEPRESIDENTE` |
 | 15 | `GET` | `/api/usuarios/activos` | `administracion.py` | `PRESIDENTE`, `VICEPRESIDENTE` |

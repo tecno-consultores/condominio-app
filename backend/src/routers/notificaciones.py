@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 WS_CLOSE_UNAUTHORIZED = 4401
 WS_CLOSE_FORBIDDEN_ORIGIN = 4403
 WS_CLOSE_INTERNAL_ERROR = 1011
-_PUBSUB_POLL_TIMEOUT = 0.25
+_PUBSUB_POLL_TIMEOUT = 1.0
 
 router = APIRouter(tags=["Notificaciones WebSocket"])
 
@@ -115,12 +115,13 @@ async def _check_ws_revocation_flags(
     sid: str,
     session_epoch: int,
 ) -> bool:
-    if await is_user_session_revoked(redis_conn, user_id):
-        return True
-    if sid and await is_session_id_revoked(redis_conn, sid):
-        return True
-    current_epoch = await get_user_session_epoch(redis_conn, user_id)
-    return current_epoch > 0 and session_epoch != current_epoch
+    user_revoked, sid_revoked, current_epoch = await asyncio.gather(
+        is_user_session_revoked(redis_conn, user_id),
+        is_session_id_revoked(redis_conn, sid),
+        get_user_session_epoch(redis_conn, user_id),
+    )
+    epoch_stale = current_epoch > 0 and session_epoch != current_epoch
+    return user_revoked or sid_revoked or epoch_stale
 
 
 async def _is_ws_session_revoked(
@@ -170,22 +171,20 @@ def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int]:
     return sid, epoch
 
 
-async def _load_verified_user(
-    db: AsyncSession,
-    redis_conn: Any,
+async def _cargar_usuario_y_unidades_ws(
+    websocket: WebSocket,
     payload: dict[str, Any],
     claim_condo: int,
-) -> Usuario | None:
-    await bind_rls_tenant(db, claim_condo)
-    res = await db.execute(select(Usuario).where(Usuario.correo == str(payload["sub"])))
-    user = res.scalars().first()
-    if not _is_active_tenant_user(user, claim_condo):
-        return None
-    verified = cast(Usuario, user)
-    sid, session_epoch = _extract_session_meta(payload)
-    if await _is_ws_session_revoked(redis_conn, int(verified.id), sid, session_epoch):
-        return None
-    return verified
+) -> tuple[int, str, frozenset[int]] | None:
+    async with _short_lived_db_session(websocket) as db:
+        await bind_rls_tenant(db, claim_condo)
+        res = await db.execute(select(Usuario).where(Usuario.correo == str(payload["sub"])))
+        user = res.scalars().first()
+        if not _is_active_tenant_user(user, claim_condo):
+            return None
+        verified = cast(Usuario, user)
+        unit_ids = await _load_active_unit_ids(db, verified)
+        return int(verified.id), str(verified.rol), unit_ids
 
 
 async def _authenticate_ws(websocket: WebSocket, redis_conn: Any) -> WsSessionContext | None:
@@ -194,19 +193,20 @@ async def _authenticate_ws(websocket: WebSocket, redis_conn: Any) -> WsSessionCo
         return None
     claim_condo = _resolve_claim_condominio(payload)
     sid, session_epoch = _extract_session_meta(payload)
-    async with _short_lived_db_session(websocket) as db:
-        user = await _load_verified_user(db, redis_conn, payload, claim_condo)
-        if user is None:
-            return None
-        unit_ids = await _load_active_unit_ids(db, user)
-        return WsSessionContext(
-            user_id=int(user.id),
-            condominio_id=claim_condo,
-            rol=str(user.rol),
-            unidad_ids=unit_ids,
-            sid=sid,
-            session_epoch=session_epoch,
-        )
+    datos = await _cargar_usuario_y_unidades_ws(websocket, payload, claim_condo)
+    if datos is None:
+        return None
+    user_id, rol, unit_ids = datos
+    if await _is_ws_session_revoked(redis_conn, user_id, sid, session_epoch):
+        return None
+    return WsSessionContext(
+        user_id=user_id,
+        condominio_id=claim_condo,
+        rol=rol,
+        unidad_ids=unit_ids,
+        sid=sid,
+        session_epoch=session_epoch,
+    )
 
 
 def _build_heartbeat_reply(raw_text: str) -> str | None:

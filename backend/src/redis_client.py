@@ -29,7 +29,10 @@ from src.redis_idempotency import (
     store_local_ttl,
 )
 from src.redis_reset_tokens import (
+    PWD_RESET_COOLDOWN_SECONDS,
     PWD_RESET_TTL_SECONDS,
+    acquire_password_reset_cooldown,
+    build_password_reset_cooldown_key,
     build_password_reset_key,
     build_user_session_epoch_key,
     bump_user_session_epoch,
@@ -44,6 +47,7 @@ __all__ = [
     "GRACE_PERIOD_SECONDS",
     "IDEMPOTENCY_TTL_SECONDS",
     "MAX_LOCAL_SECURITY_ENTRIES",
+    "PWD_RESET_COOLDOWN_SECONDS",
     "PWD_RESET_TTL_SECONDS",
     "IdempotencyResponsePayload",
     "IdempotencySlotResult",
@@ -51,7 +55,9 @@ __all__ = [
     "_local_idempotency_keys",
     "_local_idempotency_records",
     "acquire_idempotency_slot",
+    "acquire_password_reset_cooldown",
     "build_idempotency_key",
+    "build_password_reset_cooldown_key",
     "build_password_reset_key",
     "build_qr_nonce_key",
     "build_scoped_idempotency_key",

@@ -30,6 +30,7 @@ from src.dependencies import (
     _ContextoIdempotencia,
     _decode_response_json,
     _decodificar_payload_token,
+    _es_usuario_operativo,
     _extraer_claim_condominio,
     _extraer_user_condo,
     _finalize_request_slot,
@@ -242,6 +243,7 @@ def _nuevo_usuario(
     cedula: str = "V-20000001",
     rol: str = "PROPIETARIO",
     es_activo: bool = True,
+    pwd_temp: bool = False,
 ) -> Usuario:
     """Instancia un modelo Usuario ligero sin invocar PBKDF2."""
     return Usuario(
@@ -254,6 +256,7 @@ def _nuevo_usuario(
         password_hash="pbkdf2_sha256$salt$digest",
         es_activo=es_activo,
         rol=rol,
+        debe_cambiar_password=pwd_temp,
     )
 
 
@@ -500,6 +503,80 @@ async def test_get_current_user_rls_tenant_y_revocacion_sqlite() -> None:
             assert exc_rev_usr.value.status_code == 401
             assert exc_rev_usr.value.detail == "Sesión revocada por la administración"
 
+            # Validación paralela con claim id, epoch obsoleto (sv) y fallback cuando id != user.id
+            fake_redis.data.clear()
+            assert dependencies._extraer_claim_uid({"id": 7}) == 7
+            assert dependencies._extraer_claim_uid({"id": 0}) is None
+            assert dependencies._extraer_claim_uid({"id": -3}) is None
+            assert dependencies._extraer_claim_uid({"id": True}) is None
+            assert dependencies._extraer_claim_uid({"id": "7"}) is None
+            assert dependencies._extraer_claim_uid({}) is None
+
+            assert await dependencies._consultar_estado_revocacion(redis_arg, None, "") == (False, False, 0)
+            fake_redis.data["revoked_sid:sid-anon"] = "1"
+            assert await dependencies._consultar_estado_revocacion(redis_arg, None, "sid-anon") == (False, True, 0)
+            fake_redis.data.clear()
+
+            fake_redis.data[f"user_session_epoch:{usr_ok.id}"] = "2"
+            tok_with_id_stale = create_access_token(
+                data={"sub": "activo4@condo.test", "id": usr_ok.id, "condominio_id": 4, "sid": "sid-4", "sv": 1}
+            )
+            with pytest.raises(HTTPException) as exc_epoch:
+                await get_current_user(
+                    _construir_request(headers={"Authorization": f"Bearer {tok_with_id_stale}"}),
+                    db=session,
+                    redis_conn=redis_arg,
+                )
+            assert exc_epoch.value.status_code == 401
+            assert exc_epoch.value.detail == "Sesión revocada por cambio de credenciales"
+
+            tok_with_id_ok = create_access_token(
+                data={"sub": "activo4@condo.test", "id": usr_ok.id, "condominio_id": 4, "sid": "sid-4", "sv": 2}
+            )
+            usr_pre = await get_current_user(
+                _construir_request(headers={"Authorization": f"Bearer {tok_with_id_ok}"}),
+                db=session,
+                redis_conn=redis_arg,
+            )
+            assert usr_pre.id == usr_ok.id
+
+            # Claim id distinto del usuario real dispara confirmación post-DB sobre user.id real
+            tok_mismatch_uid = create_access_token(
+                data={"sub": "activo4@condo.test", "id": usr_ok.id + 99, "condominio_id": 4, "sid": "sid-4", "sv": 1}
+            )
+            with pytest.raises(HTTPException) as exc_mismatch_uid:
+                await get_current_user(
+                    _construir_request(headers={"Authorization": f"Bearer {tok_mismatch_uid}"}),
+                    db=session,
+                    redis_conn=redis_arg,
+                )
+            assert exc_mismatch_uid.value.status_code == 401
+            assert exc_mismatch_uid.value.detail == "Sesión revocada por cambio de credenciales"
+
+            # Camino opcional con claim id: revocado pre-DB retorna None; vigente retorna usuario sin doble consulta
+            assert (
+                await _cargar_usuario_activo_desde_payload(
+                    session,
+                    redis_arg,
+                    {"sub": "activo4@condo.test", "id": usr_ok.id, "condominio_id": 4, "sid": "sid-4", "sv": 1},
+                )
+                is None
+            )
+            opt_pre = await _cargar_usuario_activo_desde_payload(
+                session,
+                redis_arg,
+                {"sub": "activo4@condo.test", "id": usr_ok.id, "condominio_id": 4, "sid": "sid-4", "sv": 2},
+            )
+            assert opt_pre is not None and opt_pre.id == usr_ok.id
+            assert (
+                await _cargar_usuario_activo_desde_payload(
+                    session,
+                    redis_arg,
+                    {"sub": "activo4@condo.test", "id": usr_ok.id + 99, "condominio_id": 4, "sid": "sid-4", "sv": 1},
+                )
+                is None
+            )
+
 
 @pytest.mark.parametrize("rol_valido", sorted(ROLES_ACTIVOS_VALIDOS))
 def test_verificar_usuario_activo_acepta_todos_roles_validos(rol_valido: str) -> None:
@@ -548,8 +625,16 @@ async def test_helpers_usuario_opcional_y_override() -> None:
     assert _extraer_user_condo(cast(Usuario, SimpleNamespace()), 6) == 6
 
     activo = _nuevo_usuario(usuario_id=7, condominio_id=3, es_activo=True)
+    assert _es_usuario_operativo(None) is False
+    assert _es_usuario_operativo(_nuevo_usuario(es_activo=False)) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=1, debe_cambiar_password=False)) is False
+    assert _es_usuario_operativo(_nuevo_usuario(es_activo=True, pwd_temp=True)) is False
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True, debe_cambiar_password=1)) is True
+    assert _es_usuario_operativo(SimpleNamespace(es_activo=True)) is True
+    assert _es_usuario_operativo(activo) is True
     assert _validar_usuario_en_tenant(None, 3) is None
     assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=False, condominio_id=3), 3) is None
+    assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=True, condominio_id=3, pwd_temp=True), 3) is None
     assert _validar_usuario_en_tenant(cast(Usuario, SimpleNamespace(es_activo=1, condominio_id=3)), 3) is None
     assert _validar_usuario_en_tenant(_nuevo_usuario(es_activo=True, condominio_id=2), 3) is None
     assert _validar_usuario_en_tenant(activo, 3) == (activo, 3)
@@ -586,6 +671,9 @@ async def test_helpers_usuario_opcional_y_override() -> None:
                 local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(es_activo=False)
                 assert await _resolver_override_usuario(req_sin_override, session) is None
 
+                local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(es_activo=True, pwd_temp=True)
+                assert await _resolver_override_usuario(req_sin_override, session) is None
+
                 local_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(es_activo=1, condominio_id=2)
                 assert await _resolver_override_usuario(req_sin_override, session) is None
 
@@ -618,6 +706,15 @@ async def test_get_optional_active_user_sqlite_y_endpoint() -> None:
                         rol="FANTASMA",
                         es_activo=False,
                     ),
+                    _nuevo_usuario(
+                        usuario_id=None,
+                        condominio_id=5,
+                        correo="opt_temp_junta@condo.test",
+                        cedula="V-40000003",
+                        rol="PRESIDENTE",
+                        es_activo=True,
+                        pwd_temp=True,
+                    ),
                 ]
             )
             await session.commit()
@@ -634,6 +731,12 @@ async def test_get_optional_active_user_sqlite_y_endpoint() -> None:
             assert (
                 await _cargar_usuario_activo_desde_payload(
                     session, redis_arg, {"sub": "opt_fantasma@condo.test", "condominio_id": 5}
+                )
+                is None
+            )
+            assert (
+                await _cargar_usuario_activo_desde_payload(
+                    session, redis_arg, {"sub": "opt_temp_junta@condo.test", "condominio_id": 5}
                 )
                 is None
             )
@@ -691,10 +794,20 @@ async def test_get_optional_active_user_sqlite_y_endpoint() -> None:
                     "correo": None
                 }
 
+                tok_temp = create_access_token(data={"sub": "opt_temp_junta@condo.test", "condominio_id": 5})
+                assert (await ac.get("/opcional", headers={"Authorization": f"Bearer {tok_temp}"})).json() == {
+                    "correo": None
+                }
+
                 local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(
                     correo="override@condo.test", es_activo=True
                 )
                 assert (await ac.get("/opcional")).json() == {"correo": "override@condo.test"}
+
+                local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(
+                    correo="override_temp@condo.test", es_activo=True, pwd_temp=True
+                )
+                assert (await ac.get("/opcional")).json() == {"correo": None}
 
                 local_app.dependency_overrides[get_current_user] = lambda: _nuevo_usuario(
                     correo="inactivo@condo.test", es_activo=False

@@ -56,6 +56,8 @@ function syncDomainStoreForEvent(event: RealtimeNotificationEvent): void {
   void refreshMap[event.tipo]().catch(() => undefined);
 }
 
+const canConnectRealtime = computed(() => authStore.isActiveUser && !authStore.mustChangePassword);
+
 const {
   connectionState: wsConnectionState,
   latestEvent: latestWsEvent,
@@ -63,14 +65,14 @@ const {
   disconnect: disconnectWs,
   dismissLatest: dismissWsEvent,
 } = useRealtimeNotifications({
-  enabled: () => authStore.isActiveUser,
+  enabled: () => canConnectRealtime.value,
   onEvent: syncDomainStoreForEvent,
 });
 
 watch(
-  () => authStore.isActiveUser,
-  (isActive) => {
-    if (isActive) {
+  canConnectRealtime,
+  (canConnect) => {
+    if (canConnect) {
       connectWs();
     } else {
       dismissWsEvent();

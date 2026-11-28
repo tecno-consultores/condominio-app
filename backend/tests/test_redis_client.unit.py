@@ -22,6 +22,7 @@ from src.redis_client import (
     LOGIN_ACCOUNT_MAX_ATTEMPTS,
     LOGIN_MAX_ATTEMPTS,
     MAX_LOCAL_SECURITY_ENTRIES,
+    PWD_RESET_COOLDOWN_SECONDS,
     PWD_RESET_TTL_SECONDS,
     IdempotencyResponsePayload,
     IdempotencySlotResult,
@@ -30,7 +31,9 @@ from src.redis_client import (
     _local_idempotency_keys,
     _local_idempotency_records,
     acquire_idempotency_slot,
+    acquire_password_reset_cooldown,
     build_idempotency_key,
+    build_password_reset_cooldown_key,
     build_password_reset_key,
     build_qr_nonce_key,
     build_scoped_idempotency_key,
@@ -187,7 +190,7 @@ def _aislar_estado_redis() -> Generator[None]:
 
 async def test_exports_y_singleton_get_redis_client() -> None:
     """Valida __all__, inicialización perezosa singleton y reinicio limpio del cliente."""
-    assert len(redis_exports) == 39
+    assert len(redis_exports) == 42
     for symbol in redis_exports:
         assert hasattr(redis_client, symbol)
 
@@ -1072,4 +1075,57 @@ async def test_redis_reset_tokens_fronteras_lua_y_fallback_mutacion(monkeypatch:
     await create_password_reset_token(None, 89, ttl_seconds=60)
     redis_reset_tokens.reset_local_reset_token_state()
     assert not redis_reset_tokens._local_pwd_reset_tokens
+    assert not redis_reset_tokens._local_pwd_reset_cooldowns
     assert not redis_reset_tokens._local_user_session_epochs
+
+
+async def test_password_reset_cooldown_redis_local_y_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida enfriamiento por correo en forgot-password: KeyDB NX, fallback local, expiración y 503 prod."""
+    import hashlib
+
+    clock = _instalar_reloj_falso(monkeypatch, initial=9000.0)
+    monkeypatch.setenv("APP_ENV", "development")
+
+    assert PWD_RESET_COOLDOWN_SECONDS == 60
+    expected_digest = hashlib.sha256(b"vecino@condo.test").hexdigest()
+    expected_key = f"pwd_reset_cooldown:{expected_digest}"
+    assert build_password_reset_cooldown_key("  Vecino@Condo.Test ") == expected_key
+    assert await acquire_password_reset_cooldown(None, "   ") is False
+
+    # Camino Redis SET NX EX con normalización de mayúsculas y acotamiento TTL >= 1
+    fake = _FakeAsyncRedis()
+    fake_client = cast(aioredis.Redis, fake)
+    assert await acquire_password_reset_cooldown(fake_client, "Vecino@Condo.Test") is True
+    assert fake.set_calls[-1] == (expected_key, "1", True, 60)
+    assert await acquire_password_reset_cooldown(fake_client, "vecino@condo.test") is False
+
+    fake.kv.pop(expected_key, None)
+    assert await acquire_password_reset_cooldown(fake_client, "vecino@condo.test", ttl_seconds=0) is True
+    assert fake.set_calls[-1] == (expected_key, "1", True, 1)
+    assert await acquire_password_reset_cooldown(fake_client, "vecino@condo.test", ttl_seconds=10) is False
+
+    # Fallback local fuera de producción ante cliente None o error de Redis
+    assert await acquire_password_reset_cooldown(None, "local@condo.test", ttl_seconds=15) is True
+    assert await acquire_password_reset_cooldown(None, "LOCAL@condo.test", ttl_seconds=15) is False
+    clock[0] += 16.0
+    assert await acquire_password_reset_cooldown(None, "local@condo.test", ttl_seconds=15) is True
+
+    failing = cast(aioredis.Redis, _FailingAsyncRedis())
+    assert await acquire_password_reset_cooldown(failing, "err@condo.test", ttl_seconds=20) is True
+    assert await acquire_password_reset_cooldown(failing, "err@condo.test", ttl_seconds=20) is False
+
+    redis_reset_tokens.reset_local_reset_token_state()
+    assert not redis_reset_tokens._local_pwd_reset_cooldowns
+    assert await acquire_password_reset_cooldown(None, "local@condo.test", ttl_seconds=15) is True
+
+    # Fail-Closed (503) en producción cuando KeyDB no está disponible o falla
+    monkeypatch.setenv("APP_ENV", "production")
+    for coro in (
+        acquire_password_reset_cooldown(None, "prod@condo.test"),
+        acquire_password_reset_cooldown(failing, "prod@condo.test"),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await coro
+        assert exc.value.status_code == 503
+        assert exc.value.detail == _DETAIL_KEYDB_503
+    monkeypatch.setenv("APP_ENV", "development")

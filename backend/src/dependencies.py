@@ -1,5 +1,6 @@
 """Dependencias compartidas de FastAPI (autenticación por Cookie/Bearer, RLS y RBAC Fail-Closed)."""
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -77,14 +78,47 @@ def _extraer_claim_condominio(payload: dict[str, Any]) -> int:
     return DEFAULT_CONDOMINIO_ID
 
 
-async def _validar_epoch_sesion(
+def _extraer_claim_uid(payload: dict[str, Any]) -> int | None:
+    raw = payload.get("id")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return None
+
+
+async def _consultar_estado_revocacion(
     redis_conn: aioredis.Redis,
     user_id: int | None,
-    session_epoch: int,
-) -> None:
+    sid: str,
+) -> tuple[bool, bool, int]:
     if user_id is None:
-        return
-    current_epoch = await get_user_session_epoch(redis_conn, int(user_id))
+        sid_rev = await is_session_id_revoked(redis_conn, sid) if sid else False
+        return False, sid_rev, 0
+    uid = int(user_id)
+    user_rev, sid_rev, epoch = await asyncio.gather(
+        is_user_session_revoked(redis_conn, uid),
+        is_session_id_revoked(redis_conn, sid),
+        get_user_session_epoch(redis_conn, uid),
+    )
+    return user_rev, sid_rev, epoch
+
+
+async def _validar_revocacion_por_ids(
+    redis_conn: aioredis.Redis,
+    user_id: int | None,
+    sid: str,
+    session_epoch: int = 0,
+) -> None:
+    user_rev, sid_rev, current_epoch = await _consultar_estado_revocacion(redis_conn, user_id, sid)
+    if user_rev:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesión revocada por la administración",
+        )
+    if sid_rev:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesión revocada",
+        )
     if current_epoch > 0 and session_epoch != current_epoch:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -98,22 +132,34 @@ async def _validar_sesion_no_revocada(
     sid: str,
     session_epoch: int = 0,
 ) -> None:
-    user_id = getattr(user, "id", None)
-    if user_id is not None and await is_user_session_revoked(redis_conn, int(user_id)):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sesión revocada por la administración",
-        )
-    if sid and await is_session_id_revoked(redis_conn, sid):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sesión revocada",
-        )
-    await _validar_epoch_sesion(redis_conn, user_id, session_epoch)
+    await _validar_revocacion_por_ids(redis_conn, getattr(user, "id", None), sid, session_epoch)
 
 
 def _extraer_sid_y_epoch(payload: dict[str, Any]) -> tuple[str, int]:
     return str(payload.get("sid") or ""), int(payload.get("sv") or 0)
+
+
+async def _prevalidar_revocacion_claim(
+    redis_conn: aioredis.Redis,
+    payload: dict[str, Any],
+) -> tuple[int | None, str, int]:
+    """Ejecuta validación paralela en KeyDB antes de adquirir conexión SQL cuando el JWT incluye id."""
+    claim_uid = _extraer_claim_uid(payload)
+    sid, session_epoch = _extraer_sid_y_epoch(payload)
+    if claim_uid is not None:
+        await _validar_revocacion_por_ids(redis_conn, claim_uid, sid, session_epoch)
+    return claim_uid, sid, session_epoch
+
+
+async def _confirmar_revocacion_usuario(
+    redis_conn: aioredis.Redis,
+    user: Usuario,
+    claim_uid: int | None,
+    sid: str,
+    session_epoch: int,
+) -> None:
+    if claim_uid is None or getattr(user, "id", None) != claim_uid:
+        await _validar_sesion_no_revocada(redis_conn, user, sid, session_epoch)
 
 
 async def get_current_user(
@@ -123,6 +169,7 @@ async def get_current_user(
 ) -> Usuario:
     """Extrae y valida el usuario autenticado e inyecta el condominio_id en la sesión RLS."""
     payload = _decodificar_payload_token(request)
+    claim_uid, sid, session_epoch = await _prevalidar_revocacion_claim(redis_conn, payload)
     claim_condo = _extraer_claim_condominio(payload)
     await bind_rls_tenant(db, claim_condo)
 
@@ -135,8 +182,7 @@ async def get_current_user(
     if user_condo != claim_condo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido para el condominio activo")
     await bind_rls_tenant(db, user_condo)
-    sid, session_epoch = _extraer_sid_y_epoch(payload)
-    await _validar_sesion_no_revocada(redis_conn, user, sid, session_epoch)
+    await _confirmar_revocacion_usuario(redis_conn, user, claim_uid, sid, session_epoch)
     return user
 
 
@@ -172,6 +218,15 @@ def verificar_roles(usuario: Usuario, roles_permitidos: tuple[str, ...]) -> None
         )
 
 
+def _es_usuario_operativo(usuario: Any) -> bool:
+    """Retorna True solo si el usuario existe, está activo y no tiene cambio de contraseña pendiente."""
+    return (
+        usuario is not None
+        and getattr(usuario, "es_activo", False) is True
+        and getattr(usuario, "debe_cambiar_password", False) is not True
+    )
+
+
 async def _resolver_override_usuario(request: Request, db: AsyncSession) -> Usuario | None:
     override_fn = request.app.dependency_overrides.get(get_current_user)
     if override_fn is None:
@@ -179,7 +234,7 @@ async def _resolver_override_usuario(request: Request, db: AsyncSession) -> Usua
     candidato = override_fn()
     if inspect.isawaitable(candidato):
         candidato = await candidato
-    if getattr(candidato, "es_activo", False) is not True:
+    if not _es_usuario_operativo(candidato):
         return None
     await bind_rls_tenant(db, int(getattr(candidato, "condominio_id", DEFAULT_CONDOMINIO_ID) or DEFAULT_CONDOMINIO_ID))
     return cast(Usuario, candidato)
@@ -192,13 +247,14 @@ def _extraer_user_condo(user: Usuario, fallback: int) -> int:
 
 
 def _validar_usuario_en_tenant(user: Usuario | None, claim_condo: int) -> tuple[Usuario, int] | None:
-    """Verifica que el usuario exista, esté activo y pertenezca al condominio del claim."""
-    if user is None or getattr(user, "es_activo", False) is not True:
+    """Verifica que el usuario exista, esté operativo sin clave temporal pendiente y pertenezca al condominio."""
+    if not _es_usuario_operativo(user):
         return None
-    user_condo = _extraer_user_condo(user, claim_condo)
+    operativo = cast(Usuario, user)
+    user_condo = _extraer_user_condo(operativo, claim_condo)
     if user_condo != claim_condo:
         return None
-    return user, user_condo
+    return operativo, user_condo
 
 
 async def _sesion_activa_valida(
@@ -215,6 +271,29 @@ async def _sesion_activa_valida(
         return False
 
 
+async def _prevalidar_sesion_opcional(
+    redis_conn: aioredis.Redis,
+    payload: dict[str, Any],
+) -> tuple[bool, int | None, str, int]:
+    try:
+        claim_uid, sid, session_epoch = await _prevalidar_revocacion_claim(redis_conn, payload)
+        return True, claim_uid, sid, session_epoch
+    except HTTPException:
+        return False, None, "", 0
+
+
+async def _confirmar_sesion_opcional(
+    redis_conn: aioredis.Redis,
+    user: Usuario,
+    claim_uid: int | None,
+    sid: str,
+    session_epoch: int,
+) -> bool:
+    if claim_uid is not None and getattr(user, "id", None) == claim_uid:
+        return True
+    return await _sesion_activa_valida(redis_conn, user, sid, session_epoch)
+
+
 async def _cargar_usuario_activo_desde_payload(
     db: AsyncSession,
     redis_conn: aioredis.Redis,
@@ -222,6 +301,9 @@ async def _cargar_usuario_activo_desde_payload(
 ) -> Usuario | None:
     correo = payload.get("sub")
     if not correo:
+        return None
+    ok_pre, claim_uid, sid, session_epoch = await _prevalidar_sesion_opcional(redis_conn, payload)
+    if not ok_pre:
         return None
     claim_condo = _extraer_claim_condominio(payload)
     # Fija el tenant antes del SELECT para cumplir la política RLS en PostgreSQL
@@ -232,7 +314,7 @@ async def _cargar_usuario_activo_desde_payload(
         return None
     user, user_condo = validado
     await bind_rls_tenant(db, user_condo)
-    if not await _sesion_activa_valida(redis_conn, user, payload.get("sid"), int(payload.get("sv") or 0)):
+    if not await _confirmar_sesion_opcional(redis_conn, user, claim_uid, sid, session_epoch):
         return None
     return user
 

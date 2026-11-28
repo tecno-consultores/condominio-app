@@ -9,9 +9,16 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from src.redis_idempotency import MAX_LOCAL_SECURITY_ENTRIES, is_production_env, raise_if_prod
+from src.redis_idempotency import (
+    MAX_LOCAL_SECURITY_ENTRIES,
+    has_local_ttl,
+    is_production_env,
+    raise_if_prod,
+    store_local_ttl,
+)
 
 PWD_RESET_TTL_SECONDS = 900
+PWD_RESET_COOLDOWN_SECONDS = 60
 DEFAULT_SESSION_EPOCH_TTL_SECONDS = max(7, 7) * 86_400
 
 _LUA_INCR_EXPIRE = (
@@ -24,12 +31,14 @@ _LUA_INCR_EXPIRE = (
 _LUA_GETDEL = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v"
 
 _local_pwd_reset_tokens: dict[str, tuple[int, float]] = {}
+_local_pwd_reset_cooldowns: dict[str, float] = {}
 _local_user_session_epochs: dict[int, tuple[int, float]] = {}
 
 
 def reset_local_reset_token_state() -> None:
-    """Reinicia los mapas locales en memoria para tokens de recuperación y epochs."""
+    """Reinicia los mapas locales en memoria para tokens de recuperación, cooldowns y epochs."""
     _local_pwd_reset_tokens.clear()
+    _local_pwd_reset_cooldowns.clear()
     _local_user_session_epochs.clear()
 
 
@@ -41,6 +50,12 @@ def hash_password_reset_token(raw_token: str) -> str:
 def build_password_reset_key(token_hash: str) -> str:
     """Construye la clave KeyDB para almacenar el hash de un token de recuperación."""
     return f"pwd_reset:{token_hash}"
+
+
+def build_password_reset_cooldown_key(correo: str) -> str:
+    """Construye la clave KeyDB para el enfriamiento por correo de recuperación de contraseña."""
+    digest = hashlib.sha256(correo.strip().lower().encode("utf-8")).hexdigest()
+    return f"pwd_reset_cooldown:{digest}"
 
 
 def build_user_session_epoch_key(user_id: int) -> str:
@@ -101,6 +116,31 @@ async def _redis_getdel(client: redis.Redis, key: str) -> Any:
     if hasattr(client, "getdel"):
         return await client.getdel(key)
     return await client.eval(_LUA_GETDEL, 1, key)
+
+
+async def acquire_password_reset_cooldown(
+    client: redis.Redis | None,
+    correo: str,
+    ttl_seconds: int = PWD_RESET_COOLDOWN_SECONDS,
+) -> bool:
+    """Adquiere ventana de enfriamiento por correo (True si procede envío, False si en cooldown)."""
+    clean_correo = correo.strip().lower()
+    if not clean_correo:
+        return False
+    ttl = max(1, int(ttl_seconds))
+    key = build_password_reset_cooldown_key(clean_correo)
+    if client is not None:
+        try:
+            acquired = await client.set(key, "1", nx=True, ex=ttl)
+            return bool(acquired)
+        except Exception as exc:
+            raise_if_prod(exc)
+    else:
+        raise_if_prod()
+    if has_local_ttl(_local_pwd_reset_cooldowns, key):
+        return False
+    store_local_ttl(_local_pwd_reset_cooldowns, key, ttl)
+    return True
 
 
 async def create_password_reset_token(

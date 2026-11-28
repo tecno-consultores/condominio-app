@@ -12,6 +12,7 @@ from sqlalchemy.future import select
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant
 from src.models import ContratoOcupacion, Unidad, Usuario
 from src.redis_client import (
+    acquire_password_reset_cooldown,
     bump_user_session_epoch,
     clear_account_login_failures,
     consume_password_reset_token,
@@ -104,7 +105,9 @@ async def ejecutar_forgot_password(
     redis_conn: aioredis.Redis,
     correo: str,
 ) -> None:
-    """Genera token de recuperación y encola correo SMTP solo si el usuario existe y está activo."""
+    """Genera token de recuperación y encola correo SMTP solo si el usuario existe, está activo y fuera de cooldown."""
+    if not await acquire_password_reset_cooldown(redis_conn, correo):
+        return
     await bind_rls_tenant(db, DEFAULT_CONDOMINIO_ID)
     user = (await db.execute(select(Usuario).where(Usuario.correo == correo))).scalars().first()
     if user is not None and bool(getattr(user, "es_activo", False)):

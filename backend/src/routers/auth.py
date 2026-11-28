@@ -25,6 +25,8 @@ from src.auth_recovery_service import (
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
+    _confirmar_revocacion_usuario,
+    _prevalidar_revocacion_claim,
     exigir_idempotencia,
     exigir_idempotencia_anonima,
     extract_bearer_or_cookie_token,
@@ -39,7 +41,6 @@ from src.redis_client import (
     get_refresh_token_from_grace_period,
     get_user_session_epoch,
     is_login_locked_out,
-    is_session_id_revoked,
     is_user_session_revoked,
     mark_refresh_jti_used,
     record_login_failure,
@@ -162,10 +163,6 @@ def _crear_par_tokens(user: Usuario, sid: str, session_epoch: int = 0) -> tuple[
     )
     csrf_token = generate_csrf_token(sid)
     return access_token, refresh_token, csrf_token
-
-
-def _extraer_sid_y_epoch(payload: dict[str, Any]) -> tuple[str, int]:
-    return str(payload.get("sid") or ""), int(payload.get("sv") or 0)
 
 
 async def _validar_registro_disponible(db: AsyncSession, user: UsuarioCreate) -> None:
@@ -356,41 +353,23 @@ def _validar_refresh_token_payload(raw_token: str | None) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token inválido") from exc
 
 
-async def _validar_usuario_no_revocado(
-    redis_conn: aioredis.Redis,
-    user: Usuario,
-    session_epoch: int = 0,
-) -> None:
-    user_id = getattr(user, "id", None)
-    if user_id is None:
-        return
-    uid = int(user_id)
-    if await is_user_session_revoked(redis_conn, uid):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión revocada por la administración")
-    current_epoch = await get_user_session_epoch(redis_conn, uid)
-    if current_epoch > 0 and session_epoch != current_epoch:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sesión revocada por cambio de credenciales",
-        )
-
-
 async def _verificar_usuario_sesion_vigente(
     db: AsyncSession,
     redis_conn: aioredis.Redis,
+    payload: dict[str, Any],
     correo: str,
-    sid: str,
     not_found_status: int,
-    session_epoch: int = 0,
-) -> Usuario:
+) -> tuple[Usuario, str]:
+    claim_uid, sid, session_epoch = await _prevalidar_revocacion_claim(redis_conn, payload)
+    condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
+    await bind_rls_tenant(db, condo_id)
     result = await db.execute(select(Usuario).where(Usuario.correo == correo))
     user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=not_found_status, detail="Usuario no encontrado")
-    await _validar_usuario_no_revocado(redis_conn, user, session_epoch)
-    if sid and await is_session_id_revoked(redis_conn, sid):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión revocada")
-    return user
+    await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
+    await _confirmar_revocacion_usuario(redis_conn, user, claim_uid, sid, session_epoch)
+    return user, sid
 
 
 async def _obtener_usuario_para_refresh(
@@ -401,18 +380,13 @@ async def _obtener_usuario_para_refresh(
     correo = payload.get("sub")
     if not correo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token sin usuario")
-    condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
-    await bind_rls_tenant(db, condo_id)
-    sid, session_epoch = _extraer_sid_y_epoch(payload)
-    user = await _verificar_usuario_sesion_vigente(
+    user, _ = await _verificar_usuario_sesion_vigente(
         db,
         redis_conn,
+        payload,
         str(correo),
-        sid,
         status.HTTP_401_UNAUTHORIZED,
-        session_epoch=session_epoch,
     )
-    await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
     return user
 
 
@@ -521,18 +495,13 @@ async def get_me(
 ) -> AuthMeResponse:
     """Devuelve el perfil completo del usuario autenticado y rehidrata la cookie CSRF."""
     payload = _decodificar_access_token_me(extract_bearer_or_cookie_token(request))
-    condo_id = int(payload.get("condominio_id") or DEFAULT_CONDOMINIO_ID)
-    await bind_rls_tenant(db, condo_id)
-    sid, session_epoch = _extraer_sid_y_epoch(payload)
-    user = await _verificar_usuario_sesion_vigente(
+    user, sid = await _verificar_usuario_sesion_vigente(
         db,
         redis_conn,
+        payload,
         str(payload["sub"]),
-        sid,
         status.HTTP_404_NOT_FOUND,
-        session_epoch=session_epoch,
     )
-    await bind_rls_tenant(db, int(getattr(user, "condominio_id", condo_id) or condo_id))
 
     csrf_token = generate_csrf_token(sid or str(user.correo))
     response.headers["X-CSRF-Token"] = csrf_token

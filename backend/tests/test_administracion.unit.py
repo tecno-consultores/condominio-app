@@ -160,6 +160,43 @@ async def _listar_y_asegurar_rol(
             finally:
                 app.dependency_overrides.clear()
 
+        # 4. Miembro de Junta con clave temporal pendiente (debe_cambiar_password=True) recibe DTO público mínimo
+        async with factory() as session:
+            pres_db = (await session.execute(select(Usuario).where(Usuario.id == ctx.presidente_id))).scalar_one()
+            pres_db.debe_cambiar_password = True
+            await session.commit()
+
+        pres_temp = await _cargar_usuario(factory, ctx.presidente_id)
+        try:
+            _instalar_overrides(factory, fake_redis, usuario=pres_temp)
+            resp_temp_ov = await client.get("/api/estructura/unidades")
+            assert resp_temp_ov.status_code == 200
+            assert set(resp_temp_ov.json()[0].keys()) == {"id", "identificador", "estructura_id"}
+            assert "alicuota" not in resp_temp_ov.json()[0]
+        finally:
+            app.dependency_overrides.clear()
+
+        try:
+            _instalar_overrides(factory, fake_redis, usuario=None)
+            tok_pres_temp = create_access_token(
+                data={"sub": pres_temp.correo, "condominio_id": pres_temp.condominio_id},
+                expires_delta=timedelta(minutes=5),
+            )
+            resp_temp_jwt = await client.get(
+                "/api/estructura/unidades",
+                headers={"Authorization": f"Bearer {tok_pres_temp}"},
+            )
+            assert resp_temp_jwt.status_code == 200
+            assert set(resp_temp_jwt.json()[0].keys()) == {"id", "identificador", "estructura_id"}
+            assert "alicuota" not in resp_temp_jwt.json()[0]
+        finally:
+            app.dependency_overrides.clear()
+
+        async with factory() as session:
+            pres_db = (await session.execute(select(Usuario).where(Usuario.id == ctx.presidente_id))).scalar_one()
+            pres_db.debe_cambiar_password = False
+            await session.commit()
+
 
 async def test_listar_unidades_visibilidad_junta_vs_publico() -> None:
     """Valida proyección diferencial (UnidadResponse vs UnidadPublicaResponse) y paginación."""

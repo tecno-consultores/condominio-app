@@ -553,6 +553,15 @@ async def test_forgot_and_reset_password_anti_enumeracion_y_epoch() -> None:
         token_reset = evento["cuerpo"].split(": ")[-1].strip()
         assert len(token_reset) >= 32
 
+        # Cooldown por correo evita spam en queue:notifications conservando respuesta 200 uniforme
+        r_spam = await ac.post("/api/auth/forgot-password", json={"correo": "prop@condo.test"})
+        r_spam_case = await ac.post("/api/auth/forgot-password", json={"correo": "PROP@condo.test"})
+        assert r_spam.status_code == 200
+        assert r_spam_case.status_code == 200
+        assert r_spam.json()["mensaje"] == r_ok.json()["mensaje"]
+        assert r_spam_case.json()["mensaje"] == r_ok.json()["mensaje"]
+        assert len(fake_redis.lists.get("queue:notifications", [])) == 1
+
         # Consumir token en /api/auth/reset-password (exento de CSRF)
         r_reset = await ac.post(
             "/api/auth/reset-password",
@@ -560,12 +569,13 @@ async def test_forgot_and_reset_password_anti_enumeracion_y_epoch() -> None:
         )
         assert r_reset.status_code == 200
 
-        # Reutilizar el mismo token falla con 401
+        # Reutilizar el mismo token falla con 401 y detalle exacto
         r_replay = await ac.post(
             "/api/auth/reset-password",
             json={"token": token_reset, "nueva_password": "ClaveSeguraOtra123!"},
         )
         assert r_replay.status_code == 401
+        assert r_replay.json()["detail"] == "Token de recuperación inválido o expirado."
 
         # La sesión previa queda invalidada (401) tras bump de epoch, pero el nuevo login funciona
         assert (await ac.get("/api/auth/me")).status_code == 401
@@ -696,15 +706,32 @@ async def test_multi_inmueble_unidad_activa_y_contrato_cerrado() -> None:
         )
         assert r_login.status_code == 200
         csrf_tok = r_login.json()["csrf_token"]
-        assert len(r_login.json()["unidades_ocupadas"]) == 2
+        unidades_login = r_login.json()["unidades_ocupadas"]
+        assert [u["id"] for u in unidades_login] == [unidad_c_id, ctx.unidad_a_id]
+        assert unidades_login[0] == {
+            "id": unidad_c_id,
+            "identificador": "1-C",
+            "tipo": "INQUILINO",
+            "alicuota": "15.0000",
+        }
 
-        # Cambiar a unidad sin contrato activo -> 403
+        # Cambiar a unidad sin contrato activo -> 403 con detalle exacto
         r_forbidden = await ac.put(
             "/api/auth/unidad-activa",
             headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "unit-forb-001"},
             json={"unidad_id": unidad_ajena_id},
         )
         assert r_forbidden.status_code == 403
+        assert r_forbidden.json()["detail"] == "No tienes un contrato de ocupación activo para la unidad seleccionada."
+
+        # Cambiar a la segunda unidad de la lista (ctx.unidad_a_id) valida búsqueda preferida != ocupadas[0]
+        r_switch_a = await ac.put(
+            "/api/auth/unidad-activa",
+            headers={"X-CSRF-Token": csrf_tok, "Idempotency-Key": "unit-ok-000"},
+            json={"unidad_id": ctx.unidad_a_id},
+        )
+        assert r_switch_a.status_code == 200
+        assert r_switch_a.json()["unidad_activa_id"] == ctx.unidad_a_id
 
         # Cambiar a unidad_c con contrato activo -> 200 y persiste
         r_switch = await ac.put(
@@ -810,14 +837,16 @@ async def test_reset_password_limpia_lockout_previo_para_reingreso_inmediato() -
 
 
 @pytest.mark.asyncio
-async def test_auth_recovery_service_unitarios_fronteras_y_dedup() -> None:
-    """Cubre helpers de auth_recovery_service: _entero_estricto_o_none, dedup contratos, inactivos y errores exactos."""
+async def test_auth_recovery_service_unitarios_fronteras_y_dedup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cubre helpers de auth_recovery_service: fronteras, dedup orden desc, cooldown, RLS, 401/403 y 503 prod."""
     from types import SimpleNamespace
 
     from fastapi import HTTPException
 
     from src import auth_recovery_service as ars
+    from src.database import DEFAULT_CONDOMINIO_ID
     from src.redis_client import create_password_reset_token
+    from src.schemas import UnidadOcupadaResumen
 
     assert ars._entero_estricto_o_none(5) == 5
     assert ars._entero_estricto_o_none(True) is None
@@ -825,55 +854,139 @@ async def test_auth_recovery_service_unitarios_fronteras_y_dedup() -> None:
     assert ars._entero_estricto_o_none("5") is None
     assert ars._entero_estricto_o_none(None) is None
 
+    u1 = UnidadOcupadaResumen(id=10, identificador="A-10", tipo="PROPIETARIO", alicuota=Decimal("10.0000"))
+    u2 = UnidadOcupadaResumen(id=20, identificador="A-20", tipo="INQUILINO", alicuota=Decimal("20.0000"))
+    assert ars._seleccionar_unidad_activa(10, []) is None
+    assert ars._seleccionar_unidad_activa(None, [u1, u2]) == 10
+    assert ars._seleccionar_unidad_activa(20, [u1, u2]) == 20
+    assert ars._seleccionar_unidad_activa(999, [u1, u2]) == 10
+
     async with _entorno_auth() as (factory, ctx, _ac):
         async with factory() as session:
-            # Non-Usuario objeto en resolver_unidad_activa_id
+            # Non-Usuario objeto en resolver_unidad_activa_id (con y sin atributo)
             assert await ars.resolver_unidad_activa_id(session, SimpleNamespace(unidad_activa_id=9)) == 9
             assert await ars.resolver_unidad_activa_id(session, SimpleNamespace(unidad_activa_id=True)) is None
+            assert await ars.resolver_unidad_activa_id(session, SimpleNamespace()) is None
 
-            # Duplicado de contrato para la misma unidad -> deduplicado por vistas
-            session.add(
-                ContratoOcupacion(
-                    condominio_id=1,
-                    usuario_id=ctx.propietario_id,
-                    unidad_id=ctx.unidad_a_id,
-                    tipo_ocupante="PROPIETARIO",
-                    es_activo=True,
-                )
+            # Contrato inactivo (es_activo=False) se ignora; duplicado más reciente (id desc) gana tipo_ocupante
+            unidad_inactiva = Unidad(
+                condominio_id=1,
+                identificador="9-INACT",
+                estructura_id=ctx.estructura_id,
+                alicuota=Decimal("5.0000"),
+            )
+            unidad_cerrada = Unidad(
+                condominio_id=1,
+                identificador="9-CERR",
+                estructura_id=ctx.estructura_id,
+                alicuota=Decimal("5.0000"),
+            )
+            session.add_all([unidad_inactiva, unidad_cerrada])
+            await session.flush()
+            session.add_all(
+                [
+                    ContratoOcupacion(
+                        condominio_id=1,
+                        usuario_id=ctx.propietario_id,
+                        unidad_id=unidad_inactiva.id,
+                        tipo_ocupante="INQUILINO",
+                        es_activo=False,
+                    ),
+                    ContratoOcupacion(
+                        condominio_id=1,
+                        usuario_id=ctx.propietario_id,
+                        unidad_id=unidad_cerrada.id,
+                        tipo_ocupante="INQUILINO",
+                        es_activo=True,
+                        fecha_fin=datetime.now(UTC),
+                    ),
+                    ContratoOcupacion(
+                        condominio_id=1,
+                        usuario_id=ctx.propietario_id,
+                        unidad_id=ctx.unidad_a_id,
+                        tipo_ocupante="INQUILINO",
+                        es_activo=True,
+                    ),
+                ]
             )
             await session.commit()
             ocupadas = await ars.consultar_unidades_ocupadas(session, ctx.propietario_id)
-            assert [u.id for u in ocupadas] == [ctx.unidad_a_id]
+            assert len(ocupadas) == 1
+            assert ocupadas[0].id == ctx.unidad_a_id
+            assert ocupadas[0].identificador == "1-A"
+            assert ocupadas[0].tipo == "INQUILINO"
+            assert ocupadas[0].alicuota == Decimal("60.0000")
 
             prop = await session.get(Usuario, ctx.propietario_id)
             assert prop is not None
             assert await ars.resolver_unidad_activa_id(session, prop, ocupadas=None) == ctx.unidad_a_id
+            assert await ars.resolver_unidad_activa_id(session, prop, ocupadas=[u2]) == 20
+            assert await ars.resolver_unidad_activa_id(session, prop, ocupadas=[]) is None
 
+            prop.debe_cambiar_password = True
+            await session.commit()
             me_dto = await ars.construir_auth_me_response(session, prop)
+            assert me_dto.id == prop.id
+            assert me_dto.nombre == prop.nombre
             assert me_dto.cedula == prop.cedula
+            assert me_dto.correo == prop.correo
             assert me_dto.telefono == prop.telefono
-            assert me_dto.debe_cambiar_password is False
+            assert me_dto.es_activo is True
+            assert me_dto.rol == prop.rol
+            assert me_dto.debe_cambiar_password is True
+            assert me_dto.unidad_activa_id == ctx.unidad_a_id
+            assert me_dto.unidades_ocupadas == ocupadas
 
-            # Usuario inactivo en forgot-password NO encola correo; token de usuario inactivo falla con 401
+            # ejecutar_set_unidad_activa rechaza contrato inactivo, cerrado y otro condominio
+            for bad_unit_id in (unidad_inactiva.id, unidad_cerrada.id):
+                with pytest.raises(HTTPException) as exc_bad_u:
+                    await ars.ejecutar_set_unidad_activa(session, prop, bad_unit_id)
+                assert exc_bad_u.value.status_code == 403
+                assert (
+                    exc_bad_u.value.detail == "No tienes un contrato de ocupación activo para la unidad seleccionada."
+                )
+
+            prop.condominio_id = 99
+            with pytest.raises(HTTPException) as exc_other_condo:
+                await ars.ejecutar_set_unidad_activa(session, prop, ctx.unidad_a_id)
+            assert exc_other_condo.value.status_code == 403
+            prop.condominio_id = 0
+            me_fallback_condo = await ars.ejecutar_set_unidad_activa(session, prop, ctx.unidad_a_id)
+            assert me_fallback_condo.unidad_activa_id == ctx.unidad_a_id
+            prop.condominio_id = 1
+            await session.commit()
+
+            # Usuario inactivo en forgot-password NO encola correo; cooldown evita 2do envío; token inválido falla 401
             encolados: list[str] = []
 
             class _MemRedis:
                 def __init__(self) -> None:
                     self.kv: dict[str, str] = {}
+                    self.epoch = 0
 
-                async def set(self, k: str, v: str, ex: int | None = None) -> bool:
+                async def set(self, k: str, v: str, ex: int | None = None, nx: bool = False) -> bool:
                     del ex
+                    if nx and k in self.kv:
+                        return False
                     self.kv[k] = v
                     return True
 
                 async def getdel(self, k: str) -> str | None:
                     return self.kv.pop(k, None)
 
+                async def delete(self, *keys: str) -> int:
+                    return sum(1 for k in keys if self.kv.pop(k, None) is not None)
+
+                async def eval(self, _script: str, _numkeys: int, *_args: Any) -> int:
+                    self.epoch += 1
+                    return self.epoch
+
                 async def rpush(self, _q: str, payload: str) -> int:
                     encolados.append(payload)
                     return len(encolados)
 
-            mem_r = cast(aioredis.Redis, _MemRedis())
+            mem_raw = _MemRedis()
+            mem_r = cast(aioredis.Redis, mem_raw)
             fantasma = Usuario(
                 condominio_id=1,
                 nombre="Fantasma Recovery",
@@ -887,21 +1000,51 @@ async def test_auth_recovery_service_unitarios_fronteras_y_dedup() -> None:
             session.add(fantasma)
             await session.commit()
             await session.refresh(fantasma)
+
+            session.sync_session.info["tenant_id"] = "999"
             await ars.ejecutar_forgot_password(session, mem_r, fantasma.correo)
+            assert session.sync_session.info["tenant_id"] == str(DEFAULT_CONDOMINIO_ID)
             assert encolados == []
 
             await ars.ejecutar_forgot_password(session, mem_r, prop.correo)
             assert len(encolados) == 1
-            assert json.loads(encolados[0])["asunto"] == "Recuperación de contraseña — Condominio App"
+            correo_evt = json.loads(encolados[0])
+            assert correo_evt["destinatarios"] == [prop.correo]
+            assert correo_evt["asunto"] == "Recuperación de contraseña — Condominio App"
+            assert correo_evt["cuerpo"].startswith(
+                "Tu código de recuperación de contraseña (válido por 15 minutos) es: "
+            )
+            # Segunda solicitud inmediata cae en cooldown -> no encola segundo correo
+            await ars.ejecutar_forgot_password(session, mem_r, prop.correo)
+            assert len(encolados) == 1
 
+            # Producción fail-closed cuando KeyDB no está disponible en forgot-password
+            monkeypatch.setenv("APP_ENV", "production")
+            with pytest.raises(HTTPException) as exc_prod_503:
+                await ars.ejecutar_forgot_password(session, cast(aioredis.Redis, None), prop.correo)
+            assert exc_prod_503.value.status_code == 503
+            monkeypatch.setenv("APP_ENV", "development")
+
+            # Reset con token de usuario inactivo, inexistente o inválido -> 401 detalle exacto
             tok_ghost = await create_password_reset_token(mem_r, fantasma.id)
-            with pytest.raises(HTTPException) as exc_ghost:
-                await ars.ejecutar_reset_password(session, mem_r, tok_ghost, "NuevaClaveValida123!")
-            assert exc_ghost.value.status_code == 401
-            assert exc_ghost.value.detail == "Token de recuperación inválido o expirado."
+            tok_missing = await create_password_reset_token(mem_r, 999_999)
+            for bad_tok in ("token-inexistente", tok_ghost, tok_missing):
+                with pytest.raises(HTTPException) as exc_bad_reset:
+                    await ars.ejecutar_reset_password(session, mem_r, bad_tok, "NuevaClaveValida123!")
+                assert exc_bad_reset.value.status_code == 401
+                assert exc_bad_reset.value.detail == "Token de recuperación inválido o expirado."
+
+            # Reset exitoso limpia debe_cambiar_password=False, fija RLS y sube epoch
+            session.sync_session.info["tenant_id"] = "999"
+            tok_prop = await create_password_reset_token(mem_r, prop.id)
+            await ars.ejecutar_reset_password(session, mem_r, tok_prop, "ClaveReseteadaReal1!")
+            assert session.sync_session.info["tenant_id"] == str(DEFAULT_CONDOMINIO_ID)
+            await session.refresh(prop)
+            assert prop.debe_cambiar_password is False
+            assert mem_raw.epoch == 1
 
             with pytest.raises(HTTPException) as exc_same:
-                await ars.ejecutar_change_password(session, mem_r, prop, "ClaveReal11X!", "ClaveReal11X!")
+                await ars.ejecutar_change_password(session, mem_r, prop, "ClaveReseteadaReal1!", "ClaveReseteadaReal1!")
             assert exc_same.value.status_code == 400
             assert exc_same.value.detail == "La nueva contraseña debe ser diferente a la actual."
 
@@ -909,3 +1052,12 @@ async def test_auth_recovery_service_unitarios_fronteras_y_dedup() -> None:
                 await ars.ejecutar_change_password(session, mem_r, prop, "OtraClave999!", "ClaveDiferente123!")
             assert exc_bad_pw.value.status_code == 400
             assert exc_bad_pw.value.detail == "La contraseña actual es incorrecta."
+
+            prop.debe_cambiar_password = True
+            await session.commit()
+            new_epoch = await ars.ejecutar_change_password(
+                session, mem_r, prop, "ClaveReseteadaReal1!", "ClaveFinalRotada9!"
+            )
+            assert new_epoch == 2
+            await session.refresh(prop)
+            assert prop.debe_cambiar_password is False

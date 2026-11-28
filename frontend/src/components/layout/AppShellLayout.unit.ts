@@ -372,4 +372,85 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
       vi.stubGlobal('WebSocket', originalWs);
     }
   });
+
+  it('no abre WebSocket mientras debe_cambiar_password=true y conecta solo al completar rotación de clave', async () => {
+    const originalWs = globalThis.WebSocket;
+    class GuardedFakeWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static instances: GuardedFakeWs[] = [];
+      readyState = GuardedFakeWs.CONNECTING;
+      onopen: ((e: Event) => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      constructor(public readonly url: string) {
+        GuardedFakeWs.instances.push(this);
+      }
+      send(): void {
+        // noop
+      }
+      close(): void {
+        this.readyState = GuardedFakeWs.CLOSED;
+      }
+    }
+    vi.stubGlobal('WebSocket', GuardedFakeWs as unknown as typeof WebSocket);
+    try {
+      const authStore = useAuthStore();
+      authStore.setProfileForTesting({
+        id: 202,
+        nombre: 'Luis Temporal',
+        cedula: 'V-22222222',
+        correo: 'luis.temp@condominio.test',
+        telefono: '04140000202',
+        es_activo: true,
+        rol: 'PRESIDENTE',
+        debe_cambiar_password: true,
+        unidad_activa_id: 1,
+      });
+
+      const wrapper = mount(AppShellLayout, { slots: { default: '<div>Ok</div>' } });
+      await flushPromises();
+      expect(GuardedFakeWs.instances).toHaveLength(0);
+      expect(wrapper.find('#ws-connection-badge').attributes('data-state')).toBe('disconnected');
+
+      // Al completar cambio de clave, habilita conexión WS en vivo
+      authStore.setProfileForTesting({
+        ...authStore.data!,
+        debe_cambiar_password: false,
+      });
+      await flushPromises();
+      expect(GuardedFakeWs.instances).toHaveLength(1);
+      const ws = GuardedFakeWs.instances[0]!;
+      ws.readyState = GuardedFakeWs.OPEN;
+      ws.onopen?.(new Event('open'));
+      ws.onmessage?.({
+        data: JSON.stringify({
+          tipo: 'SISTEMA',
+          condominio_id: 1,
+          unidad_id: null,
+          titulo: 'Aviso activo',
+          detalle: 'Conectado tras rotación',
+          timestamp: '2026-11-28T00:00:00Z',
+        }),
+      } as MessageEvent);
+      await flushPromises();
+      expect(wrapper.find('#realtime-toast-banner').text()).toContain('Aviso activo');
+
+      // Si vuelve a marcarse debe_cambiar_password=true, cierra WS y descarta notificación
+      authStore.setProfileForTesting({
+        ...authStore.data!,
+        debe_cambiar_password: true,
+      });
+      await flushPromises();
+      expect(ws.readyState).toBe(GuardedFakeWs.CLOSED);
+      expect(wrapper.find('#realtime-toast-banner').exists()).toBe(false);
+      expect(wrapper.find('#ws-connection-badge').attributes('data-state')).toBe('disconnected');
+      wrapper.unmount();
+    } finally {
+      vi.stubGlobal('WebSocket', originalWs);
+    }
+  });
 });
