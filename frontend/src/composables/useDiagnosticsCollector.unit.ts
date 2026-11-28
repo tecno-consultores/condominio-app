@@ -248,4 +248,79 @@ describe('useDiagnosticsCollector.ts (Ring Buffer 500 eventos INFO+ y telemetrí
 
     onlineSpy.mockRestore();
   });
+
+  it('captura errores en rutas pre-login/fantasma en buffer local sin disparar POST 401 y normaliza status_code/latencia_ms', () => {
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue({ registrado: true, total_en_buffer: 1 });
+    const { uiDiagnosticBuffer } = useDiagnosticsCollector();
+    const originalPath = window.location.pathname;
+
+    try {
+      for (const publicRoute of ['/login', '/register', '/recuperar-clave', '/espera-aprobacion']) {
+        window.history.pushState({}, '', publicRoute);
+        captureVueAppError(new Error(`Crash en ${publicRoute}`), 'mounted');
+        window.dispatchEvent(
+          new ErrorEvent('error', {
+            message: `Window error en ${publicRoute}`,
+            filename: 'main.js',
+          }),
+        );
+        const rej = new Event('unhandledrejection') as PromiseRejectionEvent;
+        Object.defineProperty(rej, 'reason', { value: new Error(`Rej en ${publicRoute}`) });
+        window.dispatchEvent(rej);
+        window.dispatchEvent(
+          new CustomEvent('condominio:api-diagnostic-event', {
+            detail: { ok: false, status: 500, url: '/api/estructura/unidades', latencyMs: 42 },
+          }),
+        );
+      }
+      expect(uiDiagnosticBuffer.value).toHaveLength(16);
+      expect(postSpy).not.toHaveBeenCalled();
+    } finally {
+      window.history.pushState({}, '', originalPath);
+    }
+
+    // Normalización estricta de status_code (entero 0..599) y latencia_ms (finito 0..600000)
+    const validBounds = pushDiagnosticEvent({
+      categoria: 'HTTP_ERROR',
+      mensaje: 'Fronteras válidas',
+      status_code: 599,
+      latencia_ms: 0,
+    });
+    expect(validBounds.status_code).toBe(599);
+    expect(validBounds.latencia_ms).toBe(0);
+
+    const zeroStatus = pushDiagnosticEvent({
+      categoria: 'HTTP_ERROR',
+      mensaje: 'Status cero y latencia acotada',
+      status_code: 0,
+      latencia_ms: 750_000,
+    });
+    expect(zeroStatus.status_code).toBe(0);
+    expect(zeroStatus.latencia_ms).toBe(600_000);
+
+    for (const badStatus of [-1, 600, 4403, 500.5, Number.NaN, '500' as unknown as number]) {
+      const ev = pushDiagnosticEvent({
+        categoria: 'VUE_EXCEPTION',
+        mensaje: `Status inválido ${String(badStatus)}`,
+        status_code: badStatus,
+      });
+      expect(ev.status_code).toBeNull();
+    }
+
+    for (const badLatency of [
+      -0.1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '12' as unknown as number,
+    ]) {
+      const ev = pushDiagnosticEvent({
+        categoria: 'HTTP_ERROR',
+        mensaje: `Latencia inválida ${String(badLatency)}`,
+        latencia_ms: badLatency,
+      });
+      expect(ev.latencia_ms).toBeNull();
+    }
+  });
 });

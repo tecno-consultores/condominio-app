@@ -23,7 +23,14 @@ export interface UiEventoDiagnosticoResponse {
 }
 
 export const MAX_DIAGNOSTIC_RING_ITEMS = 500;
+const MAX_DIAGNOSTIC_LATENCY_MS = 600_000;
 const UI_EVENTS_ENDPOINT = '/api/sistema/diagnostico/ui-eventos';
+const PREAUTH_TELEMETRY_EXCLUDED_PATHS: ReadonlySet<string> = new Set([
+  '/login',
+  '/register',
+  '/recuperar-clave',
+  '/espera-aprobacion',
+]);
 
 const uiDiagnosticBuffer = ref<UiEventoDiagnosticoItem[]>([]);
 let listenersAttached = false;
@@ -32,12 +39,31 @@ function isNavigatorOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function shouldPostTelemetry(statusCode?: number | null, urlStr?: string | null): boolean {
+function normalizeStatusCode(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 599) {
+    return null;
+  }
+  return raw;
+}
+
+function normalizeLatencyMs(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return null;
+  }
+  return Math.min(raw, MAX_DIAGNOSTIC_LATENCY_MS);
+}
+
+function shouldPostTelemetry(
+  statusCode?: number | null,
+  urlStr?: string | null,
+  routePath?: string,
+): boolean {
   const isSilentStatus = statusCode === 0 || statusCode === 401;
   const isExcludedUrl = Boolean(
     urlStr && (urlStr.includes('/api/auth/') || urlStr.includes('/api/sistema/diagnostico/')),
   );
-  return !isNavigatorOffline() && !isSilentStatus && !isExcludedUrl;
+  const isPreAuthRoute = Boolean(routePath && PREAUTH_TELEMETRY_EXCLUDED_PATHS.has(routePath));
+  return !isNavigatorOffline() && !isSilentStatus && !isExcludedUrl && !isPreAuthRoute;
 }
 
 export async function reportDiagnosticEventToBackend(
@@ -64,9 +90,9 @@ export function pushDiagnosticEvent(
     categoria: event.categoria,
     mensaje: String(event.mensaje || 'Evento de diagnóstico de interfaz').slice(0, 1000),
     ruta: currentRoute.slice(0, 255),
-    status_code: event.status_code ?? null,
+    status_code: normalizeStatusCode(event.status_code),
     url: event.url ? event.url.slice(0, 500) : null,
-    latencia_ms: event.latencia_ms ?? null,
+    latencia_ms: normalizeLatencyMs(event.latencia_ms),
   };
   uiDiagnosticBuffer.value = [entry, ...uiDiagnosticBuffer.value].slice(
     0,
@@ -100,13 +126,13 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 export function captureVueAppError(err: unknown, info?: string): UiEventoDiagnosticoItem {
   const baseMessage = extractErrorMessage(err, 'Excepción inesperada en Vue 3');
   const fullMessage = info ? `${baseMessage} [${info}]` : baseMessage;
-  const statusCode = (err as { status?: number } | null)?.status ?? null;
+  const rawStatus = (err as { status?: number } | null)?.status ?? null;
   const entry = pushDiagnosticEvent({
     categoria: 'VUE_EXCEPTION',
     mensaje: fullMessage,
-    status_code: statusCode,
+    status_code: rawStatus,
   });
-  if (shouldPostTelemetry(statusCode, null)) {
+  if (shouldPostTelemetry(entry.status_code, null, entry.ruta)) {
     postTelemetrySilently(entry);
   }
   return entry;
@@ -132,7 +158,7 @@ function handleApiDiagnosticCustomEvent(evt: Event): void {
     url: detail.url ?? null,
     latencia_ms: detail.latencyMs ?? null,
   });
-  if (shouldPostTelemetry(statusCode, urlStr)) {
+  if (shouldPostTelemetry(entry.status_code, urlStr, entry.ruta)) {
     postTelemetrySilently(entry);
   }
 }
@@ -146,7 +172,7 @@ function handleWindowErrorEvent(evt: ErrorEvent): void {
     mensaje: evt.message,
     url: evt.filename || null,
   });
-  if (shouldPostTelemetry(null, evt.filename)) {
+  if (shouldPostTelemetry(null, evt.filename, entry.ruta)) {
     postTelemetrySilently(entry);
   }
 }
@@ -154,13 +180,13 @@ function handleWindowErrorEvent(evt: ErrorEvent): void {
 function handleUnhandledRejectionEvent(evt: PromiseRejectionEvent): void {
   const reason = evt?.reason;
   const message = extractErrorMessage(reason, 'Promesa rechazada sin controlador');
-  const statusCode = (reason as { status?: number } | null)?.status ?? null;
+  const rawStatus = (reason as { status?: number } | null)?.status ?? null;
   const entry = pushDiagnosticEvent({
     categoria: 'UNHANDLED_REJECTION',
     mensaje: message,
-    status_code: statusCode,
+    status_code: rawStatus,
   });
-  if (shouldPostTelemetry(statusCode, null)) {
+  if (shouldPostTelemetry(entry.status_code, null, entry.ruta)) {
     postTelemetrySilently(entry);
   }
 }

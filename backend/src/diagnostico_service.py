@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import threading
 import time
 from collections import deque
 from datetime import UTC, datetime
@@ -69,6 +70,8 @@ _API_LOG_HANDLER: _ApiDiagnosticLogHandler | None = None
 _UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn.error", "uvicorn.access")
 
 _WORKER_PENDING_LOGS: deque[str] = deque(maxlen=WORKER_LOG_RING_SIZE)
+_WORKER_LOG_LOCK = threading.Lock()
+_WORKER_RETRY_BACKED_UP: dict[int, int] = {}
 _WORKER_HANDLER_INSTALLED = False
 
 _LOCAL_UI_EVENTS_FALLBACK: dict[int, deque[dict[str, Any]]] = {}
@@ -125,7 +128,8 @@ class _WorkerDiagnosticLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         linea = _formatear_registro_seguro(self, record)
         if linea is not None:
-            _WORKER_PENDING_LOGS.append(linea)
+            with _WORKER_LOG_LOCK:
+                _WORKER_PENDING_LOGS.append(linea)
 
 
 def _asegurar_nivel_info(target_logger: logging.Logger) -> None:
@@ -182,29 +186,45 @@ def obtener_lineas_log_api(limite: int = DEFAULT_DIAGNOSTIC_LOG_LINES) -> list[s
 def reiniciar_estado_diagnostico_local() -> None:
     """Limpia buffers locales en memoria para aislamiento determinista de pruebas unitarias."""
     _API_LOG_RING_BUFFER.clear()
-    _WORKER_PENDING_LOGS.clear()
+    with _WORKER_LOG_LOCK:
+        _WORKER_PENDING_LOGS.clear()
+        _WORKER_RETRY_BACKED_UP.clear()
     _LOCAL_UI_EVENTS_FALLBACK.clear()
     _LOCAL_WORKER_LOGS_FALLBACK.clear()
 
 
+def _prefijo_ya_respaldado(condominio_id: int, pendientes: list[str], esperado: int) -> int:
+    buf = _LOCAL_WORKER_LOGS_FALLBACK.get(condominio_id)
+    if not buf or not 0 < esperado <= len(pendientes):
+        return 0
+    return esperado if list(buf)[-esperado:] == pendientes[:esperado] else 0
+
+
 def _guardar_worker_logs_local(condominio_id: int, lineas: list[str]) -> None:
+    if not lineas:
+        return
     buf = _LOCAL_WORKER_LOGS_FALLBACK.setdefault(condominio_id, deque(maxlen=WORKER_LOG_RING_SIZE))
     buf.extend(lineas)
 
 
-def _drenar_logs_worker_pendientes() -> list[str]:
-    pendientes = list(_WORKER_PENDING_LOGS)
-    _WORKER_PENDING_LOGS.clear()
-    return pendientes
+def _drenar_logs_worker_pendientes(condominio_id: int) -> tuple[list[str], int]:
+    with _WORKER_LOG_LOCK:
+        pendientes = list(_WORKER_PENDING_LOGS)
+        _WORKER_PENDING_LOGS.clear()
+        esperado = _WORKER_RETRY_BACKED_UP.pop(condominio_id, 0)
+    return pendientes, _prefijo_ya_respaldado(condominio_id, pendientes, esperado)
 
 
-def _reencolar_logs_worker_pendientes(no_entregadas: list[str]) -> None:
+def _reencolar_logs_worker_pendientes(condominio_id: int, no_entregadas: list[str]) -> None:
     """Re-encola líneas no entregadas al frente respetando orden cronológico y WORKER_LOG_RING_SIZE."""
     if not no_entregadas:
         return
-    combinadas = [*no_entregadas, *_WORKER_PENDING_LOGS]
-    _WORKER_PENDING_LOGS.clear()
-    _WORKER_PENDING_LOGS.extend(combinadas[-WORKER_LOG_RING_SIZE:])
+    with _WORKER_LOG_LOCK:
+        combinadas = [*no_entregadas, *_WORKER_PENDING_LOGS]
+        _WORKER_PENDING_LOGS.clear()
+        _WORKER_PENDING_LOGS.extend(combinadas[-WORKER_LOG_RING_SIZE:])
+        descartadas = max(0, len(combinadas) - WORKER_LOG_RING_SIZE)
+        _WORKER_RETRY_BACKED_UP[condominio_id] = max(0, len(no_entregadas) - descartadas)
 
 
 async def _publicar_lineas_worker_en_keydb(
@@ -223,7 +243,7 @@ async def _publicar_lineas_worker_en_keydb(
         await redis_client.ltrim(clave, 0, WORKER_LOG_RING_SIZE - 1)
         await redis_client.expire(clave, DIAGNOSTIC_KEYDB_TTL_SECONDS)
     except (RedisError, OSError):
-        _reencolar_logs_worker_pendientes(lineas[entregadas:])
+        _reencolar_logs_worker_pendientes(condominio_id, lineas[entregadas:])
         return entregadas
     return entregadas
 
@@ -234,8 +254,8 @@ async def volcar_telemetria_worker_keydb(
     tareas_saludables: bool,
 ) -> int:
     """Vuelca líneas pendientes INFO+ y latido del worker hacia KeyDB con reintento ante fallos transitorios."""
-    pendientes = _drenar_logs_worker_pendientes()
-    _guardar_worker_logs_local(condominio_id, pendientes)
+    pendientes, ya_respaldadas = _drenar_logs_worker_pendientes(condominio_id)
+    _guardar_worker_logs_local(condominio_id, pendientes[ya_respaldadas:])
     if redis_client is None:
         return len(pendientes)
     payload_hb = json.dumps(
@@ -249,7 +269,7 @@ async def volcar_telemetria_worker_keydb(
         await redis_client.set(clave_worker_heartbeat(condominio_id), payload_hb, ex=WORKER_HEARTBEAT_TTL_SECONDS)
         return await _publicar_lineas_worker_en_keydb(redis_client, condominio_id, pendientes)
     except (RedisError, OSError):
-        _reencolar_logs_worker_pendientes(pendientes)
+        _reencolar_logs_worker_pendientes(condominio_id, pendientes)
         return 0
     except (RuntimeError, AttributeError, TypeError):
         return 0

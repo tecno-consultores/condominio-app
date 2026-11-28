@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { defineStore, getActivePinia } from 'pinia';
 import type { Router } from 'vue-router';
+import { clearDiagnosticsBuffer } from '../composables/useDiagnosticsCollector';
 import {
   ApiError,
   apiRequest,
@@ -148,7 +149,7 @@ export const useAuthStore = defineStore('auth', () => {
     return occupiedUnits.value.find((u) => u.id === unitId) ?? null;
   });
 
-  function clearSession(): void {
+  function clearUnauthenticatedState(): void {
     data.value = null;
     isStale.value = false;
     errorMessage.value = null;
@@ -156,7 +157,20 @@ export const useAuthStore = defineStore('auth', () => {
     rbacNotice.value = null;
     sessionHydrated.value = true;
     resetCsrfToken();
+  }
+
+  function clearSession(): void {
+    clearUnauthenticatedState();
+    clearDiagnosticsBuffer();
     runRegisteredResetters();
+  }
+
+  function teardownAuthState(): void {
+    if (data.value !== null) {
+      clearSession();
+    } else {
+      clearUnauthenticatedState();
+    }
   }
 
   async function fetchProfile(): Promise<UsuarioPerfil | null> {
@@ -165,7 +179,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const profile = await apiRequest<UsuarioPerfil>('/api/auth/me');
       if (!isValidProfilePayload(profile)) {
-        clearSession();
+        teardownAuthState();
         return null;
       }
       data.value = profile;
@@ -175,7 +189,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err) {
       const apiErr = err instanceof ApiError ? err : new ApiError(0, 'Error inesperado');
       if (apiErr.status === 401) {
-        clearSession();
+        teardownAuthState();
         return null;
       }
       errorMessage.value = apiErr.detail;
@@ -386,7 +400,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (data.value !== null) {
       await handleUnauthorizedError(err);
     } else {
-      clearSession();
+      clearUnauthenticatedState();
     }
   });
 

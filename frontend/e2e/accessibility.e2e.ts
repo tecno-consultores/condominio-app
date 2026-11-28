@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Condominio App Contributors
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { installCondominioApiMock, type ProfileKey } from './fixtures/condominioApiMock';
 import { Actor, BrowseTheWeb } from './screenplay/core';
+import { installNotificationWsMock } from './screenplay/phase8Questions';
 import {
   AxeCriticalOrSeriousViolations,
   CurrentColorScheme,
@@ -57,6 +58,38 @@ async function assertOpenModalLightAndDark(actor: Actor, label: string): Promise
   await assertThemeAxeAndOverflow(actor, `${label} (light)`);
   await actor.attemptsTo(ToggleColorTheme.to('dark'));
   await assertThemeAxeAndOverflow(actor, `${label} (dark)`);
+}
+
+async function clickFirstVisible(page: Page, selectors: string[]): Promise<void> {
+  for (const selector of selectors) {
+    const locator = page.locator(selector).first();
+    if ((await locator.count()) > 0 && (await locator.isVisible())) {
+      await locator.click();
+      return;
+    }
+  }
+  throw new Error(`No se encontró ningún selector visible entre: ${selectors.join(', ')}`);
+}
+
+async function submitLoginForm(page: Page, correo: string, password: string): Promise<void> {
+  await page.fill('#login-correo', correo);
+  await page.fill('#login-password', password);
+  await page.click('#btn-login-submit');
+}
+
+function assertCapturedDiagnosticEvents(
+  events: Array<{ categoria?: string; mensaje?: string; status_code?: number | null }>,
+): void {
+  expect(events.some((ev) => ev.mensaje?.includes('HTTP 500 en /api/auth/login'))).toBe(true);
+  expect(events.some((ev) => ev.mensaje?.includes('PreLoginCrashE2E'))).toBe(true);
+  expect(events.some((ev) => ev.mensaje?.includes('Origen E2E rechazado'))).toBe(true);
+  for (const ev of events) {
+    const validStatus =
+      ev.status_code === null ||
+      ev.status_code === undefined ||
+      (Number.isInteger(ev.status_code) && ev.status_code >= 0 && ev.status_code <= 599);
+    expect(validStatus).toBe(true);
+  }
 }
 
 test.describe('Hitos 5, 6, 10, 11 y 15 — Accesibilidad WCAG 2.1 AA, Best-Practice y Geometría Anti-JSDOM', () => {
@@ -275,5 +308,102 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
     await page.click('#btn-download-support-bundle');
     await expect(page.locator('#diag-bundle-success')).toBeVisible();
     await expect(page.locator('#diag-bundle-summary')).toContainText('worker/worker_logs.log');
+  });
+
+  test('7. Hito 27: Ciclo E2E pre-login -> WS anómalo -> paquete soporte -> logout sin fuga entre sesiones', async ({
+    page,
+  }) => {
+    const wsCtrl = await installNotificationWsMock(page);
+    await installCondominioApiMock(page, { initialProfile: null });
+
+    let preLoginTelemetryPosts = 0;
+    let failNextLoginWith500 = true;
+    let capturedBundleEvents: Array<{
+      categoria?: string;
+      mensaje?: string;
+      status_code?: number | null;
+    }> = [];
+
+    await page.route('**/api/sistema/diagnostico/ui-eventos', async (route) => {
+      if (new URL(page.url()).pathname === '/login') {
+        preLoginTelemetryPosts += 1;
+      }
+      await route.fallback();
+    });
+    await page.route('**/api/auth/login', async (route) => {
+      if (failNextLoginWith500 && route.request().method() === 'POST') {
+        failNextLoginWith500 = false;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Falla transitoria pre-login simulada' }),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.route('**/api/sistema/diagnostico/paquete', async (route) => {
+      if (route.request().method() === 'POST') {
+        const payload = route.request().postDataJSON() as {
+          eventos_frontend?: Array<{
+            categoria?: string;
+            mensaje?: string;
+            status_code?: number | null;
+          }>;
+        };
+        capturedBundleEvents = payload.eventos_frontend ?? [];
+      }
+      await route.fallback();
+    });
+
+    await page.goto('/login');
+    await expect(page.locator('#login-form')).toBeVisible();
+
+    // 1. Errores pre-login (HTTP 500 + unhandledrejection) se capturan sin disparar POST 401 a /ui-eventos
+    await submitLoginForm(page, 'administrador@condominio.test', 'AdminDia0Seguro123!');
+    await expect(page.locator('#login-error-banner')).toBeVisible();
+
+    await page.evaluate(() => {
+      const rejEvt = new Event('unhandledrejection');
+      Object.defineProperty(rejEvt, 'reason', { value: new Error('PreLoginCrashE2E') });
+      window.dispatchEvent(rejEvt);
+    });
+    expect(preLoginTelemetryPosts).toBe(0);
+
+    // 2. Login exitoso como ADMINISTRADOR + cierre anómalo de WebSocket (4403)
+    await submitLoginForm(page, 'administrador@condominio.test', 'AdminDia0Seguro123!');
+    await expect(page.locator('#app-shell')).toBeVisible();
+    await wsCtrl.waitForConnection(1);
+    wsCtrl.closeLatest(4403, 'Origen E2E rechazado');
+
+    // 3. Navegación SPA (sin recargar página) hacia /admin/diagnostico conserva buffer pre-login + WS
+    await clickFirstVisible(page, ['#side-diagnostico', '#nav-diagnostico']);
+    await expect(page.locator('#table-components-status')).toBeVisible();
+    await page.click('#tab-log-frontend');
+    const preLogoutLog = page.locator('#diag-log-output');
+    await expect(preLogoutLog).toContainText('HTTP 500 en /api/auth/login');
+    await expect(preLogoutLog).toContainText('PreLoginCrashE2E');
+    await expect(preLogoutLog).toContainText(
+      'Desconexión anómala WebSocket (código 4403: Origen E2E rechazado)',
+    );
+
+    // 4. Descarga de paquete incluye los 3 eventos con status_code válido para Pydantic (null o 0..599)
+    await page.click('#btn-download-support-bundle');
+    await expect(page.locator('#diag-bundle-success')).toBeVisible();
+    assertCapturedDiagnosticEvents(capturedBundleEvents);
+
+    // 5. Logout purga uiDiagnosticBuffer: nuevo login en el mismo navegador NO hereda eventos previos
+    await clickFirstVisible(page, ['#btn-sidebar-logout', '#btn-mobile-logout']);
+    await expect(page.locator('#login-form')).toBeVisible();
+
+    await submitLoginForm(page, 'administrador@condominio.test', 'AdminDia0Seguro123!');
+    await expect(page.locator('#app-shell')).toBeVisible();
+    await clickFirstVisible(page, ['#side-diagnostico', '#nav-diagnostico']);
+    await expect(page.locator('#table-components-status')).toBeVisible();
+    await page.click('#tab-log-frontend');
+    const postReloginText = await page.locator('#panel-log-frontend').innerText();
+    expect(postReloginText).not.toContain('PreLoginCrashE2E');
+    expect(postReloginText).not.toContain('HTTP 500 en /api/auth/login');
+    expect(postReloginText).not.toContain('Origen E2E rechazado');
   });
 });

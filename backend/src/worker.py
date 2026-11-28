@@ -393,9 +393,12 @@ async def _publicar_telemetria_worker_tick(
     tareas_saludables: bool,
 ) -> None:
     redis_fn = redis_getter or get_redis_client
-    client: Any = None
-    with contextlib.suppress(RedisError, OSError, RuntimeError, AttributeError, TypeError):
+    try:
         client = redis_fn()
+    except (RedisError, OSError):
+        return
+    except (RuntimeError, AttributeError, TypeError):
+        client = None
     await volcar_telemetria_worker_keydb(client, DEFAULT_CONDOMINIO_ID, tareas_saludables)
 
 

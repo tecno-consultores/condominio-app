@@ -722,6 +722,7 @@ async def test_volcar_telemetria_worker_reencola_y_reintenta_ante_fallos_transit
     ]
 
     # 3) Tope exacto WORKER_LOG_RING_SIZE: si no_entregadas + nuevas superan 500, conserva las 500 más recientes
+    # y evita duplicados en _LOCAL_WORKER_LOGS_FALLBACK al reintentar o tras múltiples ticks caídos
     class _OverflowFailRedis(_FakeKeyDb):
         async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
             del key, value, ex, nx
@@ -734,6 +735,79 @@ async def test_volcar_telemetria_worker_reencola_y_reintenta_ante_fallos_transit
     assert len(diag_svc._WORKER_PENDING_LOGS) == WORKER_LOG_RING_SIZE
     assert diag_svc._WORKER_PENDING_LOGS[0] == "linea-100"
     assert diag_svc._WORKER_PENDING_LOGS[-1] == "linea-599"
+
+    # Al recuperar KeyDB entrega 500 líneas y el fallback local conserva linea-100..599 sin duplicar
+    overflow_ok_redis = _FakeKeyDb()
+    assert await volcar_telemetria_worker_keydb(overflow_ok_redis, 3, True) == WORKER_LOG_RING_SIZE
+    local_fb_3 = list(diag_svc._LOCAL_WORKER_LOGS_FALLBACK[3])
+    assert len(local_fb_3) == WORKER_LOG_RING_SIZE
+    assert local_fb_3[0] == "linea-100"
+    assert local_fb_3[-1] == "linea-599"
+    assert len(set(local_fb_3)) == WORKER_LOG_RING_SIZE
+
+    # 3b) Caída multi-tick consecutiva (3 ticks fallidos + línea nueva) NO duplica fallback local
+    failing_redis = _FakeKeyDb(fail_ops=True)
+    diag_svc._WORKER_PENDING_LOGS.extend(["2026-11-28 [INFO] worker: MT-1", "2026-11-28 [INFO] worker: MT-2"])
+    assert await volcar_telemetria_worker_keydb(failing_redis, 9, True) == 0
+    assert await volcar_telemetria_worker_keydb(failing_redis, 9, True) == 0
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: MT-3")
+    assert await volcar_telemetria_worker_keydb(failing_redis, 9, True) == 0
+    assert list(diag_svc._LOCAL_WORKER_LOGS_FALLBACK[9]) == [
+        "2026-11-28 [INFO] worker: MT-1",
+        "2026-11-28 [INFO] worker: MT-2",
+        "2026-11-28 [INFO] worker: MT-3",
+    ]
+    # Recuperación entrega las 3 líneas una sola vez a KeyDB y mantiene el fallback local sin duplicados
+    mt_ok_redis = _FakeKeyDb()
+    assert await volcar_telemetria_worker_keydb(mt_ok_redis, 9, True) == 3
+    assert await diag_svc._leer_logs_worker(mt_ok_redis, 9, 10) == [
+        "2026-11-28 [INFO] worker: MT-1",
+        "2026-11-28 [INFO] worker: MT-2",
+        "2026-11-28 [INFO] worker: MT-3",
+    ]
+    assert list(diag_svc._LOCAL_WORKER_LOGS_FALLBACK[9]) == [
+        "2026-11-28 [INFO] worker: MT-1",
+        "2026-11-28 [INFO] worker: MT-2",
+        "2026-11-28 [INFO] worker: MT-3",
+    ]
+
+    # 3c) Si la cola se limpia externamente, el guard de prefijo respalda igual la nueva línea
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: PRE-CLEAR")
+    assert await volcar_telemetria_worker_keydb(failing_redis, 10, True) == 0
+    diag_svc._WORKER_PENDING_LOGS.clear()
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: POST-CLEAR")
+    assert await volcar_telemetria_worker_keydb(None, 10, True) == 1
+    assert list(diag_svc._LOCAL_WORKER_LOGS_FALLBACK[10]) == [
+        "2026-11-28 [INFO] worker: PRE-CLEAR",
+        "2026-11-28 [INFO] worker: POST-CLEAR",
+    ]
+
+    # 3d) _publicar_telemetria_worker_tick preserva _WORKER_PENDING_LOGS si redis_getter() lanza RedisError/OSError
+    from src import worker as worker_mod
+
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: keep-on-getter-error")
+
+    def _raise_redis_err() -> Any:
+        raise RedisError("redis getter unavailable")
+
+    def _raise_os_err() -> Any:
+        raise OSError("dns unreachable")
+
+    await worker_mod._publicar_telemetria_worker_tick(_raise_redis_err, True)
+    await worker_mod._publicar_telemetria_worker_tick(_raise_os_err, True)
+    assert list(diag_svc._WORKER_PENDING_LOGS) == ["2026-11-28 [INFO] worker: keep-on-getter-error"]
+
+    tick_ok_redis = _FakeKeyDb()
+    await worker_mod._publicar_telemetria_worker_tick(lambda: tick_ok_redis, True)
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
+    assert await diag_svc._leer_logs_worker(tick_ok_redis, 1, 10) == ["2026-11-28 [INFO] worker: keep-on-getter-error"]
+
+    def _raise_runtime_err() -> Any:
+        raise RuntimeError("client factory misconfigured")
+
+    diag_svc._WORKER_PENDING_LOGS.append("2026-11-28 [INFO] worker: runtime-fallback-local")
+    await worker_mod._publicar_telemetria_worker_tick(_raise_runtime_err, True)
+    assert len(diag_svc._WORKER_PENDING_LOGS) == 0
 
     # 4) Buffer vacío con fallo RedisError no falla y errores no-transitorios (RuntimeError) siguen fail-silent
     diag_svc._WORKER_PENDING_LOGS.clear()

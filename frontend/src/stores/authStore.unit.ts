@@ -10,6 +10,12 @@ import { useFinanceStore } from './financeStore';
 import { useOperationsStore } from './operationsStore';
 import { useGovernanceStore } from './governanceStore';
 import { useAccessAmenitiesStore } from './accessAmenitiesStore';
+import { useDiagnosticsStore } from './diagnosticsStore';
+import {
+  clearDiagnosticsBuffer,
+  pushDiagnosticEvent,
+  useDiagnosticsCollector,
+} from '../composables/useDiagnosticsCollector';
 import * as apiClient from '../services/apiClient';
 
 const PERFIL_ACTIVO: UsuarioPerfil = {
@@ -37,6 +43,7 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
   beforeEach(() => {
     setActivePinia(createPinia());
     apiClient.resetCsrfToken();
+    clearDiagnosticsBuffer();
     vi.restoreAllMocks();
   });
 
@@ -592,5 +599,78 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
     } finally {
       registerAuthRouter(null as unknown as Parameters<typeof registerAuthRouter>[0]);
     }
+  });
+
+  it('purga uiDiagnosticBuffer al cerrar sesión incluso sin instanciar diagnosticsStore y preserva eventos pre-login ante 401 no autenticado', async () => {
+    const { uiDiagnosticBuffer } = useDiagnosticsCollector();
+    const authStore = useAuthStore();
+
+    // 1. Usuario FANTASMA (ruta /espera-aprobacion sin AppShellLayout ni diagnosticsStore instanciado)
+    authStore.setProfileForTesting(PERFIL_FANTASMA);
+    pushDiagnosticEvent({
+      categoria: 'INFO',
+      mensaje: 'Evento privado de sesión fantasma',
+      ruta: '/espera-aprobacion',
+    });
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
+    vi.spyOn(apiClient, 'apiRequest').mockResolvedValueOnce({ message: 'ok' });
+    await authStore.logout();
+    expect(uiDiagnosticBuffer.value).toHaveLength(0);
+
+    // 2. Con diagnosticsStore ya registrado tras sesión previa, un 401/payload inválido sin sesión activa NO borra eventos pre-login
+    useDiagnosticsStore();
+    authStore.setProfileForTesting(null);
+    pushDiagnosticEvent({
+      categoria: 'HTTP_ERROR',
+      mensaje: 'HTTP 500 en /api/auth/login',
+      ruta: '/login',
+      status_code: 500,
+    });
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
+
+    vi.spyOn(apiClient, 'apiRequest').mockResolvedValueOnce(null as unknown as UsuarioPerfil);
+    expect(await authStore.fetchProfile()).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
+
+    vi.spyOn(apiClient, 'apiRequest').mockRejectedValueOnce(
+      new apiClient.ApiError(401, 'No autenticado'),
+    );
+    expect(await authStore.fetchProfile()).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'No auth' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'No refresh' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    await expect(apiClient.apiRequest('/api/auth/me')).rejects.toThrow();
+    expect(uiDiagnosticBuffer.value).toHaveLength(1);
+    expect(uiDiagnosticBuffer.value[0].mensaje).toBe('HTTP 500 en /api/auth/login');
+
+    // 3. En cambio, un 401 o payload inválido sobre sesión ACTIVA sí purga uiDiagnosticBuffer
+    authStore.setProfileForTesting(PERFIL_ACTIVO);
+    vi.spyOn(apiClient, 'apiRequest').mockRejectedValueOnce(
+      new apiClient.ApiError(401, 'Sesión expirada'),
+    );
+    expect(await authStore.fetchProfile()).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(0);
+
+    authStore.setProfileForTesting(PERFIL_ACTIVO);
+    pushDiagnosticEvent({
+      categoria: 'INFO',
+      mensaje: 'Evento de sesión autenticada con payload inválido',
+      ruta: '/dashboard',
+    });
+    vi.spyOn(apiClient, 'apiRequest').mockResolvedValueOnce(null as unknown as UsuarioPerfil);
+    expect(await authStore.fetchProfile()).toBeNull();
+    expect(uiDiagnosticBuffer.value).toHaveLength(0);
   });
 });
