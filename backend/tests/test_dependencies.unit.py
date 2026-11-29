@@ -1214,6 +1214,30 @@ async def test_exigir_idempotencia_con_get_current_user_sqlite() -> None:
                 assert r2.headers["X-Idempotency-Replayed"] == "true"
                 assert r2.json() == {"ok": 1}
                 assert llamadas == 1
+
+                # Ruta con cache_response_body=False: jamás almacena secretos en Redis y responde 409 en replay
+                secret_router = APIRouter(route_class=IdempotentAPIRoute)
+
+                @secret_router.post(
+                    "/operacion-secreta",
+                    status_code=201,
+                    dependencies=[
+                        Depends(exigir_idempotencia("op_secret", roles=("TESORERO",), cache_response_body=False))
+                    ],
+                )
+                async def _ep_secret() -> dict[str, str]:
+                    return {"secret_manual": "SUPERSECRETO1234"}
+
+                local_app.include_router(secret_router)
+                sec_headers = {"Authorization": f"Bearer {tok}", "Idempotency-Key": "real-idemp-secret-01"}
+                s1 = await ac.post("/operacion-secreta", json={"n": 1}, headers=sec_headers)
+                assert s1.status_code == 201
+                assert s1.json() == {"secret_manual": "SUPERSECRETO1234"}
+                for raw_val in fake_redis.data.values():
+                    assert "SUPERSECRETO1234" not in raw_val
+                s2 = await ac.post("/operacion-secreta", json={"n": 1}, headers=sec_headers)
+                assert s2.status_code == 409
+                assert "ya procesada" in s2.json()["detail"]
         finally:
             local_app.dependency_overrides.clear()
 

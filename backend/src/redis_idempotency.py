@@ -102,10 +102,10 @@ class IdempotencySlotResult:
 
 @dataclass(frozen=True)
 class IdempotencyResponsePayload:
-    """Cuerpo serializable persistido tras completar una operación 2xx."""
+    """Cuerpo serializable persistido tras completar una operación 2xx (None si contiene secretos efímeros)."""
 
     payload_hash: str
-    status_code: int
+    status_code: int | None
     body: Any
 
 
@@ -144,6 +144,11 @@ def _classify_idempotency_dict(record: dict[str, Any], payload_hash: str) -> Ide
         return IdempotencySlotResult(
             acquired=False,
             conflict_detail="Idempotency-Key reutilizada con un cuerpo de solicitud distinto.",
+        )
+    if record.get("state") == "CONSUMED":
+        return IdempotencySlotResult(
+            acquired=False,
+            conflict_detail="Petición duplicada detectada (Idempotency-Key ya procesada).",
         )
     if record.get("state") == "COMPLETED":
         status_val = record.get("status_code")
@@ -208,14 +213,26 @@ async def acquire_idempotency_slot(
     return IdempotencySlotResult(acquired=True)
 
 
-async def store_idempotency_response(
-    client: redis.Redis | None,
-    redis_key: str,
-    response_data: IdempotencyResponsePayload,
-    ttl_seconds: int = IDEMPOTENCY_TTL_SECONDS,
-) -> None:
-    """Persiste la respuesta exitosa (2xx) en el slot de idempotencia para replay determinista."""
-    encoded = json.dumps(
+def build_idempotency_payload(
+    payload_hash: str,
+    status_code: int,
+    body: Any,
+    *,
+    cache_body: bool = True,
+) -> IdempotencyResponsePayload:
+    """Construye el payload de cierre de idempotencia omitiendo el cuerpo si porta secretos efímeros."""
+    if not cache_body:
+        return IdempotencyResponsePayload(payload_hash=payload_hash, status_code=None, body=None)
+    return IdempotencyResponsePayload(payload_hash=payload_hash, status_code=status_code, body=body)
+
+
+def _serialize_completed_idempotency(response_data: IdempotencyResponsePayload) -> str:
+    if response_data.status_code is None:
+        return json.dumps(
+            {"state": "CONSUMED", "payload_hash": response_data.payload_hash},
+            separators=(",", ":"),
+        )
+    return json.dumps(
         {
             "state": "COMPLETED",
             "payload_hash": response_data.payload_hash,
@@ -224,6 +241,16 @@ async def store_idempotency_response(
         },
         separators=(",", ":"),
     )
+
+
+async def store_idempotency_response(
+    client: redis.Redis | None,
+    redis_key: str,
+    response_data: IdempotencyResponsePayload,
+    ttl_seconds: int = IDEMPOTENCY_TTL_SECONDS,
+) -> None:
+    """Persiste la respuesta exitosa (2xx) en el slot de idempotencia (sin cuerpo si porta secretos)."""
+    encoded = _serialize_completed_idempotency(response_data)
     ttl = max(1, int(ttl_seconds))
     if client is not None:
         try:

@@ -254,6 +254,7 @@ async def listar_estructuras(
     response_model=EstructuraResumenResponse,
     dependencies=[Depends(exigir_idempotencia("estructura_coords:{estructura_id}", roles=_ROLES_DIRECTIVA))],
     responses={
+        400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
         403: {"description": "Permisos insuficientes"},
         404: {"description": "Estructura no encontrada"},
@@ -732,7 +733,9 @@ _CSV_UPLOAD_OPENAPI_EXTRA: dict[str, object] = {
     "/usuarios",
     response_model=UsuarioDirectoCreateResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("crear_usuario_directo", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_idempotencia("crear_usuario_directo", roles=_ROLES_DIRECTIVA, cache_response_body=False))
+    ],
     responses={
         400: {"description": "Datos o regla LPH inválida"},
         401: {"description": "No autenticado"},
@@ -777,7 +780,16 @@ async def descargar_plantilla_usuarios_csv(
 @router.post(
     "/usuarios/importar-csv",
     response_model=ImportacionUsuariosCsvResponse,
-    dependencies=[Depends(exigir_idempotencia("importar_usuarios_csv", roles=_ROLES_DIRECTIVA, hash_body=False))],
+    dependencies=[
+        Depends(
+            exigir_idempotencia(
+                "importar_usuarios_csv",
+                roles=_ROLES_DIRECTIVA,
+                hash_body=False,
+                cache_response_body=False,
+            )
+        )
+    ],
     openapi_extra=_CSV_UPLOAD_OPENAPI_EXTRA,
     responses={
         400: {"description": "CSV vacío o codificación UTF-8 inválida"},
@@ -874,12 +886,13 @@ async def importar_unidades_masivo_csv(
 @router.post(
     "/usuarios/{usuario_id}/reset-2fa",
     response_model=MensajeResponse,
-    dependencies=[Depends(exigir_idempotencia("reset_2fa_admin", roles=("ADMINISTRADOR", "PRESIDENTE")))],
+    dependencies=[Depends(exigir_idempotencia("reset_2fa_admin:{usuario_id}", roles=("ADMINISTRADOR", "PRESIDENTE")))],
     responses={
         400: {"description": "Contraseña actual del operador incorrecta"},
         401: {"description": "No autenticado o código 2FA del operador inválido"},
         403: {"description": "Permisos insuficientes o intento de resetear 2FA del ADMINISTRADOR"},
         404: {"description": "Usuario no encontrado"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
     },
 )
 async def resetear_2fa_usuario(

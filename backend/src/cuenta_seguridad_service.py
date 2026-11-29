@@ -27,10 +27,12 @@ from src.redis_client import (
     bump_user_session_epoch,
     consume_email_change_challenge,
     consume_mfa_challenge,
-    consume_totp_enroll_secret,
+    consume_totp_enroll_challenge,
     create_mfa_challenge,
+    is_user_session_revoked,
     requeue_email_change_attempt,
     requeue_mfa_challenge_attempt,
+    requeue_totp_enroll_attempt,
     store_email_change_challenge,
     store_totp_enroll_secret,
 )
@@ -360,26 +362,33 @@ async def ejecutar_iniciar_2fa(
     )
 
 
+def _extraer_secreto_enroll(reto: dict[str, Any] | None) -> str:
+    secret_b32 = str(reto.get("secret_b32") or "").strip() if reto is not None else ""
+    if not secret_b32:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El proceso de activación 2FA expiró. Inicie nuevamente la configuración.",
+        )
+    return secret_b32
+
+
 async def ejecutar_confirmar_2fa(
     db: AsyncSession,
     redis_conn: aioredis.Redis,
     usuario: Usuario,
     codigo: str,
 ) -> TotpSetupConfirmResponse:
-    """Confirma el enrolamiento 2FA verificando el código TOTP y emitiendo 8 códigos de recuperación."""
+    """Confirma el enrolamiento 2FA verificando el código TOTP (máx. 5 intentos) y emitiendo 8 códigos."""
     if getattr(usuario, "totp_enabled", False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="La autenticación de dos factores (2FA) ya está activa en su cuenta.",
         )
-    secret_b32 = await consume_totp_enroll_secret(redis_conn, usuario.id)
-    if not secret_b32:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El proceso de activación 2FA expiró. Inicie nuevamente la configuración.",
-        )
+    reto = await consume_totp_enroll_challenge(redis_conn, usuario.id)
+    secret_b32 = _extraer_secreto_enroll(reto)
     if not verify_totp_code(secret_b32, codigo):
-        await store_totp_enroll_secret(redis_conn, usuario.id, secret_b32, ttl_seconds=TOTP_ENROLL_TTL_SECONDS)
+        if reto is not None:
+            await requeue_totp_enroll_attempt(redis_conn, usuario.id, reto)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Código TOTP de verificación inválido.")
 
     await bind_rls_tenant(db, _resolver_condo_id(usuario))
@@ -523,17 +532,31 @@ async def _validar_reto_modo_verify(
         await db.refresh(usuario)
 
 
+async def _verificar_usuario_habilitado_mfa(redis_conn: aioredis.Redis, usuario: Usuario) -> None:
+    if await is_user_session_revoked(redis_conn, int(usuario.id)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cuenta o sesión revocada por la administración.",
+        )
+    if not getattr(usuario, "es_activo", False) and getattr(usuario, "rol", "") != "FANTASMA":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cuenta deshabilitada por la administración.",
+        )
+
+
 async def resolver_login_2fa(
     db: AsyncSession,
     redis_conn: aioredis.Redis,
     challenge_id: str,
     codigo: str,
 ) -> tuple[Usuario, list[str] | None]:
-    """Consume atómicamente vía GETDEL el reto SEC-16 y valida TOTP/recovery o enrolamiento obligatorio."""
+    """Consume atómicamente vía GETDEL el reto SEC-16, valida cuenta activa y verifica TOTP/recovery."""
     reto = await consume_mfa_challenge(redis_conn, challenge_id)
     if reto is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Reto 2FA inválido o expirado.")
     usuario = await _cargar_usuario_reto_mfa(db, reto)
+    await _verificar_usuario_habilitado_mfa(redis_conn, usuario)
     mode = str(reto.get("mode") or "verify")
     if mode == "enroll":
         recovery_codes = await _validar_reto_modo_enroll(db, redis_conn, usuario, challenge_id, reto, codigo)

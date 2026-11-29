@@ -20,6 +20,7 @@ from src.redis_idempotency import (
 MFA_CHALLENGE_TTL_SECONDS = 300
 MFA_CHALLENGE_MAX_ATTEMPTS = 5
 TOTP_ENROLL_TTL_SECONDS = 600
+TOTP_ENROLL_MAX_ATTEMPTS = 5
 EMAIL_CHANGE_TTL_SECONDS = 900
 EMAIL_CHANGE_MAX_ATTEMPTS = 5
 SESSION_IDLE_THROTTLE_SECONDS = 30
@@ -132,6 +133,33 @@ def _decode_json_payload(raw: str | None) -> dict[str, Any] | None:
     return parsed
 
 
+async def _store_json_key(
+    client: redis.Redis | None,
+    local_store: dict[str, tuple[Any, float]],
+    key: str,
+    payload: dict[str, Any],
+    ttl_seconds: int,
+) -> None:
+    encoded = json.dumps(payload, separators=(",", ":"))
+    if not await _redis_set_ex(client, key, encoded, ttl_seconds):
+        _store_local_value(local_store, key, encoded, ttl_seconds)
+
+
+async def _requeue_json_attempt(
+    client: redis.Redis | None,
+    local_store: dict[str, tuple[Any, float]],
+    key: str,
+    payload: dict[str, Any],
+    max_attempts: int,
+) -> bool:
+    next_attempts = int(payload.get("attempts", 0)) + 1
+    remaining = int(payload.get("expires_at", 0)) - int(time.time())
+    if next_attempts >= max_attempts or remaining <= 0:
+        return False
+    await _store_json_key(client, local_store, key, {**payload, "attempts": next_attempts}, remaining)
+    return True
+
+
 def build_mfa_challenge_key(challenge_id: str) -> str:
     return f"mfa_challenge:{challenge_id.strip()}"
 
@@ -145,15 +173,8 @@ async def create_mfa_challenge(
     """Emite un reto pre-auth CSPRNG (>= 256 bits) en KeyDB con TTL <= 300s (SEC-16)."""
     bounded_ttl = max(1, min(MFA_CHALLENGE_TTL_SECONDS, int(ttl_seconds)))
     challenge_id = secrets.token_urlsafe(32)
-    stored = {
-        **payload,
-        "attempts": int(payload.get("attempts", 0)),
-        "expires_at": int(time.time()) + bounded_ttl,
-    }
-    encoded = json.dumps(stored, separators=(",", ":"))
-    key = build_mfa_challenge_key(challenge_id)
-    if not await _redis_set_ex(client, key, encoded, bounded_ttl):
-        _store_local_value(_local_mfa_challenges, key, encoded, bounded_ttl)
+    stored = {**payload, "attempts": int(payload.get("attempts", 0)), "expires_at": int(time.time()) + bounded_ttl}
+    await _store_json_key(client, _local_mfa_challenges, build_mfa_challenge_key(challenge_id), stored, bounded_ttl)
     return challenge_id
 
 
@@ -179,20 +200,27 @@ async def requeue_mfa_challenge_attempt(
     payload: dict[str, Any],
 ) -> bool:
     """Re-encola el reto 2FA tras código inválido solo si attempts < 5 y queda TTL."""
-    next_attempts = int(payload.get("attempts", 0)) + 1
-    remaining = int(payload.get("expires_at", 0)) - int(time.time())
-    if next_attempts >= MFA_CHALLENGE_MAX_ATTEMPTS or remaining <= 0:
-        return False
-    updated = {**payload, "attempts": next_attempts}
-    encoded = json.dumps(updated, separators=(",", ":"))
-    key = build_mfa_challenge_key(challenge_id)
-    if not await _redis_set_ex(client, key, encoded, remaining):
-        _store_local_value(_local_mfa_challenges, key, encoded, remaining)
-    return True
+    return await _requeue_json_attempt(
+        client, _local_mfa_challenges, build_mfa_challenge_key(challenge_id), payload, MFA_CHALLENGE_MAX_ATTEMPTS
+    )
 
 
 def build_totp_enroll_key(user_id: int) -> str:
     return f"totp_enroll:{int(user_id)}"
+
+
+def _es_payload_totp_enroll_valido(parsed: dict[str, Any] | None) -> bool:
+    return parsed is not None and isinstance(parsed.get("secret_b32"), str) and bool(parsed["secret_b32"].strip())
+
+
+def _parse_totp_enroll_raw(raw: str | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    clean = raw.strip()
+    if clean.startswith("{"):
+        parsed = _decode_json_payload(clean)
+        return parsed if _es_payload_totp_enroll_valido(parsed) else None
+    return {"secret_b32": clean.upper(), "attempts": 0, "expires_at": int(time.time()) + TOTP_ENROLL_TTL_SECONDS}
 
 
 async def store_totp_enroll_secret(
@@ -202,21 +230,37 @@ async def store_totp_enroll_secret(
     *,
     ttl_seconds: int = TOTP_ENROLL_TTL_SECONDS,
 ) -> None:
-    """Guarda temporalmente el secreto TOTP pendiente de confirmación en KeyDB."""
+    """Guarda temporalmente el reto TOTP pendiente de confirmación en KeyDB con límite de intentos."""
     bounded_ttl = max(1, min(TOTP_ENROLL_TTL_SECONDS, int(ttl_seconds)))
+    payload = {"secret_b32": secret_b32.strip().upper(), "attempts": 0, "expires_at": int(time.time()) + bounded_ttl}
+    await _store_json_key(client, _local_totp_enrolls, build_totp_enroll_key(user_id), payload, bounded_ttl)
+
+
+async def consume_totp_enroll_challenge(client: redis.Redis | None, user_id: int) -> dict[str, Any] | None:
+    """Consume atómicamente vía GETDEL el reto TOTP de enrolamiento con contador de intentos y TTL."""
     key = build_totp_enroll_key(user_id)
-    if not await _redis_set_ex(client, key, secret_b32.strip().upper(), bounded_ttl):
-        _store_local_value(_local_totp_enrolls, key, secret_b32.strip().upper(), bounded_ttl)
+    used_redis, raw = await _redis_getdel(client, key)
+    if used_redis:
+        return _parse_totp_enroll_raw(raw)
+    local_raw = _pop_local_value(_local_totp_enrolls, key)
+    return _parse_totp_enroll_raw(local_raw if isinstance(local_raw, str) else None)
+
+
+async def requeue_totp_enroll_attempt(
+    client: redis.Redis | None,
+    user_id: int,
+    payload: dict[str, Any],
+) -> bool:
+    """Re-encola el reto de enrolamiento 2FA preservando TTL restante si attempts < 5."""
+    return await _requeue_json_attempt(
+        client, _local_totp_enrolls, build_totp_enroll_key(user_id), payload, TOTP_ENROLL_MAX_ATTEMPTS
+    )
 
 
 async def consume_totp_enroll_secret(client: redis.Redis | None, user_id: int) -> str | None:
     """Consume atómicamente el secreto TOTP temporal pendiente de confirmación."""
-    key = build_totp_enroll_key(user_id)
-    used_redis, raw = await _redis_getdel(client, key)
-    if used_redis:
-        return raw.strip().upper() if raw else None
-    local_raw = _pop_local_value(_local_totp_enrolls, key)
-    return local_raw.strip().upper() if isinstance(local_raw, str) and local_raw else None
+    reto = await consume_totp_enroll_challenge(client, user_id)
+    return str(reto.get("secret_b32") or "").strip().upper() or None if reto else None
 
 
 def build_email_change_key(user_id: int) -> str:
@@ -239,10 +283,7 @@ async def store_email_change_challenge(
         "attempts": 0,
         "expires_at": int(time.time()) + bounded_ttl,
     }
-    encoded = json.dumps(payload, separators=(",", ":"))
-    key = build_email_change_key(user_id)
-    if not await _redis_set_ex(client, key, encoded, bounded_ttl):
-        _store_local_value(_local_email_changes, key, encoded, bounded_ttl)
+    await _store_json_key(client, _local_email_changes, build_email_change_key(user_id), payload, bounded_ttl)
 
 
 async def consume_email_change_challenge(
@@ -264,16 +305,9 @@ async def requeue_email_change_attempt(
     payload: dict[str, Any],
 ) -> bool:
     """Re-encola el reto de cambio de correo tras código inválido si quedan intentos y TTL."""
-    next_attempts = int(payload.get("attempts", 0)) + 1
-    remaining = int(payload.get("expires_at", 0)) - int(time.time())
-    if next_attempts >= EMAIL_CHANGE_MAX_ATTEMPTS or remaining <= 0:
-        return False
-    updated = {**payload, "attempts": next_attempts}
-    encoded = json.dumps(updated, separators=(",", ":"))
-    key = build_email_change_key(user_id)
-    if not await _redis_set_ex(client, key, encoded, remaining):
-        _store_local_value(_local_email_changes, key, encoded, remaining)
-    return True
+    return await _requeue_json_attempt(
+        client, _local_email_changes, build_email_change_key(user_id), payload, EMAIL_CHANGE_MAX_ATTEMPTS
+    )
 
 
 def build_session_idle_key(sid: str) -> str:

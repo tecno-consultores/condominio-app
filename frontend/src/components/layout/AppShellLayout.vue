@@ -166,8 +166,12 @@ async function handleIdleTimeout(): Promise<void> {
   isMobileMenuOpen.value = false;
   dismissWsEvent();
   disconnectWs();
-  await authStore.logout();
-  await router.push({ path: '/login', query: { reason: 'idle_timeout' } });
+  if (authStore.isAuthenticated) {
+    await authStore.logout();
+  }
+  if (route.path !== '/login') {
+    await router.push({ path: '/login', query: { reason: 'idle_timeout' } });
+  }
 }
 
 const {

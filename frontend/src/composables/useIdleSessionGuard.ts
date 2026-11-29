@@ -6,6 +6,8 @@ import type { RolUsuario } from '../stores/authStore';
 
 export const IDLE_WARNING_SECONDS = 60;
 export const IDLE_ACTIVITY_THROTTLE_MS = 10_000;
+export const IDLE_KEEPALIVE_MIN_INTERVAL_MS = 60_000;
+export const IDLE_KEEPALIVE_MAX_INTERVAL_MS = 240_000;
 export const IDLE_BROADCAST_CHANNEL = 'condominio-idle-session';
 export const IDLE_STORAGE_SYNC_KEY = 'condominio:idle-session-sync';
 
@@ -89,6 +91,8 @@ export function useIdleSessionGuard(
   let countdownInterval: ReturnType<typeof setInterval> | null = null;
   let deadlineMs = 0;
   let lastActivityBroadcastMs = 0;
+  let lastServerKeepaliveMs = 0;
+  let serverKeepaliveIntervalMs = IDLE_KEEPALIVE_MIN_INTERVAL_MS;
   let timeoutTriggered = false;
   let channel: BroadcastChannel | null = null;
   let listenersAttached = false;
@@ -156,11 +160,29 @@ export function useIdleSessionGuard(
     remainingSeconds.value = warningWindowSec;
     const totalMs = Math.max(60, Math.floor(options.timeoutMinutes() * 60)) * 1000;
     const warningMs = Math.min(totalMs - 1000, warningWindowSec * 1000);
+    serverKeepaliveIntervalMs = Math.max(
+      IDLE_KEEPALIVE_MIN_INTERVAL_MS,
+      Math.min(IDLE_KEEPALIVE_MAX_INTERVAL_MS, Math.floor((totalMs - warningMs) / 2)),
+    );
     deadlineMs = now + totalMs;
     const delayToWarningMs = Math.max(0, totalMs - warningMs);
     warningTimer = setTimeout(() => {
       startCountdown();
     }, delayToWarningMs);
+  }
+
+  function syncServerKeepaliveIfDue(now: number): void {
+    if (isExtending.value || now - lastServerKeepaliveMs < serverKeepaliveIntervalMs) {
+      return;
+    }
+    lastServerKeepaliveMs = now;
+    void Promise.resolve(options.onKeepalive())
+      .then(() => {
+        broadcastSync('keepalive');
+      })
+      .catch(() => {
+        void triggerTimeout(true);
+      });
   }
 
   function recordActivity(now: number = Date.now()): void {
@@ -173,6 +195,7 @@ export function useIdleSessionGuard(
     lastActivityBroadcastMs = now;
     scheduleFromNow(now);
     broadcastSync('activity');
+    syncServerKeepaliveIfDue(now);
   }
 
   function handleWindowActivity(): void {
@@ -188,6 +211,9 @@ export function useIdleSessionGuard(
       return;
     }
     lastActivityBroadcastMs = Math.max(lastActivityBroadcastMs, msg.ts);
+    if (msg.type === 'keepalive') {
+      lastServerKeepaliveMs = Math.max(lastServerKeepaliveMs, msg.ts);
+    }
     scheduleFromNow(msg.ts);
   }
 
@@ -211,6 +237,7 @@ export function useIdleSessionGuard(
       await options.onKeepalive();
       const now = Date.now();
       lastActivityBroadcastMs = now;
+      lastServerKeepaliveMs = now;
       scheduleFromNow(now);
       broadcastSync('keepalive');
     } catch {
@@ -270,8 +297,10 @@ export function useIdleSessionGuard(
     () => [options.enabled(), options.timeoutMinutes()] as const,
     ([active]) => {
       if (active) {
+        const now = Date.now();
+        lastServerKeepaliveMs = now;
         attachListeners();
-        scheduleFromNow(Date.now());
+        scheduleFromNow(now);
       } else {
         showWarning.value = false;
         clearTimers();

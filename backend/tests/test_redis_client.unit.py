@@ -190,7 +190,7 @@ def _aislar_estado_redis() -> Generator[None]:
 
 async def test_exports_y_singleton_get_redis_client() -> None:
     """Valida __all__, inicialización perezosa singleton y reinicio limpio del cliente."""
-    assert len(redis_exports) == 64
+    assert len(redis_exports) == 68
     for symbol in redis_exports:
         assert hasattr(redis_client, symbol)
 
@@ -679,6 +679,14 @@ async def test_idempotencia_json_ttls_fallbacks_y_produccion(monkeypatch: pytest
     assert _evaluate_existing_idempotency_record(bad_status_json, "h") == IdempotencySlotResult(
         acquired=False,
         conflict_detail="Petición duplicada detectada (operación en curso).",
+    )
+    consumed_payload = redis_client.build_idempotency_payload("h-sec", 200, {"secret": "x"}, cache_body=False)
+    assert consumed_payload == IdempotencyResponsePayload(payload_hash="h-sec", status_code=None, body=None)
+    await store_idempotency_response(client, "idemp:sec", consumed_payload)
+    assert fake.set_calls[-1] == ("idemp:sec", '{"state":"CONSUMED","payload_hash":"h-sec"}', False, 86_400)
+    assert _evaluate_existing_idempotency_record(fake.set_calls[-1][1], "h-sec") == IdempotencySlotResult(
+        acquired=False,
+        conflict_detail="Petición duplicada detectada (Idempotency-Key ya procesada).",
     )
     for corrupt in (None, 123, b"{bad-json", "{bad", json.dumps(["lista"])):
         res = _evaluate_existing_idempotency_record(corrupt, "h")

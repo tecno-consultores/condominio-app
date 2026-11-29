@@ -168,6 +168,9 @@ describe('AccountSecurityView.vue (/mi-cuenta — Hito 30)', () => {
 
     const createObjUrl = vi.fn(() => 'blob:recovery');
     const revokeObjUrl = vi.fn();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
     vi.stubGlobal('URL', {
       ...URL,
       createObjectURL: createObjUrl,
@@ -195,6 +198,7 @@ describe('AccountSecurityView.vue (/mi-cuenta — Hito 30)', () => {
 
     await wrapper.find('#btn-download-recovery-codes').trigger('click');
     expect(createObjUrl).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjUrl).toHaveBeenCalledWith('blob:recovery');
 
     // Desactivar 2FA como propietario

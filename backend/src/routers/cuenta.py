@@ -84,6 +84,7 @@ async def session_keepalive(
         400: {"description": "Teléfono inválido"},
         401: {"description": "No autenticado"},
         403: {"description": "Cuenta pendiente de aprobación"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
     },
 )
 async def update_my_profile(
@@ -105,6 +106,7 @@ async def update_my_profile(
         400: {"description": "Contraseña actual incorrecta o nueva contraseña idéntica"},
         401: {"description": "No autenticado o código 2FA inválido"},
         403: {"description": "Cuenta pendiente de aprobación"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
     },
 )
 async def change_my_password_voluntarily(
@@ -182,12 +184,12 @@ async def confirm_my_email_change(
     "/2fa/iniciar",
     response_model=TotpSetupStartResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(exigir_idempotencia("2fa_iniciar"))],
+    dependencies=[Depends(exigir_idempotencia("2fa_iniciar", cache_response_body=False))],
     responses={
         400: {"description": "Contraseña actual incorrecta"},
         401: {"description": "No autenticado"},
         403: {"description": "Cuenta pendiente de aprobación"},
-        409: {"description": "El usuario ya tiene 2FA activo"},
+        409: {"description": "El usuario ya tiene 2FA activo o Idempotency-Key repetida"},
     },
 )
 async def start_2fa_setup(
@@ -204,12 +206,12 @@ async def start_2fa_setup(
     "/2fa/confirmar",
     response_model=TotpSetupConfirmResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(exigir_idempotencia("2fa_confirmar"))],
+    dependencies=[Depends(exigir_idempotencia("2fa_confirmar", cache_response_body=False))],
     responses={
         400: {"description": "Código TOTP inválido o sesión de enrolamiento expirada"},
         401: {"description": "No autenticado"},
         403: {"description": "Cuenta pendiente de aprobación"},
-        409: {"description": "El usuario ya tiene 2FA activo"},
+        409: {"description": "El usuario ya tiene 2FA activo o Idempotency-Key repetida"},
     },
 )
 async def confirm_2fa_setup(
@@ -232,6 +234,7 @@ async def confirm_2fa_setup(
         400: {"description": "Contraseña incorrecta o 2FA no activo"},
         401: {"description": "No autenticado o código 2FA inválido"},
         403: {"description": "Política del condominio exige 2FA activo para roles privilegiados"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
     },
 )
 async def disable_2fa_setup(

@@ -109,9 +109,16 @@ async def validar_inactividad_sesion(
     return timeout_min
 
 
-async def limpiar_totp_usuario_por_correo(session: AsyncSession, correo_norm: str) -> Usuario:
-    """Limpia las credenciales TOTP de un usuario en BD para recuperación CLI Día 0."""
-    res = await session.execute(select(Usuario).where(Usuario.correo == correo_norm))
+async def limpiar_totp_usuario_por_correo(
+    session: AsyncSession,
+    correo_norm: str,
+    *,
+    condominio_id: int = DEFAULT_CONDOMINIO_ID,
+) -> Usuario:
+    """Limpia las credenciales TOTP de un usuario del tenant en BD para recuperación CLI Día 0."""
+    res = await session.execute(
+        select(Usuario).where(Usuario.correo == correo_norm, Usuario.condominio_id == int(condominio_id))
+    )
     user = res.scalars().first()
     if user is None:
         raise ValueError(f"No se encontró un usuario registrado con correo '{correo_norm}'.")

@@ -857,73 +857,147 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
       'No se pudo verificar el nuevo correo.',
     );
 
-    // 6) start2faSetup, confirm2faSetup, disable2fa
-    apiSpy.mockResolvedValueOnce({
-      secret_manual: 'SECRET32',
-      otpauth_uri: 'otpauth://totp/x',
-      expira_en_segundos: 600,
+    // 6) start2faSetup, confirm2faSetup, disable2fa (validando contratos exactos, isLoading y errorMessage)
+    store.errorMessage = 'error previo';
+    let loadingObserved = false;
+    apiSpy.mockImplementationOnce(async () => {
+      loadingObserved = store.isLoading;
+      return {
+        secret_manual: 'SECRET32',
+        otpauth_uri: 'otpauth://totp/x',
+        expira_en_segundos: 600,
+      };
     });
     await expect(store.start2faSetup('Nueva1234!', 'idemp-2fa-i')).resolves.toMatchObject({
       secret_manual: 'SECRET32',
     });
+    expect(loadingObserved).toBe(true);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBeNull();
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/2fa/iniciar', {
+      method: 'POST',
+      idempotencyKey: 'idemp-2fa-i',
+      body: { password_actual: 'Nueva1234!' },
+    });
+
     apiSpy.mockRejectedValueOnce(new Error('net'));
     await expect(store.start2faSetup('Nueva1234!')).rejects.toThrow(
       'No se pudo iniciar la configuración 2FA.',
     );
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudo iniciar la configuración 2FA.');
 
     store.isStale = true;
-    apiSpy.mockResolvedValueOnce({
-      totp_enabled: true,
-      codigos_recuperacion: ['A1-B2', 'C3-D4'],
-      mensaje: '2FA activo',
+    store.errorMessage = 'prev';
+    let loadingConfirmObserved = false;
+    apiSpy.mockImplementationOnce(async () => {
+      loadingConfirmObserved = store.isLoading;
+      return {
+        totp_enabled: true,
+        codigos_recuperacion: ['A1-B2', 'C3-D4'],
+        mensaje: '2FA activo',
+      };
     });
-    await store.confirm2faSetup(' 112233 ', 'idemp-2fa-c');
+    const confirmRes = await store.confirm2faSetup(' 112233 ', 'idemp-2fa-c');
+    expect(confirmRes.totp_enabled).toBe(true);
+    expect(loadingConfirmObserved).toBe(true);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBeNull();
     expect(store.data?.totp_enabled).toBe(true);
     expect(store.data?.codigos_recuperacion_restantes).toBe(2);
     expect(store.isStale).toBe(false);
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/2fa/confirmar', {
+      method: 'POST',
+      idempotencyKey: 'idemp-2fa-c',
+      body: { codigo: '112233' },
+    });
+
     apiSpy.mockRejectedValueOnce(new Error('net'));
     await expect(store.confirm2faSetup('112233')).rejects.toThrow(
       'No se pudo confirmar la activación 2FA.',
     );
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudo confirmar la activación 2FA.');
 
     store.isStale = true;
-    apiSpy.mockResolvedValueOnce({ mensaje: '2FA desactivado' });
-    await store.disable2fa('Nueva1234!', ' 112233 ', 'idemp-2fa-d');
+    store.errorMessage = 'prev';
+    let loadingDisableObserved = false;
+    apiSpy.mockImplementationOnce(async () => {
+      loadingDisableObserved = store.isLoading;
+      return { mensaje: '2FA desactivado' };
+    });
+    const disableRes = await store.disable2fa('Nueva1234!', ' 112233 ', 'idemp-2fa-d');
+    expect(disableRes.mensaje).toBe('2FA desactivado');
+    expect(loadingDisableObserved).toBe(true);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBeNull();
     expect(store.data?.totp_enabled).toBe(false);
     expect(store.data?.codigos_recuperacion_restantes).toBe(0);
     expect(store.isStale).toBe(false);
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/2fa/desactivar', {
+      method: 'POST',
+      idempotencyKey: 'idemp-2fa-d',
+      body: { password_actual: 'Nueva1234!', codigo: '112233' },
+    });
+
     apiSpy.mockRejectedValueOnce(new Error('net'));
     await expect(store.disable2fa('Nueva1234!', '112233')).rejects.toThrow(
       'No se pudo desactivar el 2FA.',
     );
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudo desactivar el 2FA.');
 
-    // Errores ApiError explícitos y llamadas cuando data.value === null
+    // Errores ApiError explícitos y llamadas cuando data.value === null (no deben crear data)
     store.setProfileForTesting(null);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Tel bad'));
     await expect(store.updateMyProfile('12345')).rejects.toThrow('Tel bad');
+    expect(store.errorMessage).toBe('Tel bad');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Pwd bad'));
     await expect(store.changeMyPassword('a', 'b')).rejects.toThrow('Pwd bad');
+    expect(store.errorMessage).toBe('Pwd bad');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(409, 'Email dup'));
     await expect(store.requestEmailChange('a@b.c', 'p')).rejects.toThrow('Email dup');
+    expect(store.errorMessage).toBe('Email dup');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Code bad'));
     await expect(store.confirmEmailChange('123456')).rejects.toThrow('Code bad');
+    expect(store.errorMessage).toBe('Code bad');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(409, '2FA ya activo'));
     await expect(store.start2faSetup('p')).rejects.toThrow('2FA ya activo');
+    expect(store.errorMessage).toBe('2FA ya activo');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'TOTP bad'));
     await expect(store.confirm2faSetup('123456')).rejects.toThrow('TOTP bad');
+    expect(store.errorMessage).toBe('TOTP bad');
+    expect(store.isLoading).toBe(false);
     apiSpy.mockRejectedValueOnce(new apiClient.ApiError(403, 'Política 2FA'));
     await expect(store.disable2fa('p', '123456')).rejects.toThrow('Política 2FA');
+    expect(store.errorMessage).toBe('Política 2FA');
+    expect(store.isLoading).toBe(false);
 
     apiSpy.mockResolvedValueOnce({ mensaje: 'OK', debe_cambiar_password: false });
     await store.changeMyPassword('a', 'b');
+    expect(store.data).toBeNull();
+    expect(store.isLoading).toBe(false);
     apiSpy.mockResolvedValueOnce({ estado: 'ACTUALIZADO', correo: 'x@y.z', mensaje: 'OK' });
     await store.requestEmailChange('x@y.z', 'p');
+    expect(store.data).toBeNull();
+    expect(store.isLoading).toBe(false);
     apiSpy.mockResolvedValueOnce({ estado: 'ACTUALIZADO', correo: 'x@y.z', mensaje: 'OK' });
     await store.confirmEmailChange('123456');
+    expect(store.data).toBeNull();
+    expect(store.isLoading).toBe(false);
     apiSpy.mockResolvedValueOnce({ totp_enabled: true, codigos_recuperacion: [], mensaje: 'OK' });
     await store.confirm2faSetup('123456');
+    expect(store.data).toBeNull();
+    expect(store.isLoading).toBe(false);
     apiSpy.mockResolvedValueOnce({ mensaje: 'OK' });
     await store.disable2fa('p', '123456');
+    expect(store.data).toBeNull();
+    expect(store.isLoading).toBe(false);
 
     // 7) 401 por inactividad redirige a /login?reason=idle_timeout
     const { registerAuthRouter } = await import('./authStore');

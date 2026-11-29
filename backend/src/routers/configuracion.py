@@ -63,6 +63,7 @@ async def obtener_funciones_condominio(
     response_model=ConfiguracionCondominioResponse,
     dependencies=[Depends(exigir_idempotencia("configuracion_funciones", roles=_ROLES_CONFIG))],
     responses={
+        400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
         403: {"description": "Permisos insuficientes (exclusivo ADMINISTRADOR)"},
         409: {"description": "Idempotency-Key repetida con payload distinto"},

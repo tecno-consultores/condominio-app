@@ -19,8 +19,8 @@ from sqlalchemy.future import select
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.models import Usuario
 from src.redis_client import (
-    IdempotencyResponsePayload,
     acquire_idempotency_slot,
+    build_idempotency_payload,
     build_scoped_idempotency_key,
     get_redis_client,
     get_user_session_epoch,
@@ -356,6 +356,7 @@ class ActiveIdempotencySlot:
     redis_conn: aioredis.Redis
     redis_key: str
     payload_hash: str
+    cache_response_body: bool = True
 
 
 async def _release_request_slot(request: Request) -> None:
@@ -382,15 +383,13 @@ async def _finalize_request_slot(request: Request, response: Response) -> None:
         return
     request.state.idempotency_slot = None
     if 200 <= response.status_code < 300:
-        await store_idempotency_response(
-            slot.redis_conn,
-            slot.redis_key,
-            IdempotencyResponsePayload(
-                payload_hash=slot.payload_hash,
-                status_code=response.status_code,
-                body=_decode_response_json(response),
-            ),
+        payload = build_idempotency_payload(
+            slot.payload_hash,
+            response.status_code,
+            _decode_response_json(response),
+            cache_body=slot.cache_response_body,
         )
+        await store_idempotency_response(slot.redis_conn, slot.redis_key, payload)
         return
     await release_idempotency_slot(slot.redis_conn, slot.redis_key)
 
@@ -433,6 +432,7 @@ async def _claim_idempotency_slot(
     redis_key: str,
     *,
     hash_body: bool = True,
+    cache_response_body: bool = True,
 ) -> None:
     payload_hash = await _compute_request_payload_hash(request, hash_body=hash_body)
     slot_result = await acquire_idempotency_slot(redis_conn, redis_key, payload_hash)
@@ -441,6 +441,7 @@ async def _claim_idempotency_slot(
             redis_conn=redis_conn,
             redis_key=redis_key,
             payload_hash=payload_hash,
+            cache_response_body=cache_response_body,
         )
         return
     if slot_result.replay_status is not None:
@@ -460,6 +461,7 @@ class _PoliticaIdempotencia:
     require_active: bool
     hash_body: bool
     allow_password_change: bool = False
+    cache_response_body: bool = True
 
 
 @dataclass(frozen=True)
@@ -486,7 +488,13 @@ async def _resolver_guardia_idempotencia(
     usuario_id = int(uid_raw) if uid_raw else 0
     scope = politica.scope_template.format(**ctx.request.path_params)
     redis_key = build_scoped_idempotency_key(condo_id, usuario_id, scope, ctx.idempotency_key)
-    await _claim_idempotency_slot(ctx.request, ctx.redis_conn, redis_key, hash_body=politica.hash_body)
+    await _claim_idempotency_slot(
+        ctx.request,
+        ctx.redis_conn,
+        redis_key,
+        hash_body=politica.hash_body,
+        cache_response_body=politica.cache_response_body,
+    )
 
 
 def exigir_idempotencia(
@@ -496,6 +504,7 @@ def exigir_idempotencia(
     require_active: bool = True,
     hash_body: bool = True,
     allow_password_change: bool = False,
+    cache_response_body: bool = True,
 ) -> Callable[..., Awaitable[None]]:
     """Dependencia FastAPI que valida RBAC/activo y adquiere idemp:{condo}:{user}:{scope}:{key}."""
     politica = _PoliticaIdempotencia(
@@ -504,6 +513,7 @@ def exigir_idempotencia(
         require_active=require_active,
         hash_body=hash_body,
         allow_password_change=allow_password_change,
+        cache_response_body=cache_response_body,
     )
 
     # FastAPI resuelve Depends/Header inspeccionando directamente la firma del closure _dependency

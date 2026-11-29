@@ -415,4 +415,49 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
 
     wrapper.unmount();
   });
+
+  it('sincroniza keepalive en servidor ante actividad prolongada sin peticiones HTTP y cierra sesión si el servidor rechaza', async () => {
+    const onKeepalive = vi
+      .fn()
+      .mockResolvedValueOnce({ activo: true })
+      .mockRejectedValueOnce(new Error('401 inactividad'));
+    const onTimeout = vi.fn().mockResolvedValue(undefined);
+
+    const wrapper = mount(IdleGuardHarness, {
+      props: {
+        guardOptions: {
+          enabled: () => true,
+          timeoutMinutes: () => 5,
+          warningSeconds: 60,
+          onKeepalive,
+          onTimeout,
+        },
+      },
+    });
+
+    // Actividad antes del umbral de keepalive (1m59s < 2m) no llama al servidor
+    vi.advanceTimersByTime(2 * 60 * 1000 - 1000);
+    wrapper.vm.recordActivity(Date.now());
+    await nextTick();
+    expect(onKeepalive).not.toHaveBeenCalled();
+
+    // Actividad al cumplir >= 2m dispara keepalive en segundo plano y difunde 'keepalive'
+    vi.advanceTimersByTime(10_000);
+    wrapper.vm.recordActivity(Date.now());
+    await Promise.resolve();
+    await nextTick();
+    expect(onKeepalive).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(IDLE_STORAGE_SYNC_KEY) ?? '{}').type).toBe('keepalive');
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // Segunda ronda de actividad prolongada donde el servidor responde 401 -> dispara timeout
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    wrapper.vm.recordActivity(Date.now());
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    expect(onKeepalive).toHaveBeenCalledTimes(2);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
 });

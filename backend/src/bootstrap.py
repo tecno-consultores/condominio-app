@@ -426,7 +426,7 @@ async def reset_admin_totp_2fa(
     async with active_factory() as session:
         session.sync_session.info["tenant_id"] = str(condominio_id)
         session.sync_session.info["is_superadmin"] = False
-        user = await limpiar_totp_usuario_por_correo(session, correo_norm)
+        user = await limpiar_totp_usuario_por_correo(session, correo_norm, condominio_id=condominio_id)
         return BootstrapResult(
             status="totp_reset",
             usuario_id=user.id,

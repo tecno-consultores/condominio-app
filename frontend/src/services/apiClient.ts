@@ -218,6 +218,43 @@ async function notifyUnauthorizedFailure(err: ApiError): Promise<void> {
   }
 }
 
+function isStepUp2faUnauthorized(detail: string): boolean {
+  return detail.toLowerCase().includes('2fa');
+}
+
+function isIdleTimeoutUnauthorized(detail: string): boolean {
+  return detail.toLowerCase().includes('inactividad');
+}
+
+async function handleUnauthorizedResponse<T>(
+  path: string,
+  basePath: string,
+  options: RequestOptions,
+  parsed: unknown,
+  startedAt: number,
+): Promise<T> {
+  const detail = extractErrorDetail(parsed, 401);
+  if (isStepUp2faUnauthorized(detail)) {
+    const elapsedMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+    );
+    emitApiDiagnosticEvent(401, basePath, Math.max(0, elapsedMs));
+    throw new ApiError(401, detail, false);
+  }
+  if (isIdleTimeoutUnauthorized(detail)) {
+    const authErr = new ApiError(401, detail, false);
+    await notifyUnauthorizedFailure(authErr);
+    throw authErr;
+  }
+  const refreshed = await trySingleFlightRefresh();
+  if (refreshed) {
+    return executeApiRequest<T>(path, options, true);
+  }
+  const authErr = new ApiError(401, detail, true);
+  await notifyUnauthorizedFailure(authErr);
+  throw authErr;
+}
+
 async function executeApiRequest<T>(
   path: string,
   options: RequestOptions,
@@ -254,13 +291,7 @@ async function executeApiRequest<T>(
   syncCsrfFromResponse(response, parsed);
 
   if (response.status === 401 && !retried && !REFRESH_EXCLUDED_PATHS.has(basePath)) {
-    const refreshed = await trySingleFlightRefresh();
-    if (refreshed) {
-      return executeApiRequest<T>(path, options, true);
-    }
-    const authErr = new ApiError(401, extractErrorDetail(parsed, 401), true);
-    await notifyUnauthorizedFailure(authErr);
-    throw authErr;
+    return handleUnauthorizedResponse<T>(path, basePath, options, parsed, startedAt);
   }
 
   if (!response.ok) {

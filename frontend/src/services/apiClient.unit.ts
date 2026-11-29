@@ -698,4 +698,50 @@ describe('Cliente HTTP Resiliente (apiClient.ts)', () => {
       window.removeEventListener('condominio:api-diagnostic-event', listener);
     }
   });
+
+  it('no dispara refresh ni cierre de sesión ante 401 step-up 2FA y cierra de inmediato ante 401 por inactividad', async () => {
+    const unauthSpy = vi.fn();
+    registerUnauthorizedCallback(unauthSpy);
+    setCsrfToken('csrf-keep-session');
+
+    // 1) 401 por código step-up 2FA inválido -> preserva sesión y CSRF, NO llama /api/auth/refresh ni unauthorizedCallback
+    const fetch2fa = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: 'Código de verificación 2FA inválido o requerido.' }),
+    });
+    vi.stubGlobal('fetch', fetch2fa);
+    await expect(
+      apiClient.put('/api/auth/me/password', {
+        password_actual: 'Actual123!',
+        nueva_password: 'Nueva1234!',
+        totp_code: '000000',
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      detail: 'Código de verificación 2FA inválido o requerido.',
+      refreshAttempted: false,
+    });
+    expect(fetch2fa).toHaveBeenCalledTimes(1);
+    expect(unauthSpy).not.toHaveBeenCalled();
+    expect(getCsrfToken()).toBe('csrf-keep-session');
+
+    // 2) 401 por cierre de sesión por inactividad -> NO desperdicia /api/auth/refresh e invoca unauthorizedCallback de inmediato
+    const fetchIdle = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ detail: 'Sesión cerrada por inactividad' }),
+    });
+    vi.stubGlobal('fetch', fetchIdle);
+    await expect(apiClient.post('/api/auth/keepalive')).rejects.toMatchObject({
+      status: 401,
+      detail: 'Sesión cerrada por inactividad',
+      refreshAttempted: false,
+    });
+    expect(fetchIdle).toHaveBeenCalledTimes(1);
+    expect(unauthSpy).toHaveBeenCalledTimes(1);
+    expect(getCsrfToken()).toBe('csrf-client-initialized');
+  });
 });

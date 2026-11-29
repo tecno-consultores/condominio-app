@@ -1063,3 +1063,277 @@ async def test_errores_y_ramas_exactas_cuenta_seguridad_service(monkeypatch: pyt
     finally:
         reset_local_security_state()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_blindaje_zero_cache_secretos_enroll_max_intentos_revocacion_y_mutantes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Certifica: cero cacheo de secretos en KeyDB, 5 intentos enroll 2FA, bloqueo revocados, tenant CLI y mutantes."""
+    from types import SimpleNamespace
+
+    from src.redis_client import revoke_user_session
+    from src.schemas import ConfiguracionCondominioResponse, FuncionesActivasSchema
+
+    reset_local_security_state()
+    assert rms.TOTP_ENROLL_MAX_ATTEMPTS == 5
+
+    # 0) Cobertura estricta de _parse_totp_enroll_raw y fallback local de totp_enroll
+    assert rms._parse_totp_enroll_raw(None) is None
+    assert rms._parse_totp_enroll_raw("{malformed") is None
+    assert rms._parse_totp_enroll_raw('{"secret_b32": "   "}') is None
+    assert rms._parse_totp_enroll_raw('{"secret_b32": 123}') is None
+    legacy_parsed = rms._parse_totp_enroll_raw(" legacyb32 ")
+    assert legacy_parsed is not None and legacy_parsed["secret_b32"] == "LEGACYB32" and legacy_parsed["attempts"] == 0
+    await rms.store_totp_enroll_secret(None, 77, " localb32 ", ttl_seconds=9999)
+    local_ch = await rms.consume_totp_enroll_challenge(None, 77)
+    assert local_ch is not None and local_ch["secret_b32"] == "LOCALB32"
+    assert local_ch["expires_at"] - int(time.time()) <= rms.TOTP_ENROLL_TTL_SECONDS
+    assert await rms.requeue_totp_enroll_attempt(None, 77, local_ch) is True
+    local_ch2 = await rms.consume_totp_enroll_challenge(None, 77)
+    assert local_ch2 is not None and local_ch2["attempts"] == 1
+    assert await rms.requeue_totp_enroll_attempt(None, 77, {**local_ch2, "attempts": 4}) is False
+    assert await rms.requeue_totp_enroll_attempt(None, 77, {**local_ch2, "expires_at": 1}) is False
+
+    # 1) Helpers puros de cuenta_seguridad_service (mata mutantes en fronteras y tipos)
+    assert cuenta_svc._resolver_condo_id(SimpleNamespace(condominio_id=3)) == 3  # type: ignore[arg-type]
+    assert cuenta_svc._resolver_condo_id(SimpleNamespace(condominio_id=0)) == 1  # type: ignore[arg-type]
+    assert cuenta_svc._resolver_condo_id(SimpleNamespace(condominio_id=True)) == 1  # type: ignore[arg-type]
+    assert cuenta_svc._resolver_condo_id(SimpleNamespace(condominio_id=None)) == 1  # type: ignore[arg-type]
+
+    cfg_sample = ConfiguracionCondominioResponse(
+        condominio_id=1,
+        funciones=FuncionesActivasSchema(),
+        timeout_inactividad_admin_min=11,
+        timeout_inactividad_residente_min=42,
+        exigir_2fa_privilegiados=False,
+    )
+    assert cuenta_svc.resolver_timeout_inactividad_min(cfg_sample, "ADMINISTRADOR") == 11
+    assert cuenta_svc.resolver_timeout_inactividad_min(cfg_sample, " proPietario ") == 42
+
+    h1 = cuenta_svc._hash_email_verification_code(7, " 123456 ")
+    h2 = cuenta_svc._hash_email_verification_code(7, "123456")
+    h3 = cuenta_svc._hash_email_verification_code(8, "123456")
+    assert h1 == h2 and h1 != h3 and len(h1) == 64
+    gen_code = cuenta_svc._generar_codigo_verificacion_correo()
+    assert len(gen_code) == 6 and gen_code.isdigit()
+
+    # _descifrar_secreto_usuario exige ct, iv y tag bytes válidos
+    for bad_user in (
+        SimpleNamespace(
+            id=1, condominio_id=1, totp_secret_ciphertext=None, totp_secret_iv=b"a" * 12, totp_secret_tag=b"b" * 16
+        ),
+        SimpleNamespace(
+            id=1, condominio_id=1, totp_secret_ciphertext=b"ct", totp_secret_iv=None, totp_secret_tag=b"b" * 16
+        ),
+        SimpleNamespace(
+            id=1, condominio_id=1, totp_secret_ciphertext=b"ct", totp_secret_iv=b"a" * 12, totp_secret_tag=None
+        ),
+    ):
+        with pytest.raises(ValueError, match=r"^El usuario no posee secreto TOTP cifrado válido\.$"):
+            cuenta_svc._descifrar_secreto_usuario(bad_user)  # type: ignore[arg-type]
+
+    engine, factory = await create_sqlite_fk_factory()
+    kdb = _InMemoryKeyDB(support_getdel=True)
+    pwd = "ClaveBlindajeH30!2026"
+    pwd2 = "ClaveBlindajeH30#2027"
+
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    try:
+        ctx = await seed_condo_base(factory)
+        async with factory() as db:
+            prop = await db.get(Usuario, ctx.propietario_id)
+            pres = await db.get(Usuario, ctx.presidente_id)
+            assert prop is not None and pres is not None
+            prop.password_hash = get_password_hash(pwd)
+            prop.debe_cambiar_password = True
+            pres.password_hash = get_password_hash(pwd)
+            await db.commit()
+
+            # Límites exactos de longitud de teléfono (5 y 30 pasan)
+            p5 = await cuenta_svc.ejecutar_actualizar_perfil(db, prop, " 12345 ")
+            assert p5.telefono == "12345"
+            p30 = await cuenta_svc.ejecutar_actualizar_perfil(db, prop, "9" * 30)
+            assert p30.telefono == "9" * 30
+
+            # Cambio voluntario limpia debe_cambiar_password y rota session_epoch
+            ep1 = await cuenta_svc.ejecutar_cambiar_password_voluntario(db, kdb, prop, pwd, pwd2, None)  # type: ignore[arg-type]
+            assert ep1 == 1 and prop.debe_cambiar_password is False
+
+            # Enrolamiento 2FA: máximo 5 intentos sin resetear TTL
+            start_r = await cuenta_svc.ejecutar_iniciar_2fa(kdb, prop, pwd2)  # type: ignore[arg-type]
+            assert start_r.expira_en_segundos == rms.TOTP_ENROLL_TTL_SECONDS
+            key_enroll = rms.build_totp_enroll_key(prop.id)
+            stored_enroll_0 = json.loads((await kdb.get(key_enroll)) or "{}")
+            orig_exp = stored_enroll_0["expires_at"]
+            for i in range(5):
+                with pytest.raises(HTTPException) as exc_bad_c:
+                    await cuenta_svc.ejecutar_confirmar_2fa(db, kdb, prop, "000000")  # type: ignore[arg-type]
+                assert exc_bad_c.value.status_code == 400
+                assert exc_bad_c.value.detail == "Código TOTP de verificación inválido."
+                cur_raw = await kdb.get(key_enroll)
+                if i < 4:
+                    cur_obj = json.loads(cur_raw or "{}")
+                    assert cur_obj["attempts"] == i + 1
+                    assert cur_obj["expires_at"] == orig_exp
+                else:
+                    assert cur_raw is None
+            # 6to intento informa reto expirado
+            with pytest.raises(HTTPException) as exc_exp_after:
+                await cuenta_svc.ejecutar_confirmar_2fa(db, kdb, prop, "000000")  # type: ignore[arg-type]
+            assert exc_exp_after.value.status_code == 400
+            assert "expiró" in exc_exp_after.value.detail
+
+            # Activar 2FA de verdad y probar _exigir_step_up_usuario (recovery rechazado por defecto, aceptado si True)
+            start_r2 = await cuenta_svc.ejecutar_iniciar_2fa(kdb, prop, pwd2)  # type: ignore[arg-type]
+            valid_code = totp.compute_totp_code(start_r2.secret_manual)
+            conf_r2 = await cuenta_svc.ejecutar_confirmar_2fa(db, kdb, prop, valid_code)  # type: ignore[arg-type]
+            assert conf_r2.mensaje == (
+                "Autenticación 2FA activada. Guarde sus 8 códigos de recuperación en un lugar seguro."
+            )
+
+            with pytest.raises(HTTPException) as exc_su1:
+                await cuenta_svc._exigir_step_up_usuario(prop, pwd2, conf_r2.codigos_recuperacion[0])
+            assert exc_su1.value.status_code == 401
+            assert exc_su1.value.detail == "Código de verificación 2FA inválido o requerido."
+
+            assert (
+                await cuenta_svc._exigir_step_up_usuario(
+                    prop, pwd2, conf_r2.codigos_recuperacion[0], permitir_recovery=True
+                )
+                is True
+            )
+
+            # Cambio correo SMTP=true: mensaje, cuerpo, re-encolado, 409 en confirmación si tomado y éxito
+            monkeypatch.setenv("SMTP_ENABLED", "true")
+            res_smtp, ep_none = await cuenta_svc.ejecutar_solicitar_cambio_correo(
+                db,
+                kdb,
+                prop,
+                "Nuevo.Smtp@Condo.Test ",
+                pwd2,
+                valid_code,  # type: ignore[arg-type]
+            )
+            assert ep_none is None
+            assert res_smtp.estado == "PENDIENTE_VERIFICACION"
+            assert res_smtp.correo == "nuevo.smtp@condo.test"
+            assert res_smtp.mensaje == "Se envió un código de verificación de 6 dígitos al nuevo correo electrónico."
+            last_msg = json.loads(kdb.lists["queue:notifications"][-1])
+            assert last_msg["destinatarios"] == ["nuevo.smtp@condo.test"]
+            assert last_msg["asunto"] == "Verificación de nuevo correo — Condominio App"
+            code_email = last_msg["cuerpo"].rsplit(" ", 1)[-1].strip()
+            assert cuenta_svc._es_codigo_correo_valido({"code_hash": ""}, prop.id, code_email) is False
+            with pytest.raises(HTTPException) as exc_bad_em:
+                await cuenta_svc.ejecutar_confirmar_cambio_correo(db, kdb, prop, "000000")  # type: ignore[arg-type]
+            assert exc_bad_em.value.status_code == 400
+            assert exc_bad_em.value.detail == "Código de verificación inválido."
+            res_conf_mail, ep2 = await cuenta_svc.ejecutar_confirmar_cambio_correo(db, kdb, prop, code_email)  # type: ignore[arg-type]
+            assert ep2 == 2 and res_conf_mail.estado == "ACTUALIZADO" and prop.correo == "nuevo.smtp@condo.test"
+            assert res_conf_mail.mensaje == "Nuevo correo verificado y actualizado correctamente."
+            monkeypatch.setenv("SMTP_ENABLED", "false")
+
+            # Cambio inmediato de correo (SMTP=false) actualiza y rota epoch
+            res_imm, ep3 = await cuenta_svc.ejecutar_solicitar_cambio_correo(
+                db,
+                kdb,
+                prop,
+                "inmediato@condo.test",
+                pwd2,
+                valid_code,  # type: ignore[arg-type]
+            )
+            assert ep3 == 3 and res_imm.estado == "ACTUALIZADO" and prop.correo == "inmediato@condo.test"
+            assert res_imm.mensaje == "Correo electrónico actualizado y sesión rotada correctamente."
+
+            # Cuenta revocada o deshabilitada NO muta BD ni quema códigos en resolver_login_2fa
+            cid_enr_rev, sec_enr_rev, uri_enr_rev = await cuenta_svc.iniciar_reto_login_2fa(kdb, pres, "enroll")  # type: ignore[arg-type]
+            assert sec_enr_rev is not None and uri_enr_rev is not None and sec_enr_rev in uri_enr_rev
+            stored_mfa = json.loads((await kdb.get(rms.build_mfa_challenge_key(cid_enr_rev))) or "{}")
+            assert stored_mfa["user_id"] == pres.id and stored_mfa["mode"] == "enroll"
+            assert stored_mfa["pending_secret_b32"] == sec_enr_rev
+            await revoke_user_session(kdb, pres.id)  # type: ignore[arg-type]
+            with pytest.raises(HTTPException) as exc_rev:
+                await cuenta_svc.resolver_login_2fa(
+                    db,
+                    kdb,
+                    cid_enr_rev,
+                    totp.compute_totp_code(sec_enr_rev),  # type: ignore[arg-type]
+                )
+            assert exc_rev.value.status_code == 403
+            assert exc_rev.value.detail == "Cuenta o sesión revocada por la administración."
+            await db.refresh(pres)
+            assert pres.totp_enabled is False
+
+            # Cuenta deshabilitada (es_activo=False y rol != FANTASMA) tampoco pasa login/2fa
+            prop.es_activo = False
+            await db.commit()
+            cid_dis, _, _ = await cuenta_svc.iniciar_reto_login_2fa(kdb, prop, "verify")  # type: ignore[arg-type]
+            with pytest.raises(HTTPException) as exc_dis_acc:
+                await cuenta_svc.resolver_login_2fa(db, kdb, cid_dis, valid_code)  # type: ignore[arg-type]
+            assert exc_dis_acc.value.status_code == 403
+            assert exc_dis_acc.value.detail == "Cuenta deshabilitada por la administración."
+            prop.es_activo = True
+            await db.commit()
+
+            # limpiar_totp_usuario_por_correo aísla por condominio_id
+            with pytest.raises(ValueError, match="No se encontró"):
+                await idle_guard.limpiar_totp_usuario_por_correo(db, prop.correo, condominio_id=999)
+            cleaned = await idle_guard.limpiar_totp_usuario_por_correo(db, prop.correo, condominio_id=1)
+            assert cleaned.totp_enabled is False and cleaned.totp_secret_ciphertext is None
+            assert cleaned.totp_recovery_codes_hashes == "[]"
+
+        # 2) Prueba HTTP integral: Idempotency-Key en /2fa/iniciar, /2fa/confirmar y /api/usuarios NO cachea secretos
+        app.dependency_overrides[get_db] = _override_db
+        app.dependency_overrides[get_redis_client] = lambda: kdb
+        kdb.store.clear()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            r_in = await client.post("/api/auth/login", json={"correo": "inmediato@condo.test", "password": pwd2})
+            assert r_in.status_code == 200
+            csrf = r_in.json()["csrf_token"]
+
+            idem_init = str(uuid.uuid4())
+            r_init = await client.post(
+                "/api/auth/2fa/iniciar",
+                json={"password_actual": pwd2},
+                headers={"X-CSRF-Token": csrf, "Idempotency-Key": idem_init},
+            )
+            assert r_init.status_code == 200
+            secret_plain = r_init.json()["secret_manual"]
+            # Ninguna clave idemp:* en KeyDB puede contener el secreto Base32 ni otpauth://
+            for k, (val, _) in kdb.store.items():
+                if k.startswith("idemp:"):
+                    assert secret_plain not in val
+                    assert "otpauth://" not in val
+            # Reintentar misma Idempotency-Key devuelve 409 (no replay del secreto)
+            r_init_rep = await client.post(
+                "/api/auth/2fa/iniciar",
+                json={"password_actual": pwd2},
+                headers={"X-CSRF-Token": csrf, "Idempotency-Key": idem_init},
+            )
+            assert r_init_rep.status_code == 409
+
+            idem_conf = str(uuid.uuid4())
+            r_conf = await client.post(
+                "/api/auth/2fa/confirmar",
+                json={"codigo": totp.compute_totp_code(secret_plain)},
+                headers={"X-CSRF-Token": csrf, "Idempotency-Key": idem_conf},
+            )
+            assert r_conf.status_code == 200
+            rec_codes = r_conf.json()["codigos_recuperacion"]
+            for k, (val, _) in kdb.store.items():
+                if k.startswith("idemp:"):
+                    for rc in rec_codes:
+                        assert rc not in val
+            r_conf_rep = await client.post(
+                "/api/auth/2fa/confirmar",
+                json={"codigo": totp.compute_totp_code(secret_plain)},
+                headers={"X-CSRF-Token": csrf, "Idempotency-Key": idem_conf},
+            )
+            assert r_conf_rep.status_code == 409
+    finally:
+        app.dependency_overrides.clear()
+        reset_local_security_state()
+        await engine.dispose()

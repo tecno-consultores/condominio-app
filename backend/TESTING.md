@@ -102,8 +102,8 @@ La suite unitaria actual cubre de forma completamente aislada (sin red ni base d
     - Nueva suite `tests/test_importacion_csv.unit.py` + extensiones en `test_schemas.unit.py`: certifica `importacion_csv_parser.py` (`100%` cov, `88.12%` MSI), `importacion_csv_service.py` (`99%` cov, `75.30%` MSI), `importacion_unidades_csv_service.py` (`99%` cov, `85.79%` MSI), `POST /api/usuarios`, `GET /api/usuarios/plantilla-csv`, `POST /api/usuarios/importar-csv`, `GET /api/estructura/unidades/plantilla-csv` y `POST /api/estructura/unidades/importar-csv?actualizar_existentes=false|true`, con `SAVEPOINT` por fila, aritmética `Decimal`, Anti-CSV-Injection, SMTP condicional y barrera RBAC.
     - **Totales verificados (`Rule Zero`):** **`578 passed, 5 skipped` (`99.31%` cobertura; `8.146` stmts, `56` missed)**, **`ruff` (`101` archivos)** + **`mypy --strict` (`44` archivos)** + **`bandit` (`0`)** + **Radon Grado A (`44` archivos)**, **Mutmut `83.17%` MSI (`435/523`, `1` timeout)** en los `3` módulos CSV y **`116/116` Karate API BDD** (`33/33` + `83/83` incluyendo Escenarios `82–83`).
   - **Fase 10 — Hito 30 (Mi Cuenta, 2FA TOTP `AES-256-GCM` + `SEC-16`, Timeout Dual KeyDB y Cierre `v1.3.0`):**
-    - Nueva suite `tests/test_cuenta_seguridad_2fa.unit.py` + extensiones en `test_pg17_http_concurrency.unit.py` (prueba unmocked `SEC-16` KeyDB `GETDEL` paralelo `[200, 401]` y expiración real `session_idle:{sid}` -> `401`), `test_bootstrap_cli.unit.py` (`--reset-2fa`), `test_diagnostico.unit.py` (redacción TOTP/`otpauth://`/`recovery_codes`/`challenge_id`), `test_redis_client.unit.py`, `test_administracion.unit.py`, `test_main.unit.py` y `test_schemas.unit.py`: certifica `totp_service.py` (`99%` cov, `86.75%` MSI), `session_idle_guard.py` (`100%` cov, `86.30%` MSI), `redis_mfa_session.py` (`99%` cov, `80.29%` MSI), `cuenta_seguridad_service.py` (`100%` cov, `74.37%` MSI), `routers/cuenta.py` (`100%` cov), `bootstrap.py` (`99%` cov, `92.58%` MSI) y `diagnostico_sanitizador.py` (`99%` cov, `90.61%` MSI).
-    - **Totales verificados `v1.3.0` (`Rule Zero`):** **`598 passed, 6 skipped` (`99.28%` cobertura; `9.049` stmts, `65` missed)**, **`28 passed, 0 skipped`** en `qa-parity` PG17 + KeyDB (`30` tablas, `0001..0013` reversible), **`ruff` (`108` archivos)** + **`mypy --strict` (`49` archivos)** + **`bandit` (`0`, `16.635` líneas)** + **Radon Grado A (`49/49` archivos)** + **`uv audit` (`0` CVEs en `118` paquetes)**, **Mutmut `85.37%` MSI (`1.027/1.203`, `0` timeouts)** en los `6` módulos Hito 30 (`80.44%` en los `4` nuevos) y **`118/118` Karate API BDD** (`33/33` + `85/85` incluyendo Escenarios `84–85`).
+    - Nueva suite `tests/test_cuenta_seguridad_2fa.unit.py` + extensiones en `test_pg17_http_concurrency.unit.py` (prueba unmocked `SEC-16` KeyDB `GETDEL` paralelo `[200, 401]` y expiración real `session_idle:{sid}` -> `401`), `test_bootstrap_cli.unit.py` (`--reset-2fa` con aislamiento `condominio_id`), `test_diagnostico.unit.py` (redacción TOTP/`otpauth://`/`recovery_codes`/`challenge_id`), `test_redis_client.unit.py`, `test_dependencies.unit.py` (`cache_response_body=False` *Zero-Cache* en `idemp:*`), `test_administracion.unit.py`, `test_main.unit.py` y `test_schemas.unit.py`: certifica `totp_service.py` (`99%` cov, `86.75%` MSI), `session_idle_guard.py` (`100%` cov, `86.49%` MSI), `redis_mfa_session.py` (`98%` cov, `80.61%` MSI), `cuenta_seguridad_service.py` (`100%` cov, `82.03%` MSI), `dependencies.py` (`100%` cov, `84.68%` MSI), `redis_idempotency.py` (`99%` cov, `94.58%` MSI), `routers/cuenta.py` (`100%` cov), `bootstrap.py` (`99%` cov, `92.58%` MSI) y `diagnostico_sanitizador.py` (`99%` cov, `90.61%` MSI).
+    - **Totales verificados `v1.3.0` (`Rule Zero`):** **`599 passed, 6 skipped` (`99.27%` cobertura; `9.075` stmts, `66` missed)**, **`28 passed, 0 skipped`** en `qa-parity` PG17 + KeyDB (`30` tablas, `0001..0013` reversible), **`ruff` (`108` archivos)** + **`mypy --strict` (`49` archivos)** + **`bandit` (`0`, `16.741` líneas)** + **Radon Grado A (`49/49` archivos)** + **`uv audit` (`0` CVEs en `118` paquetes)**, **Mutmut `>= 80.61%` individual en TODOS los módulos modificados (`0` timeouts)**, **Schemathesis `99/99` ops (`14.482/14.482` casos, `0` fallos)**, **OWASP ZAP DAST (`100` ops / `128` URLs, `0` alertas, `PASS: 62`)** y **`118/118` Karate API BDD** (`33/33` + `85/85` incluyendo Escenarios `84–85`).
 
 ---
 
@@ -120,7 +120,7 @@ La suite unitaria actual cubre de forma completamente aislada (sin red ni base d
 Todas las pruebas se ejecutan utilizando contenedores efímeros sin dependencias instaladas en el host mediante `backend/Makefile`:
 
 ```bash
-make qa-unit         # Pruebas unitarias + cobertura (mínimo 95% -> 99.28%, 598 passed)
+make qa-unit         # Pruebas unitarias + cobertura (mínimo 95% -> 99.27%, 599 passed)
 make qa-lint         # Ruff (108 archivos) + Mypy (--strict, 49 archivos) + Bandit (SAST)
 make qa-complexity   # Radon Grado A (CC <= 5, MI >= A en 49/49 archivos de src/)
 make qa-deps         # Auditoría de vulnerabilidades en dependencias (uv audit -> 0 CVEs en 118 pkgs)
@@ -128,9 +128,9 @@ make qa-parity       # Paridad real Alembic <-> ORM (30 tablas, 0001..0013) + PG
 make qa-bdd          # Escenarios BDD Gherkin con Karate Labs (118/118 pass)
 make qa-profile      # Perfilado de CPU con sidecar py-spy (SYS_PTRACE aislado) bajo carga Locust
 make qa-infra        # Auditoría Trivy IaC + FS (HIGH/CRITICAL = 0)
-make qa-mutation     # Pruebas de mutación (Mutmut >= 80% -> 85.37% MSI Hito 30 / 90.17% baseline)
-make qa-contracts    # Fuzzing OpenAPI (Schemathesis -> 77/77 ops, 11.527 casos, 0 fallos)
-make qa-dast         # Seguridad dinámica (OWASP ZAP con zap.yaml no-root -> 103 URLs, 0/0)
+make qa-mutation     # Pruebas de mutación (Mutmut >= 80% -> todos los módulos tocados >= 80.61% / 90.17% baseline)
+make qa-contracts    # Fuzzing OpenAPI (Schemathesis -> 99/99 ops, 14.482 casos, 0 fallos)
+make qa-dast         # Seguridad dinámica (OWASP ZAP con zap.yaml no-root -> 100 ops / 128 URLs, 0/0)
 make qa-chaos        # Ingeniería del Caos (Pumba + Locust + WS /ws/notificaciones -> 2.310 reqs, 0% fallos)
 make qa-all          # Pipeline integral
 ```
