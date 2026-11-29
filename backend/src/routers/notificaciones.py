@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
+import anyio
 import jwt
 import redis.asyncio as aioredis
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -36,6 +37,7 @@ from src.redis_client import (
     get_redis_client,
     get_user_session_epoch,
     is_session_id_revoked,
+    is_session_idle_expired,
     is_user_session_revoked,
 )
 from src.redis_idempotency import is_production_env
@@ -109,19 +111,31 @@ async def _short_lived_db_session(websocket: WebSocket) -> AsyncIterator[AsyncSe
         await agen.aclose()
 
 
+async def _check_ws_idle_expired(
+    redis_conn: Any,
+    sid: str,
+    idle_tracked: bool,
+) -> bool:
+    if not idle_tracked or not sid:
+        return False
+    return await is_session_idle_expired(redis_conn, sid)
+
+
 async def _check_ws_revocation_flags(
     redis_conn: Any,
     user_id: int,
     sid: str,
     session_epoch: int,
+    idle_tracked: bool = False,
 ) -> bool:
-    user_revoked, sid_revoked, current_epoch = await asyncio.gather(
+    user_revoked, sid_revoked, current_epoch, idle_expired = await asyncio.gather(
         is_user_session_revoked(redis_conn, user_id),
         is_session_id_revoked(redis_conn, sid),
         get_user_session_epoch(redis_conn, user_id),
+        _check_ws_idle_expired(redis_conn, sid, idle_tracked),
     )
     epoch_stale = current_epoch > 0 and session_epoch != current_epoch
-    return user_revoked or sid_revoked or epoch_stale
+    return any((user_revoked, sid_revoked, epoch_stale, idle_expired))
 
 
 async def _is_ws_session_revoked(
@@ -129,9 +143,10 @@ async def _is_ws_session_revoked(
     user_id: int,
     sid: str,
     session_epoch: int,
+    idle_tracked: bool = False,
 ) -> bool:
     try:
-        return await _check_ws_revocation_flags(redis_conn, user_id, sid, session_epoch)
+        return await _check_ws_revocation_flags(redis_conn, user_id, sid, session_epoch, idle_tracked)
     except HTTPException:
         return True
 
@@ -163,12 +178,13 @@ async def _load_active_unit_ids(db: AsyncSession, user: Usuario) -> frozenset[in
     return frozenset(int(uid) for uid in (await db.execute(stmt)).scalars().all())
 
 
-def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int]:
+def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int, bool]:
     sid_raw = payload.get("sid")
     sv_raw = payload.get("sv")
     sid = str(sid_raw) if sid_raw else ""
     epoch = int(sv_raw) if sv_raw else 0
-    return sid, epoch
+    idle_tracked = payload.get("idle") is True
+    return sid, epoch, idle_tracked
 
 
 async def _cargar_usuario_y_unidades_ws(
@@ -192,12 +208,12 @@ async def _authenticate_ws(websocket: WebSocket, redis_conn: Any) -> WsSessionCo
     if payload is None:
         return None
     claim_condo = _resolve_claim_condominio(payload)
-    sid, session_epoch = _extract_session_meta(payload)
+    sid, session_epoch, idle_tracked = _extract_session_meta(payload)
     datos = await _cargar_usuario_y_unidades_ws(websocket, payload, claim_condo)
     if datos is None:
         return None
     user_id, rol, unit_ids = datos
-    if await _is_ws_session_revoked(redis_conn, user_id, sid, session_epoch):
+    if await _is_ws_session_revoked(redis_conn, user_id, sid, session_epoch, idle_tracked):
         return None
     return WsSessionContext(
         user_id=user_id,
@@ -206,6 +222,7 @@ async def _authenticate_ws(websocket: WebSocket, redis_conn: Any) -> WsSessionCo
         unidad_ids=unit_ids,
         sid=sid,
         session_epoch=session_epoch,
+        idle_tracked=idle_tracked,
     )
 
 
@@ -223,7 +240,7 @@ def _build_heartbeat_reply(raw_text: str) -> str | None:
 
 
 async def _abort_if_revoked(websocket: WebSocket, redis_conn: Any, ctx: WsSessionContext) -> bool:
-    if not await _is_ws_session_revoked(redis_conn, ctx.user_id, ctx.sid, ctx.session_epoch):
+    if not await _is_ws_session_revoked(redis_conn, ctx.user_id, ctx.sid, ctx.session_epoch, ctx.idle_tracked):
         return False
     with contextlib.suppress(Exception):
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Sesión revocada")
@@ -371,6 +388,14 @@ async def _close_event_subscription(
         unregister_local_subscriber(condominio_id, local_queue)
 
 
+async def _cancel_ws_tasks(tasks: tuple[asyncio.Task[None], ...]) -> None:
+    pending = [task for task in tasks if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 async def _run_ws_session_loops(
     websocket: WebSocket,
     ctx: WsSessionContext,
@@ -386,12 +411,11 @@ async def _run_ws_session_loops(
     )
     tx_task = asyncio.create_task(tx_coro)
     try:
-        _, pending = await asyncio.wait({rx_task, tx_task}, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.wait({rx_task, tx_task}, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        await _close_event_subscription(pubsub, local_queue, ctx.condominio_id)
+        with anyio.CancelScope(shield=True):
+            await _cancel_ws_tasks((rx_task, tx_task))
+            await _close_event_subscription(pubsub, local_queue, ctx.condominio_id)
 
 
 async def _handshake_guard(websocket: WebSocket, redis_conn: Any) -> WsSessionContext | None:

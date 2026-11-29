@@ -407,6 +407,30 @@ async def touch_or_check_session_idle(
     return _touch_local_session_idle(key, bounded_ttl, force_refresh=force_refresh)
 
 
+async def _try_read_redis_idle_active(client: redis.Redis | None, key: str) -> bool | None:
+    if client is None:
+        raise_if_prod()
+        return None
+    try:
+        raw = await client.get(key)
+        return _parse_int_ts(raw) is not None
+    except Exception as exc:
+        raise_if_prod(exc)
+        return None
+
+
+async def is_session_idle_expired(client: redis.Redis | None, sid: str) -> bool:
+    """Verifica de forma pasiva (solo lectura, sin extender TTL) si session_idle:{sid} expiró."""
+    clean_sid = sid.strip()
+    if not clean_sid:
+        return False
+    key = build_session_idle_key(clean_sid)
+    redis_active = await _try_read_redis_idle_active(client, key)
+    if redis_active is not None:
+        return not redis_active
+    return not isinstance(_get_local_value(_local_session_idle, key), int)
+
+
 async def clear_session_idle(client: redis.Redis | None, sid: str) -> None:
     """Elimina la marca de inactividad session_idle:{sid} al cerrar sesión."""
     clean_sid = sid.strip()

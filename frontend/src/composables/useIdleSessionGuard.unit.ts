@@ -167,7 +167,9 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
     expect(onTimeout).toHaveBeenCalledTimes(1);
     expect(wrapper.vm.showWarning).toBe(false);
     expect(wrapper.vm.remainingSeconds).toBe(0);
-    expect(JSON.parse(localStorage.getItem(IDLE_STORAGE_SYNC_KEY) ?? '{}').type).toBe('logout');
+    expect(JSON.parse(localStorage.getItem(IDLE_STORAGE_SYNC_KEY) ?? '{}').type).toBe(
+      'idle_timeout',
+    );
 
     // Verificar limpieza de listeners y canal en unmount
     const removeSpy = vi.spyOn(window, 'removeEventListener');
@@ -182,13 +184,19 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
     expect(MockBroadcastChannel.instances).toHaveLength(0);
   });
 
-  it('sincroniza actividad, keepalive y cierre entre múltiples pestañas vía BroadcastChannel y storage', async () => {
+  it('sincroniza actividad, keepalive, cierre manual (logout) y expiración real (idle_timeout) entre pestañas vía BroadcastChannel y storage', async () => {
     const onKeepaliveA = vi.fn().mockResolvedValue({ activo: true });
     const onTimeoutA = vi.fn().mockResolvedValue(undefined);
+    const onRemoteLogoutA = vi.fn().mockResolvedValue(undefined);
     const onKeepaliveB = vi.fn().mockResolvedValue({ activo: true });
     const onTimeoutB = vi.fn().mockResolvedValue(undefined);
+    const onRemoteLogoutB = vi.fn().mockResolvedValue(undefined);
 
-    const mountTab = (keepalive: () => Promise<unknown>, timeout: () => Promise<void>) =>
+    const mountTab = (
+      keepalive: () => Promise<unknown>,
+      timeout: () => Promise<void>,
+      remoteLogout?: () => Promise<void>,
+    ) =>
       mount(IdleGuardHarness, {
         props: {
           guardOptions: {
@@ -197,12 +205,13 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
             warningSeconds: 2, // debe acotarse al mínimo de 5s
             onKeepalive: keepalive,
             onTimeout: timeout,
+            ...(remoteLogout ? { onRemoteLogout: remoteLogout } : {}),
           },
         },
       });
 
-    const tabA = mountTab(onKeepaliveA, onTimeoutA);
-    const tabB = mountTab(onKeepaliveB, onTimeoutB);
+    const tabA = mountTab(onKeepaliveA, onTimeoutA, onRemoteLogoutA);
+    const tabB = mountTab(onKeepaliveB, onTimeoutB, onRemoteLogoutB);
     expect(tabA.vm.remainingSeconds).toBe(5);
     expect(MockBroadcastChannel.instances).toHaveLength(2);
     expect(MockBroadcastChannel.instances[0].name).toBe(IDLE_BROADCAST_CHANNEL);
@@ -218,31 +227,40 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
     vi.advanceTimersByTime(3 * 60 * 1000);
     expect(tabB.vm.showWarning).toBe(false);
 
-    // Mensaje remoto malformado (null / sin ts numérico) no altera Tab B
+    // Mensaje remoto malformado (null / sin ts numérico / type no string) no altera Tab B
     MockBroadcastChannel.instances[0].postMessage(null);
     MockBroadcastChannel.instances[0].postMessage({ type: 'logout', ts: 'bad' });
+    MockBroadcastChannel.instances[0].postMessage({ type: 123, ts: Date.now() });
     expect(onTimeoutB).not.toHaveBeenCalled();
+    expect(onRemoteLogoutB).not.toHaveBeenCalled();
 
-    // Si Tab A tenía aviso abierto (3m previos + 1m55s = 4m55s con aviso de 5s), notifyLogoutAcrossTabs lo cierra, cancela timers y difunde logout una sola vez
+    // Si Tab A tenía aviso abierto (3m previos + 1m55s = 4m55s con aviso de 5s), notifyLogoutAcrossTabs emite 'logout' manual:
+    // Tab B cierra vía onRemoteLogout (SIN disparar onTimeout) y NO vuelve a emitir mensajes
     vi.advanceTimersByTime(1 * 60 * 1000 + 55 * 1000);
     expect(tabA.vm.showWarning).toBe(true);
     const setItemSpy = vi.spyOn(localStorage, 'setItem');
     setItemSpy.mockClear();
     tabA.vm.notifyLogoutAcrossTabs();
     expect(tabA.vm.showWarning).toBe(false);
-    // Tab B recibió logout remoto y NO debe volver a emitir 'logout' (solo 1 escritura desde Tab A)
+    // Tab B recibió logout manual remoto y NO debe volver a emitir 'logout' (solo 1 escritura desde Tab A)
     expect(setItemSpy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(setItemSpy.mock.calls[0][1])).type).toBe('logout');
     tabA.vm.notifyLogoutAcrossTabs();
     await nextTick();
-    expect(onTimeoutB).toHaveBeenCalledTimes(1);
+    expect(onRemoteLogoutB).toHaveBeenCalledTimes(1);
+    expect(onTimeoutB).not.toHaveBeenCalled();
+    expect(tabB.vm.showWarning).toBe(false);
+    expect(tabB.vm.remainingSeconds).toBe(0);
     // Los temporizadores de Tab A fueron cancelados por notifyLogoutAcrossTabs
     vi.advanceTimersByTime(2 * 60 * 1000);
     expect(onTimeoutA).not.toHaveBeenCalled();
 
-    // Storage fallback con otra clave no dispara logout; JSON inválido/null no lanzan error; activity y logout válidos sincronizan
+    // Storage fallback: clave ajena/JSON inválido/null ignorados; 'logout' dispara onRemoteLogout (y fallback a onTimeout si no se provee); 'idle_timeout' dispara onTimeout
     const onTimeoutC = vi.fn().mockResolvedValue(undefined);
-    const tabC = mountTab(onKeepaliveA, onTimeoutC);
+    const onRemoteLogoutC = vi.fn().mockResolvedValue(undefined);
+    const tabC = mountTab(onKeepaliveA, onTimeoutC, onRemoteLogoutC);
+    const onTimeoutFallback = vi.fn().mockResolvedValue(undefined);
+    const tabFallback = mountTab(onKeepaliveA, onTimeoutFallback);
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: 'clave-ajena',
@@ -262,6 +280,7 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
       }),
     );
     expect(onTimeoutC).not.toHaveBeenCalled();
+    expect(onRemoteLogoutC).not.toHaveBeenCalled();
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: IDLE_STORAGE_SYNC_KEY,
@@ -269,25 +288,56 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
       }),
     );
     await nextTick();
-    expect(onTimeoutC).toHaveBeenCalledTimes(1);
+    expect(onRemoteLogoutC).toHaveBeenCalledTimes(1);
+    expect(onTimeoutC).not.toHaveBeenCalled();
+    // Sin onRemoteLogout explícito, 'logout' hace fallback seguro a onTimeout
+    expect(onTimeoutFallback).toHaveBeenCalledTimes(1);
 
-    // Keepalive fallido (401 en servidor) fuerza cierre inmediato y difunde logout
+    // Evento 'idle_timeout' por storage dispara onTimeout (y NO onRemoteLogout) sin re-difundir
+    const onTimeoutIdle = vi.fn().mockResolvedValue(undefined);
+    const onRemoteLogoutIdle = vi.fn().mockResolvedValue(undefined);
+    const tabIdle = mountTab(onKeepaliveA, onTimeoutIdle, onRemoteLogoutIdle);
+    setItemSpy.mockClear();
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: IDLE_STORAGE_SYNC_KEY,
+        newValue: JSON.stringify({ type: 'idle_timeout', ts: Date.now() }),
+      }),
+    );
+    await nextTick();
+    expect(onTimeoutIdle).toHaveBeenCalledTimes(1);
+    expect(onRemoteLogoutIdle).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // Keepalive fallido (401 en servidor) fuerza cierre inmediato por inactividad y difunde 'idle_timeout'
     const onKeepaliveFail = vi.fn().mockRejectedValue(new Error('401'));
     const onTimeoutFail = vi.fn().mockResolvedValue(undefined);
-    const tabD = mountTab(onKeepaliveFail, onTimeoutFail);
+    const onRemoteLogoutFail = vi.fn().mockResolvedValue(undefined);
+    const tabD = mountTab(onKeepaliveFail, onTimeoutFail, onRemoteLogoutFail);
+    const onTimeoutPeer = vi.fn().mockResolvedValue(undefined);
+    const onRemoteLogoutPeer = vi.fn().mockResolvedValue(undefined);
+    const tabPeer = mountTab(onKeepaliveA, onTimeoutPeer, onRemoteLogoutPeer);
     setItemSpy.mockClear();
     await tabD.vm.extendSession();
+    await nextTick();
     expect(onTimeoutFail).toHaveBeenCalledTimes(1);
+    expect(onRemoteLogoutFail).not.toHaveBeenCalled();
+    expect(onTimeoutPeer).toHaveBeenCalledTimes(1);
+    expect(onRemoteLogoutPeer).not.toHaveBeenCalled();
     expect(tabD.vm.isExtending).toBe(false);
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
     expect(setItemSpy).toHaveBeenCalledWith(
       IDLE_STORAGE_SYNC_KEY,
-      expect.stringContaining('"type":"logout"'),
+      expect.stringContaining('"type":"idle_timeout"'),
     );
 
     tabA.unmount();
     tabB.unmount();
     tabC.unmount();
+    tabFallback.unmount();
+    tabIdle.unmount();
     tabD.unmount();
+    tabPeer.unmount();
     expect(MockBroadcastChannel.instances).toHaveLength(0);
   });
 

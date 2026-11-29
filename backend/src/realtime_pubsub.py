@@ -58,6 +58,7 @@ class WsSessionContext:
     unidad_ids: frozenset[int]
     sid: str = ""
     session_epoch: int = 0
+    idle_tracked: bool = False
 
 
 def build_ws_channel(condominio_id: int) -> str:

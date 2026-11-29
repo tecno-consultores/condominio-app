@@ -833,12 +833,15 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     # Throttle 30s exacto en session_idle (local y Redis con bytes y sin getdel)
     await rms.initialize_session_idle(None, "  ", 300)
     assert await rms.touch_or_check_session_idle(None, " ", 300) is True
+    assert await rms.is_session_idle_expired(None, "   ") is False
     await rms.initialize_session_idle(None, "sid-loc", 10)  # clamped a >= 60s
+    assert await rms.is_session_idle_expired(None, "sid-loc") is False
     assert await rms.touch_or_check_session_idle(None, "sid-loc", 300, force_refresh=False) is True
     assert await rms.touch_or_check_session_idle(None, "sid-loc", 300, force_refresh=True) is True
     await rms.clear_session_idle(None, "sid-loc")
     await rms.clear_session_idle(None, "   ")
     assert await rms.touch_or_check_session_idle(None, "sid-loc", 300) is False
+    assert await rms.is_session_idle_expired(None, "sid-loc") is True
 
     class _TrackingRedis:
         def __init__(self, *, fail: bool = False) -> None:
@@ -883,12 +886,19 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 120, force_refresh=False) is True
     assert len(trk.set_calls) == 1
     monkeypatch.setattr(rms.time, "time", lambda: float(now_fixed + 30))
+    # Lectura pasiva is_session_idle_expired NO llama set ni extiende TTL aunque hayan pasado >= 30s
+    assert await rms.is_session_idle_expired(trk, "sid-trk") is False
+    assert len(trk.set_calls) == 1
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 120, force_refresh=False) is True
     assert trk.set_calls[-1] == ("session_idle:sid-trk", str(now_fixed + 30), 120)
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 180, force_refresh=True) is True
     assert trk.set_calls[-1] == ("session_idle:sid-trk", str(now_fixed + 30), 180)
+    # Valor corrupto (no entero) se trata como expirado
+    trk.data["session_idle:sid-corrupt"] = b"not-a-timestamp"
+    assert await rms.is_session_idle_expired(trk, "sid-corrupt") is True
     await rms.clear_session_idle(trk, "sid-trk")
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 180) is False
+    assert await rms.is_session_idle_expired(trk, "sid-trk") is True
 
     # Errores de Redis caen a fallback local en dev y fallan fail-closed en producción
     err_redis = _TrackingRedis(fail=True)
@@ -896,6 +906,9 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     assert await rms._redis_getdel(err_redis, "k") == (False, None)  # type: ignore[arg-type]
     await rms.clear_session_idle(err_redis, "sid-err")  # type: ignore[arg-type]
     assert await rms.touch_or_check_session_idle(err_redis, "sid-err", 120) is False  # type: ignore[arg-type]
+    assert await rms.is_session_idle_expired(err_redis, "sid-err") is True  # type: ignore[arg-type]
+    await rms.initialize_session_idle(None, "sid-err-local", 120)
+    assert await rms.is_session_idle_expired(err_redis, "sid-err-local") is False  # type: ignore[arg-type]
 
     monkeypatch.setenv("APP_ENV", "production")
     with pytest.raises(HTTPException) as exc_p1:
@@ -907,6 +920,9 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     with pytest.raises(HTTPException) as exc_p3:
         await rms.touch_or_check_session_idle(None, "sid-prod", 120)
     assert exc_p3.value.status_code == 503
+    with pytest.raises(HTTPException) as exc_p3b:
+        await rms.is_session_idle_expired(None, "sid-prod")
+    assert exc_p3b.value.status_code == 503
     with pytest.raises(HTTPException) as exc_p4:
         await rms.clear_session_idle(None, "sid-prod")
     assert exc_p4.value.status_code == 503
@@ -916,6 +932,9 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
         await rms._redis_getdel(err_redis, "k")  # type: ignore[arg-type]
     with pytest.raises(HTTPException):
         await rms.touch_or_check_session_idle(err_redis, "sid-prod", 120)  # type: ignore[arg-type]
+    with pytest.raises(HTTPException) as exc_p5:
+        await rms.is_session_idle_expired(err_redis, "sid-prod")  # type: ignore[arg-type]
+    assert exc_p5.value.status_code == 503
     with pytest.raises(HTTPException):
         await rms.clear_session_idle(err_redis, "sid-prod")  # type: ignore[arg-type]
 

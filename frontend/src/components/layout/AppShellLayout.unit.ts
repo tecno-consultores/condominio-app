@@ -12,6 +12,7 @@ import { useFinanceStore } from '../../stores/financeStore';
 import { useGovernanceStore } from '../../stores/governanceStore';
 import { useOperationsStore } from '../../stores/operationsStore';
 import * as apiClient from '../../services/apiClient';
+import { IDLE_STORAGE_SYNC_KEY } from '../../composables/useIdleSessionGuard';
 
 const pushMock = vi.fn();
 
@@ -612,5 +613,67 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('distingue logout manual remoto (/login limpio sin aviso) frente a idle_timeout remoto (/login?reason=idle_timeout)', async () => {
+    const authStore = useAuthStore();
+    const logoutSpy = vi.spyOn(authStore, 'logout').mockImplementation(async () => {
+      authStore.clearSession();
+    });
+    const clearSpy = vi.spyOn(authStore, 'clearSession');
+
+    authStore.setProfileForTesting({
+      id: 402,
+      nombre: 'Pedro Multitab',
+      cedula: 'V-44444445',
+      correo: 'pedro.tab@condominio.test',
+      telefono: '04140000402',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 1,
+      unidades_ocupadas: [],
+    });
+
+    const wrapperManual = mount(AppShellLayout, { slots: { default: '<div>Tab B</div>' } });
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: IDLE_STORAGE_SYNC_KEY,
+        newValue: JSON.stringify({ type: 'logout', ts: Date.now() }),
+      }),
+    );
+    await flushPromises();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(logoutSpy).not.toHaveBeenCalled();
+    expect(authStore.isAuthenticated).toBe(false);
+    expect(pushMock).toHaveBeenCalledWith('/login');
+    wrapperManual.unmount();
+
+    // Segundo escenario: evento remoto 'idle_timeout' redirige con ?reason=idle_timeout
+    pushMock.mockReset();
+    logoutSpy.mockClear();
+    clearSpy.mockClear();
+    authStore.setProfileForTesting({
+      id: 403,
+      nombre: 'Maria IdleTab',
+      cedula: 'V-44444446',
+      correo: 'maria.tab@condominio.test',
+      telefono: '04140000403',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 1,
+      unidades_ocupadas: [],
+    });
+
+    const wrapperIdle = mount(AppShellLayout, { slots: { default: '<div>Tab C</div>' } });
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: IDLE_STORAGE_SYNC_KEY,
+        newValue: JSON.stringify({ type: 'idle_timeout', ts: Date.now() }),
+      }),
+    );
+    await flushPromises();
+    expect(logoutSpy).toHaveBeenCalledTimes(1);
+    expect(pushMock).toHaveBeenCalledWith({ path: '/login', query: { reason: 'idle_timeout' } });
+    wrapperIdle.unmount();
   });
 });

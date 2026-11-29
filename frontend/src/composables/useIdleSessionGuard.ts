@@ -20,7 +20,7 @@ const PRIVILEGED_IDLE_ROLES = new Set<RolUsuario>([
   'VOCERO',
 ]);
 
-export type IdleSyncEventType = 'activity' | 'keepalive' | 'logout';
+export type IdleSyncEventType = 'activity' | 'keepalive' | 'idle_timeout' | 'logout';
 
 export interface IdleSyncMessage {
   type: IdleSyncEventType;
@@ -33,6 +33,7 @@ export interface UseIdleSessionGuardOptions {
   warningSeconds?: number;
   onKeepalive: () => Promise<unknown>;
   onTimeout: () => Promise<void> | void;
+  onRemoteLogout?: () => Promise<void> | void;
 }
 
 export interface UseIdleSessionGuardReturn {
@@ -55,17 +56,23 @@ export function resolveIdleTimeoutMinutes(
   return Math.min(120, Math.max(5, parsed));
 }
 
+const VALID_SYNC_EVENTS: ReadonlySet<string> = new Set<IdleSyncEventType>([
+  'activity',
+  'keepalive',
+  'idle_timeout',
+  'logout',
+]);
+
+function isIdleSyncEventType(value: unknown): value is IdleSyncEventType {
+  return typeof value === 'string' && VALID_SYNC_EVENTS.has(value);
+}
+
 function parseIdleSyncMessage(raw: unknown): IdleSyncMessage | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
   const candidate = raw as { type?: unknown; ts?: unknown };
-  if (
-    (candidate.type === 'activity' ||
-      candidate.type === 'keepalive' ||
-      candidate.type === 'logout') &&
-    typeof candidate.ts === 'number'
-  ) {
+  if (isIdleSyncEventType(candidate.type) && typeof candidate.ts === 'number') {
     return { type: candidate.type, ts: candidate.ts };
   }
   return null;
@@ -126,16 +133,34 @@ export function useIdleSessionGuard(
     }
   }
 
-  async function triggerTimeout(shouldBroadcast: boolean): Promise<void> {
+  function consumeSessionClosure(): boolean {
     if (timeoutTriggered) {
-      return;
+      return false;
     }
     timeoutTriggered = true;
     clearTimers();
     showWarning.value = false;
     remainingSeconds.value = 0;
+    return true;
+  }
+
+  async function triggerTimeout(shouldBroadcast: boolean): Promise<void> {
+    if (!consumeSessionClosure()) {
+      return;
+    }
     if (shouldBroadcast) {
-      broadcastSync('logout');
+      broadcastSync('idle_timeout');
+    }
+    await options.onTimeout();
+  }
+
+  async function triggerRemoteLogout(): Promise<void> {
+    if (!consumeSessionClosure()) {
+      return;
+    }
+    if (options.onRemoteLogout) {
+      await options.onRemoteLogout();
+      return;
     }
     await options.onTimeout();
   }
@@ -202,12 +227,23 @@ export function useIdleSessionGuard(
     recordActivity(Date.now());
   }
 
+  function handleRemoteSessionTermination(type: IdleSyncEventType): boolean {
+    if (type === 'idle_timeout') {
+      void triggerTimeout(false);
+      return true;
+    }
+    if (type === 'logout') {
+      void triggerRemoteLogout();
+      return true;
+    }
+    return false;
+  }
+
   function handleRemoteMessage(msg: IdleSyncMessage | null): void {
     if (!msg || !options.enabled()) {
       return;
     }
-    if (msg.type === 'logout') {
-      void triggerTimeout(false);
+    if (handleRemoteSessionTermination(msg.type)) {
       return;
     }
     lastActivityBroadcastMs = Math.max(lastActivityBroadcastMs, msg.ts);

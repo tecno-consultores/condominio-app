@@ -328,6 +328,7 @@ async def test_api_alta_directa_y_csv_usuarios_con_savepoint_y_smtp(monkeypatch:
                 },
             )
             assert r_dup.status_code == 409
+            assert r_dup.json()["detail"] == "Ya existe un usuario registrado con ese correo o cédula en el condominio."
 
             r_junta_sin_unidad = await client.post(
                 "/api/usuarios",
@@ -355,6 +356,7 @@ async def test_api_alta_directa_y_csv_usuarios_con_savepoint_y_smtp(monkeypatch:
                 },
             )
             assert r_404_unit.status_code == 404
+            assert r_404_unit.json()["detail"] == "Unidad no encontrada en el condominio."
 
             # 5. Importación CSV fila por fila con SAVEPOINT (multipart/form-data): 2 válidas + 3 inválidas
             csv_usuarios = (
@@ -384,11 +386,14 @@ async def test_api_alta_directa_y_csv_usuarios_con_savepoint_y_smtp(monkeypatch:
             assert data_csv["resultados"][0]["usuario_id"] is not None
             assert len(data_csv["resultados"][0]["password_temporal_generada"]) >= 12
             assert data_csv["resultados"][1]["estado"] == "ERROR"
-            assert "Ya existe un usuario" in data_csv["resultados"][1]["detalle"]
+            assert (
+                data_csv["resultados"][1]["detalle"]
+                == "Ya existe un usuario registrado con ese correo o cédula en el condominio."
+            )
             assert data_csv["resultados"][2]["estado"] == "ERROR"
-            assert "Rol no permitido" in data_csv["resultados"][2]["detalle"]
+            assert data_csv["resultados"][2]["detalle"] == "Rol no permitido para alta vecinal: ADMINISTRADOR."
             assert data_csv["resultados"][3]["estado"] == "ERROR"
-            assert "Unidad 'Z-999' no encontrada" in data_csv["resultados"][3]["detalle"]
+            assert data_csv["resultados"][3]["detalle"] == "Unidad 'Z-999' no encontrada en el condominio."
             assert data_csv["resultados"][4]["estado"] == "CREADO"
             assert data_csv["resultados"][4]["detalle"] == "Usuario activado con rol CONSERJE."
             assert data_csv["resultados"][4]["password_temporal_generada"] == "ClaveCsvConserje1!"
@@ -645,15 +650,34 @@ async def test_contratos_exactos_y_fronteras_mutacion_hito29(monkeypatch: pytest
     assert exc_cols_d.value.detail == "Faltan columnas obligatorias en el CSV: rol, correo."
     assert csv_parser._extraer_nombres_columnas([" Nombre ", "", "ROL"]) == {"nombre", "rol"}
 
-    # 4. Reglas exactas de importacion_csv_service
+    # 4. Reglas exactas de importacion_csv_service (mutación >= 80% individual)
+    import json
+    from dataclasses import FrozenInstanceError
+    from sqlalchemy.exc import IntegrityError
+
+    norm_sample = csv_svc._DatosUsuarioNormalizados(
+        nombre="Ana",
+        cedula="V-123",
+        correo="ana@test.com",
+        telefono="+58414",
+        rol="PROPIETARIO",
+        unidad_id=None,
+        tipo_ocupante="PROPIETARIO",
+        puede_votar_asamblea=True,
+        password_plano="Clave12345!",
+    )
+    with pytest.raises(FrozenInstanceError):
+        norm_sample.nombre = "mut"  # type: ignore[misc]
+
     admin_actor = SimpleNamespace(rol="ADMINISTRADOR")
     presi_actor = SimpleNamespace(rol="PRESIDENTE")
     vice_actor = SimpleNamespace(rol="VICEPRESIDENTE")
     no_rol_actor = SimpleNamespace()
     csv_svc._validar_jerarquia_alta(admin_actor, "PRESIDENTE")  # type: ignore[arg-type]
     csv_svc._validar_jerarquia_alta(presi_actor, "PRESIDENTE")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="Rol no permitido para alta vecinal: FANTASMA."):
+    with pytest.raises(ValueError) as exc_rol_inv:
         csv_svc._validar_jerarquia_alta(admin_actor, "FANTASMA")  # type: ignore[arg-type]
+    assert str(exc_rol_inv.value) == "Rol no permitido para alta vecinal: FANTASMA."
     with pytest.raises(HTTPException) as exc_esc:
         csv_svc._validar_jerarquia_alta(vice_actor, "PRESIDENTE")  # type: ignore[arg-type]
     assert exc_esc.value.status_code == 403
@@ -665,48 +689,77 @@ async def test_contratos_exactos_y_fronteras_mutacion_hito29(monkeypatch: pytest
     assert csv_svc._resolver_ocupante_y_voto("PROPIETARIO", "PROPIETARIO", False) == ("PROPIETARIO", False)
     assert csv_svc._resolver_ocupante_y_voto("PROPIETARIO", "inquilino", None) == ("INQUILINO", False)
     assert csv_svc._resolver_ocupante_y_voto("INQUILINO", None, True) == ("INQUILINO", True)
-    with pytest.raises(ValueError, match="tipo_ocupante debe ser PROPIETARIO o INQUILINO."):
+    with pytest.raises(ValueError) as exc_ocu:
         csv_svc._resolver_ocupante_y_voto("PROPIETARIO", "OTRO", None)
+    assert str(exc_ocu.value) == "tipo_ocupante debe ser PROPIETARIO o INQUILINO."
 
     csv_svc._validar_regla_lph_alta("CONSERJE", None, "PROPIETARIO")
     csv_svc._validar_regla_lph_alta("TESORERO", 1, "PROPIETARIO")
-    with pytest.raises(
-        ValueError, match="Los cargos de Junta de Condominio requieren unidad asignada como PROPIETARIO."
-    ):
+    with pytest.raises(ValueError) as exc_lph1:
         csv_svc._validar_regla_lph_alta("TESORERO", None, "PROPIETARIO")
-    with pytest.raises(
-        ValueError, match="Los cargos de Junta de Condominio requieren unidad asignada como PROPIETARIO."
-    ):
+    assert str(exc_lph1.value) == "Los cargos de Junta de Condominio requieren unidad asignada como PROPIETARIO."
+    with pytest.raises(ValueError) as exc_lph2:
         csv_svc._validar_regla_lph_alta("TESORERO", 1, "INQUILINO")
+    assert str(exc_lph2.value) == "Los cargos de Junta de Condominio requieren unidad asignada como PROPIETARIO."
 
     for tok in ("true", "1", "si", "sí", "yes", " TRUE "):
         assert csv_svc._parsear_bool_opcional(tok) is True
     for tok in ("false", "0", "no", " NO "):
         assert csv_svc._parsear_bool_opcional(tok) is False
-    with pytest.raises(ValueError, match="puede_votar_asamblea debe ser true o false."):
+    with pytest.raises(ValueError) as exc_bool:
         csv_svc._parsear_bool_opcional("otro")
+    assert str(exc_bool.value) == "puede_votar_asamblea debe ser true o false."
 
     assert csv_svc._validar_longitud_texto("ab", 2, 4, "Nombre") == "ab"
     assert csv_svc._validar_longitud_texto("abcd", 2, 4, "Nombre") == "abcd"
-    with pytest.raises(ValueError, match=r"Nombre inválido \(debe tener entre 2 y 4 caracteres\)\."):
+    with pytest.raises(ValueError) as exc_len1:
         csv_svc._validar_longitud_texto("a", 2, 4, "Nombre")
-    with pytest.raises(ValueError, match=r"Nombre inválido \(debe tener entre 2 y 4 caracteres\)\."):
+    assert str(exc_len1.value) == "Nombre inválido (debe tener entre 2 y 4 caracteres)."
+    with pytest.raises(ValueError) as exc_len2:
         csv_svc._validar_longitud_texto("abcde", 2, 4, "Nombre")
+    assert str(exc_len2.value) == "Nombre inválido (debe tener entre 2 y 4 caracteres)."
 
-    assert csv_svc._validar_campos_basicos_usuario("Ana", "V-1", "ANA@Test.COM", "+58414") == (
-        "Ana",
+    # Fronteras exactas: Nombre (2..120), Cédula (3..30) y Teléfono (5..30, es_telefono=True)
+    assert csv_svc._validar_campos_basicos_usuario("An", "V-1", "ANA@Test.COM", "04141") == (
+        "An",
         "V-1",
+        "ana@test.com",
+        "04141",
+    )
+    assert csv_svc._validar_campos_basicos_usuario("Ana", "V-12", "ana@test.com", "+58414") == (
+        "Ana",
+        "V-12",
         "ana@test.com",
         "+58414",
     )
+    assert csv_svc._validar_campos_basicos_usuario("N" * 120, "C" * 30, "a@b.co", "+" + "9" * 29) == (
+        "N" * 120,
+        "C" * 30,
+        "a@b.co",
+        "+" + "9" * 29,
+    )
+    for bad_args, expected_msg in (
+        (("A", "V-1", "a@b.co", "04141"), "Nombre inválido (debe tener entre 2 y 120 caracteres)."),
+        (("A" * 121, "V-1", "a@b.co", "04141"), "Nombre inválido (debe tener entre 2 y 120 caracteres)."),
+        (("Ana", "V1", "a@b.co", "04141"), "Cédula inválido (debe tener entre 3 y 30 caracteres)."),
+        (("Ana", "C" * 31, "a@b.co", "04141"), "Cédula inválido (debe tener entre 3 y 30 caracteres)."),
+        (("Ana", "V-1", "a@b.co", "0414"), "Teléfono inválido (debe tener entre 5 y 30 caracteres)."),
+        (("Ana", "V-1", "a@b.co", "1" * 31), "Teléfono inválido (debe tener entre 5 y 30 caracteres)."),
+    ):
+        with pytest.raises(ValueError) as exc_cb:
+            csv_svc._validar_campos_basicos_usuario(*bad_args)
+        assert str(exc_cb.value) == expected_msg
+
     assert len(csv_svc._resolver_password_alta(None)) == 14
     assert len(csv_svc._resolver_password_alta("   ")) == 14
     assert csv_svc._resolver_password_alta("12345678") == "12345678"
     assert csv_svc._resolver_password_alta("a" * 128) == "a" * 128
-    with pytest.raises(ValueError, match="La contraseña temporal debe tener entre 8 y 128 caracteres."):
+    with pytest.raises(ValueError) as exc_pw1:
         csv_svc._resolver_password_alta("1234567")
-    with pytest.raises(ValueError, match="La contraseña temporal debe tener entre 8 y 128 caracteres."):
+    assert str(exc_pw1.value) == "La contraseña temporal debe tener entre 8 y 128 caracteres."
+    with pytest.raises(ValueError) as exc_pw2:
         csv_svc._resolver_password_alta("a" * 129)
+    assert str(exc_pw2.value) == "La contraseña temporal debe tener entre 8 y 128 caracteres."
 
     for val in ("1", "true", "yes", "on", " TRUE "):
         monkeypatch.setenv("SMTP_ENABLED", val)
@@ -716,7 +769,7 @@ async def test_contratos_exactos_y_fronteras_mutacion_hito29(monkeypatch: pytest
     monkeypatch.delenv("SMTP_ENABLED", raising=False)
     assert csv_svc._smtp_habilitado_env() is False
 
-    # Notificación SMTP no-op cuando SMTP=false o redis_conn=None, y payload exacto cuando activo
+    # Notificación SMTP no-op cuando SMTP=false o redis_conn=None, y payload JSON exacto cuando activo
     fake_user = SimpleNamespace(id=7, nombre="Ana", correo="ana@test.com", rol="PROPIETARIO")
     redis_ok = _make_redis_mock()
     await csv_svc._notificar_bienvenida_si_smtp(redis_ok, fake_user)  # type: ignore[arg-type]
@@ -725,12 +778,119 @@ async def test_contratos_exactos_y_fronteras_mutacion_hito29(monkeypatch: pytest
     await csv_svc._notificar_bienvenida_si_smtp(None, fake_user)  # type: ignore[arg-type]
     await csv_svc._notificar_bienvenida_si_smtp(redis_ok, fake_user)  # type: ignore[arg-type]
     assert redis_ok.rpush.await_count == 1
-    assert "Bienvenido a Condominio App" in str(redis_ok.rpush.await_args)
-    assert "ana@test.com" in str(redis_ok.rpush.await_args)
+    mail_payload = json.loads(redis_ok.rpush.await_args.args[1])
+    assert mail_payload["destinatarios"] == ["ana@test.com"]
+    assert mail_payload["asunto"] == "Bienvenido a Condominio App — Acceso activado"
+    assert mail_payload["cuerpo"] == (
+        "Hola Ana, su cuenta con rol PROPIETARIO fue creada por la Junta. "
+        "Solicite su clave temporal a la administración y cámbiela al iniciar sesión."
+    )
 
     assert csv_svc._resolver_error_fila(HTTPException(status_code=409, detail="Dup"), "FB") == "Dup"
     assert csv_svc._resolver_error_fila(ValueError("Val"), "FB") == "Val"
     assert csv_svc._resolver_error_fila(RuntimeError("x"), "FB") == "FB"
+
+    # Claves ausentes en fila CSV, tipo_ocupante/puede_votar_asamblea explícitos, orden ident y fallback IntegrityError
+    engine_csv, factory_csv = await create_sqlite_fk_factory()
+    try:
+        ctx_csv = await seed_condo_base(factory_csv)
+        async with factory_csv() as db_csv:
+            presi_csv = await db_csv.get(Usuario, ctx_csv.presidente_id)
+            assert presi_csv is not None
+
+            # Claves ausentes en _crear_usuario_desde_fila_csv -> mensajes exactos (sin fallback XXXX)
+            with pytest.raises(ValueError) as exc_miss_rol:
+                await csv_svc._crear_usuario_desde_fila_csv(db_csv, 1, presi_csv, {})
+            assert str(exc_miss_rol.value) == "Rol no permitido para alta vecinal: ."
+
+            with pytest.raises(ValueError) as exc_miss_nom:
+                await csv_svc._crear_usuario_desde_fila_csv(db_csv, 1, presi_csv, {"rol": "CONSERJE"})
+            assert str(exc_miss_nom.value) == "Nombre inválido (debe tener entre 2 y 120 caracteres)."
+
+            with pytest.raises(ValueError) as exc_miss_ced:
+                await csv_svc._crear_usuario_desde_fila_csv(db_csv, 1, presi_csv, {"rol": "CONSERJE", "nombre": "Ana"})
+            assert str(exc_miss_ced.value) == "Cédula inválido (debe tener entre 3 y 30 caracteres)."
+
+            with pytest.raises(ValueError) as exc_miss_tel:
+                await csv_svc._crear_usuario_desde_fila_csv(
+                    db_csv, 1, presi_csv, {"rol": "CONSERJE", "nombre": "Ana", "cedula": "V-123"}
+                )
+            assert str(exc_miss_tel.value) == "Teléfono inválido (debe tener entre 5 y 30 caracteres)."
+
+            with pytest.raises(ValueError) as exc_miss_cor:
+                await csv_svc._crear_usuario_desde_fila_csv(
+                    db_csv,
+                    1,
+                    presi_csv,
+                    {"rol": "CONSERJE", "nombre": "Ana", "cedula": "V-123", "telefono": "+5841411"},
+                )
+            assert "correo" in str(exc_miss_cor.value).lower() or "@" in str(exc_miss_cor.value)
+
+            # Fila mínima con solo las 5 columnas requeridas (sin unidad_identificador, tipo_ocupante ni puede_votar)
+            u_min, correo_min, _pwd_min = await csv_svc._crear_usuario_desde_fila_csv(
+                db_csv,
+                1,
+                presi_csv,
+                {
+                    "rol": "CONSERJE",
+                    "nombre": "Minimo Csv",
+                    "cedula": "V-9090001",
+                    "correo": "minimo.csv@condo.test",
+                    "telefono": "+584149090001",
+                },
+            )
+            assert correo_min == "minimo.csv@condo.test"
+            assert u_min.unidad_activa_id is None
+
+            # Fila con tipo_ocupante="INQUILINO" y puede_votar_asamblea="false" verificados en ContratoOcupacion
+            u_opt, _c_opt, _p_opt = await csv_svc._crear_usuario_desde_fila_csv(
+                db_csv,
+                1,
+                presi_csv,
+                {
+                    "rol": "PROPIETARIO",
+                    "nombre": "Prop Inq",
+                    "cedula": "V-9090002",
+                    "correo": "propinq.csv@condo.test",
+                    "telefono": "+584149090002",
+                    "unidad_identificador": "1-A",
+                    "tipo_ocupante": "INQUILINO",
+                    "puede_votar_asamblea": "false",
+                },
+            )
+            contrato_opt = (
+                (await db_csv.execute(select(ContratoOcupacion).where(ContratoOcupacion.usuario_id == u_opt.id)))
+                .scalars()
+                .one()
+            )
+            assert contrato_opt.tipo_ocupante == "INQUILINO"
+            assert contrato_opt.puede_votar_asamblea is False
+
+            # Orden exacto de identificador en error: correo -> cedula -> fila-{n}
+            r_id1, u_id1 = await csv_svc._procesar_fila_usuario_csv(
+                db_csv, 1, presi_csv, 4, {"correo": "bad@t.com", "cedula": "V-111", "rol": "INVALIDO"}
+            )
+            assert u_id1 is None and r_id1.identificador == "bad@t.com"
+            r_id2, u_id2 = await csv_svc._procesar_fila_usuario_csv(
+                db_csv, 1, presi_csv, 5, {"correo": "", "cedula": "V-222", "rol": "INVALIDO"}
+            )
+            assert u_id2 is None and r_id2.identificador == "V-222"
+            r_id3, u_id3 = await csv_svc._procesar_fila_usuario_csv(
+                db_csv, 1, presi_csv, 7, {"correo": "", "cedula": "", "rol": "INVALIDO"}
+            )
+            assert u_id3 is None and r_id3.identificador == "fila-7"
+
+            # IntegrityError en _procesar_fila_usuario_csv retorna mensaje exacto de fallback
+            async def _raise_integrity(*_a: Any, **_kw: Any) -> Any:
+                raise IntegrityError("INSERT", {}, Exception("unique"))
+
+            monkeypatch.setattr(csv_svc, "_crear_usuario_desde_fila_csv", _raise_integrity)
+            r_int, u_int = await csv_svc._procesar_fila_usuario_csv(db_csv, 1, presi_csv, 8, {"correo": "int@t.com"})
+            assert u_int is None
+            assert r_int.estado == "ERROR"
+            assert r_int.detalle == "Conflicto de unicidad en base de datos."
+    finally:
+        await engine_csv.dispose()
 
     # 5. Reglas exactas y fronteras de importacion_unidades_csv_service
     assert csv_units_svc._convertir_decimal_acotado("0", "alicuota", Decimal("0.0001"), Decimal("100.0000")) == Decimal(

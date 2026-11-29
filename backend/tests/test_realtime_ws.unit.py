@@ -43,7 +43,9 @@ from src.realtime_pubsub import (
 )
 from src.redis_client import (
     bump_user_session_epoch,
+    clear_session_idle,
     get_redis_client,
+    initialize_session_idle,
     reset_local_security_state,
     revoke_session_id,
     revoke_user_session,
@@ -95,6 +97,7 @@ class _FakeRedisBus:
         self.pubsubs: list[_FakePubSub] = []
         self.published: list[tuple[str, str]] = []
         self.store: dict[str, str] = {}
+        self.set_calls: list[tuple[str, str, int | None]] = []
         self.fail_subscribe = fail_subscribe
         self.fail_publish = fail_publish
         self.fail_get = fail_get
@@ -120,9 +123,17 @@ class _FakeRedisBus:
         return self.store.get(key)
 
     async def set(self, key: str, value: str, ex: int | None = None) -> bool:
-        del ex
+        self.set_calls.append((key, value, ex))
         self.store[key] = value
         return True
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if key in self.store:
+                del self.store[key]
+                removed += 1
+        return removed
 
     async def eval(self, script: str, numkeys: int, *args: Any) -> int:
         del script, numkeys
@@ -228,6 +239,7 @@ def test_realtime_pubsub_serialization_filtering_and_helpers() -> None:
     default_ctx = WsSessionContext(user_id=1, condominio_id=1, rol="PROPIETARIO", unidad_ids=frozenset())
     assert default_ctx.sid == ""
     assert default_ctx.session_epoch == 0
+    assert default_ctx.idle_tracked is False
     with pytest.raises(FrozenInstanceError):
         default_ctx.rol = "PRESIDENTE"  # type: ignore[misc]
 
@@ -667,6 +679,97 @@ async def test_websocket_notificaciones_revocacion_en_vivo_password_pendiente_y_
             msg = json.loads(ws_ex.receive_text())
             assert msg["tipo"] == "COMUNICADO"
             assert msg["titulo"] == "Global OK"
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_websocket_notificaciones_expiracion_pasiva_inactividad(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valida cierre pasivo 4401 en WS cuando expira session_idle:{sid} sin extender TTL ni afectar JWT sin idle."""
+    from src.routers import notificaciones as notif_router
+
+    reset_local_security_state()
+    reset_local_pubsub_state()
+    engine, factory, _ids = await _crear_bd_ws(tmp_path)
+    bus = _FakeRedisBus()
+
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_redis_client] = lambda: bus
+    try:
+        client = TestClient(app)
+
+        # 1. JWT con idle=True pero session_idle:{sid} ausente/expirado -> handshake rechazado con 4401
+        token_idle_expired = create_access_token(
+            {"sub": "propa.ws@condominio.test", "sid": "sid-idle-exp", "idle": True, "condominio_id": 1}
+        )
+        with pytest.raises(WebSocketDisconnect) as exc_exp:
+            with client.websocket_connect(
+                "/ws/notificaciones",
+                headers={"Cookie": f'access_token="Bearer {token_idle_expired}"', "Origin": "http://localhost:8080"},
+            ):
+                pass
+        assert exc_exp.value.code == 4401
+
+        # 2. JWT con idle=True y session_idle:{sid} vigente -> conecta; ping/pong es estrictamente pasivo (NO llama set)
+        token_idle_ok = create_access_token(
+            {"sub": "propa.ws@condominio.test", "sid": "sid-idle-live", "idle": True, "condominio_id": 1}
+        )
+        await initialize_session_idle(bus, "sid-idle-live", 900)
+        bus.store["session_idle:sid-idle-live"] = "1700000000"
+        bus.set_calls.clear()
+
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_router, "_PUBSUB_POLL_TIMEOUT", 0.05)
+            with client.websocket_connect(
+                "/ws/notificaciones",
+                headers={"Cookie": f'access_token="Bearer {token_idle_ok}"', "Origin": "http://localhost:8080"},
+            ) as ws_live:
+                ws_live.send_text("ping")
+                assert ws_live.receive_text() == "pong"
+                assert bus.set_calls == []
+                assert bus.store["session_idle:sid-idle-live"] == "1700000000"
+
+                # Al expirar session_idle:{sid} en KeyDB, el socket abierto cierra pasivamente con 4401 sin tramas
+                await clear_session_idle(bus, "sid-idle-live")
+                with pytest.raises(WebSocketDisconnect) as exc_passive:
+                    ws_live.receive_text()
+                assert exc_passive.value.code == 4401
+
+        # 3. Socket abierto con idle=True también cierra con 4401 ante ping cuando session_idle:{sid} expiró
+        token_idle_ping = create_access_token(
+            {"sub": "propa.ws@condominio.test", "sid": "sid-idle-ping", "idle": True, "condominio_id": 1}
+        )
+        await initialize_session_idle(bus, "sid-idle-ping", 900)
+        with client.websocket_connect(
+            "/ws/notificaciones",
+            headers={"Cookie": f'access_token="Bearer {token_idle_ping}"', "Origin": "http://localhost:8080"},
+        ) as ws_ping:
+            await clear_session_idle(bus, "sid-idle-ping")
+            ws_ping.send_text("ping")
+            with pytest.raises(WebSocketDisconnect) as exc_ping:
+                ws_ping.receive_text()
+            assert exc_ping.value.code == 4401
+
+        # 4. JWT con idle=False o sin idle (o idle=True sin sid) NO se ve afectado por ausencia de session_idle:{sid}
+        for payload_no_track in (
+            {"sub": "propa.ws@condominio.test", "sid": "sid-no-idle", "idle": False, "condominio_id": 1},
+            {"sub": "propa.ws@condominio.test", "sid": "", "idle": True, "condominio_id": 1},
+        ):
+            tok = create_access_token(payload_no_track)
+            with client.websocket_connect(
+                "/ws/notificaciones",
+                headers={"Cookie": f'access_token="Bearer {tok}"', "Origin": "http://localhost:8080"},
+            ) as ws_ok:
+                ws_ok.send_text("ping")
+                assert ws_ok.receive_text() == "pong"
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

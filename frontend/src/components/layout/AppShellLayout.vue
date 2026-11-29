@@ -162,15 +162,29 @@ const idleTimeoutMinutes = computed<number>(() =>
   ),
 );
 
-async function handleIdleTimeout(): Promise<void> {
+function resetShellTransientState(): void {
   isMobileMenuOpen.value = false;
   dismissWsEvent();
   disconnectWs();
+}
+
+async function handleIdleTimeout(): Promise<void> {
+  resetShellTransientState();
   if (authStore.isAuthenticated) {
     await authStore.logout();
   }
   if (route.path !== '/login') {
     await router.push({ path: '/login', query: { reason: 'idle_timeout' } });
+  }
+}
+
+async function handleRemoteManualLogout(): Promise<void> {
+  resetShellTransientState();
+  if (authStore.isAuthenticated) {
+    authStore.clearSession();
+  }
+  if (route.path !== '/login') {
+    await router.push('/login');
   }
 }
 
@@ -185,6 +199,7 @@ const {
   timeoutMinutes: () => idleTimeoutMinutes.value,
   onKeepalive: () => authStore.keepaliveSession(),
   onTimeout: handleIdleTimeout,
+  onRemoteLogout: handleRemoteManualLogout,
 });
 
 watch(isIdleWarningOpen, (open) => {
@@ -208,9 +223,7 @@ async function handleNavigate(to: string): Promise<void> {
 
 async function handleLogout(): Promise<void> {
   notifyLogoutAcrossTabs();
-  isMobileMenuOpen.value = false;
-  dismissWsEvent();
-  disconnectWs();
+  resetShellTransientState();
   await authStore.logout();
   await router.push('/login');
 }
