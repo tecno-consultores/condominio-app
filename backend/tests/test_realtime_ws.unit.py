@@ -732,6 +732,9 @@ async def test_websocket_notificaciones_expiracion_pasiva_inactividad(
                 "/ws/notificaciones",
                 headers={"Cookie": f'access_token="Bearer {token_idle_ok}"', "Origin": "http://localhost:8080"},
             ) as ws_live:
+                # Dejar correr varios ticks de poll vacíos (msg is None) mientras session_idle sigue vigente:
+                # el socket debe seguir abierto y NO llamar set()
+                await asyncio.sleep(0.14)
                 ws_live.send_text("ping")
                 assert ws_live.receive_text() == "pong"
                 assert bus.set_calls == []
@@ -758,10 +761,11 @@ async def test_websocket_notificaciones_expiracion_pasiva_inactividad(
                 ws_ping.receive_text()
             assert exc_ping.value.code == 4401
 
-        # 4. JWT con idle=False o sin idle (o idle=True sin sid) NO se ve afectado por ausencia de session_idle:{sid}
+        # 4. JWT con idle=False, sin idle o sid vacío/espacios NO se ve afectado por ausencia de session_idle:{sid}
         for payload_no_track in (
             {"sub": "propa.ws@condominio.test", "sid": "sid-no-idle", "idle": False, "condominio_id": 1},
             {"sub": "propa.ws@condominio.test", "sid": "", "idle": True, "condominio_id": 1},
+            {"sub": "propa.ws@condominio.test", "sid": "   ", "idle": True, "condominio_id": 1},
         ):
             tok = create_access_token(payload_no_track)
             with client.websocket_connect(
@@ -770,6 +774,37 @@ async def test_websocket_notificaciones_expiracion_pasiva_inactividad(
             ) as ws_ok:
                 ws_ok.send_text("ping")
                 assert ws_ok.receive_text() == "pong"
+
+        # 5. En APP_ENV=production sin Redis (fail-closed HTTPException 503), handshake WS cierra con 4401
+        app.dependency_overrides[get_redis_client] = lambda: None
+        with monkeypatch.context() as mp_prod:
+            mp_prod.setenv("APP_ENV", "production")
+            tok_prod = create_access_token(
+                {"sub": "propa.ws@condominio.test", "sid": "sid-prod-fc", "idle": True, "condominio_id": 1}
+            )
+            with pytest.raises(WebSocketDisconnect) as exc_prod:
+                with client.websocket_connect(
+                    "/ws/notificaciones",
+                    headers={"Cookie": f'access_token="Bearer {tok_prod}"', "Origin": "http://localhost:8080"},
+                ):
+                    pass
+            assert exc_prod.value.code == 4401
+
+        # 6. Cola local (sin Redis en dev) también cierra pasivamente con 4401 cuando expira _local_session_idle
+        await initialize_session_idle(None, "sid-local-idle", 900)
+        tok_local = create_access_token(
+            {"sub": "propa.ws@condominio.test", "sid": "sid-local-idle", "idle": True, "condominio_id": 1}
+        )
+        with monkeypatch.context() as mp_loc:
+            mp_loc.setattr(notif_router, "_PUBSUB_POLL_TIMEOUT", 0.05)
+            with client.websocket_connect(
+                "/ws/notificaciones",
+                headers={"Cookie": f'access_token="Bearer {tok_local}"', "Origin": "http://localhost:8080"},
+            ) as ws_loc:
+                await clear_session_idle(None, "sid-local-idle")
+                with pytest.raises(WebSocketDisconnect) as exc_loc:
+                    ws_loc.receive_text()
+                assert exc_loc.value.code == 4401
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

@@ -476,4 +476,57 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
     await expect(page.locator('#totp-setup-qr-svg')).toBeVisible();
     await assertThemeAxeAndOverflow(prop, '/mi-cuenta#2fa-qr');
   });
+
+  test('Hito 30 — Sincronización multi-pestaña real en Chromium: logout manual (/login limpio) vs inactividad 401 (/login?reason=idle_timeout)', async ({
+    context,
+    page,
+  }) => {
+    const tabB = await context.newPage();
+    try {
+      await installCondominioApiMock(page, { initialProfile: 'PROPIETARIO' });
+      await installCondominioApiMock(tabB, { initialProfile: 'PROPIETARIO' });
+
+      await page.goto('/dashboard');
+      await tabB.goto('/dashboard');
+      await expect(page.locator('#app-shell')).toBeVisible();
+      await expect(tabB.locator('#app-shell')).toBeVisible();
+
+      // 1. Cierre manual en Pestaña A -> Pestaña A y Pestaña B van a /login limpio SIN banner de inactividad
+      const sidebarLogout = page.locator('#btn-sidebar-logout');
+      if (await sidebarLogout.isVisible()) {
+        await sidebarLogout.click();
+      } else {
+        await page.locator('#btn-mobile-logout').click();
+      }
+      await expect(page).toHaveURL(/\/login$/);
+      await expect(tabB).toHaveURL(/\/login$/);
+      await expect(page.locator('#login-idle-timeout-banner')).toHaveCount(0);
+      await expect(tabB.locator('#login-idle-timeout-banner')).toHaveCount(0);
+
+      // 2. Expiración por inactividad (HTTP 401 "Sesión cerrada por inactividad") en Pestaña A ->
+      // ambas pestañas redirigen a /login?reason=idle_timeout mostrando #login-idle-timeout-banner
+      await installCondominioApiMock(page, { initialProfile: 'PROPIETARIO' });
+      await installCondominioApiMock(tabB, { initialProfile: 'PROPIETARIO' });
+      await page.goto('/dashboard');
+      await tabB.goto('/dashboard');
+      await expect(page.locator('#btn-dual-refresh')).toBeVisible();
+      await expect(tabB.locator('#app-shell')).toBeVisible();
+
+      await page.route('**/api/finanzas/resumen**', async (route) => {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Sesión cerrada por inactividad' }),
+        });
+      });
+
+      await page.locator('#btn-dual-refresh').click();
+      await expect(page).toHaveURL(/\/login\?reason=idle_timeout$/);
+      await expect(tabB).toHaveURL(/\/login\?reason=idle_timeout$/);
+      await expect(page.locator('#login-idle-timeout-banner')).toBeVisible();
+      await expect(tabB.locator('#login-idle-timeout-banner')).toBeVisible();
+    } finally {
+      await tabB.close();
+    }
+  });
 });

@@ -999,21 +999,38 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
     expect(store.data).toBeNull();
     expect(store.isLoading).toBe(false);
 
-    // 7) 401 por inactividad redirige a /login?reason=idle_timeout
+    // 7) 401 por inactividad redirige a /login?reason=idle_timeout y difunde 'idle_timeout' a pestañas hermanas
     const { registerAuthRouter } = await import('./authStore');
+    const { IDLE_STORAGE_SYNC_KEY } = await import('../composables/useIdleSessionGuard');
     const mockPush = vi.fn().mockResolvedValue(undefined);
+    const setItemMock = vi.fn();
+    vi.stubGlobal('localStorage', { setItem: setItemMock });
     registerAuthRouter({
       currentRoute: { value: { path: '/mi-cuenta', fullPath: '/mi-cuenta' } },
       push: mockPush,
     } as unknown as Parameters<typeof registerAuthRouter>[0]);
     try {
+      setItemMock.mockClear();
       store.setProfileForTesting(PERFIL_ACTIVO);
       await store.handleUnauthorizedError(
         new apiClient.ApiError(401, 'Sesión cerrada por inactividad'),
       );
       expect(store.errorMessage).toContain('inactividad');
       expect(mockPush).toHaveBeenCalledWith({ path: '/login', query: { reason: 'idle_timeout' } });
+      expect(setItemMock).toHaveBeenCalledWith(
+        IDLE_STORAGE_SYNC_KEY,
+        expect.stringContaining('"type":"idle_timeout"'),
+      );
+
+      // 401 por inactividad sin sesión previa NO difunde idle_timeout
+      setItemMock.mockClear();
+      store.setProfileForTesting(null);
+      await store.handleUnauthorizedError(
+        new apiClient.ApiError(401, 'Sesión cerrada por inactividad'),
+      );
+      expect(setItemMock).not.toHaveBeenCalledWith(IDLE_STORAGE_SYNC_KEY, expect.anything());
     } finally {
+      vi.unstubAllGlobals();
       registerAuthRouter(null as unknown as Parameters<typeof registerAuthRouter>[0]);
     }
   });

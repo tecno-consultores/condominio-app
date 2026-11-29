@@ -86,6 +86,45 @@ const ACTIVITY_EVENTS: readonly (keyof WindowEventMap)[] = [
   'touchstart',
 ];
 
+function postToBroadcastChannel(
+  payload: IdleSyncMessage,
+  activeChannel?: BroadcastChannel | null,
+): void {
+  if (activeChannel) {
+    try {
+      activeChannel.postMessage(payload);
+    } catch {
+      // Ignorar si el canal fue cerrado
+    }
+    return;
+  }
+  if (typeof BroadcastChannel === 'undefined') {
+    return;
+  }
+  try {
+    const transient = new BroadcastChannel(IDLE_BROADCAST_CHANNEL);
+    transient.postMessage(payload);
+    transient.close();
+  } catch {
+    // Ignorar si BroadcastChannel no está disponible
+  }
+}
+
+export function broadcastIdleSyncEvent(
+  type: IdleSyncEventType,
+  activeChannel?: BroadcastChannel | null,
+): void {
+  const payload: IdleSyncMessage = { type, ts: Date.now() };
+  postToBroadcastChannel(payload, activeChannel);
+  if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+    try {
+      localStorage.setItem(IDLE_STORAGE_SYNC_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignorar en modos privados sin cuota de storage
+    }
+  }
+}
+
 export function useIdleSessionGuard(
   options: UseIdleSessionGuardOptions,
 ): UseIdleSessionGuardReturn {
@@ -116,21 +155,7 @@ export function useIdleSessionGuard(
   }
 
   function broadcastSync(type: IdleSyncEventType): void {
-    const payload: IdleSyncMessage = { type, ts: Date.now() };
-    if (channel) {
-      try {
-        channel.postMessage(payload);
-      } catch {
-        // Ignorar si el canal fue cerrado
-      }
-    }
-    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-      try {
-        localStorage.setItem(IDLE_STORAGE_SYNC_KEY, JSON.stringify(payload));
-      } catch {
-        // Ignorar en modos privados sin cuota de storage
-      }
-    }
+    broadcastIdleSyncEvent(type, channel);
   }
 
   function consumeSessionClosure(): boolean {
@@ -203,15 +228,19 @@ export function useIdleSessionGuard(
     lastServerKeepaliveMs = now;
     void Promise.resolve(options.onKeepalive())
       .then(() => {
-        broadcastSync('keepalive');
+        if (!timeoutTriggered && options.enabled()) {
+          broadcastSync('keepalive');
+        }
       })
       .catch(() => {
-        void triggerTimeout(true);
+        if (options.enabled()) {
+          void triggerTimeout(true);
+        }
       });
   }
 
   function recordActivity(now: number = Date.now()): void {
-    if (!options.enabled() || showWarning.value) {
+    if (!options.enabled() || showWarning.value || timeoutTriggered) {
       return;
     }
     if (now - lastActivityBroadcastMs < IDLE_ACTIVITY_THROTTLE_MS) {
@@ -240,7 +269,7 @@ export function useIdleSessionGuard(
   }
 
   function handleRemoteMessage(msg: IdleSyncMessage | null): void {
-    if (!msg || !options.enabled()) {
+    if (!msg || !options.enabled() || timeoutTriggered) {
       return;
     }
     if (handleRemoteSessionTermination(msg.type)) {
@@ -265,27 +294,33 @@ export function useIdleSessionGuard(
   }
 
   async function extendSession(): Promise<void> {
-    if (isExtending.value) {
+    if (isExtending.value || timeoutTriggered || !options.enabled()) {
       return;
     }
     isExtending.value = true;
     try {
       await options.onKeepalive();
+      if (timeoutTriggered || !options.enabled()) {
+        return;
+      }
       const now = Date.now();
       lastActivityBroadcastMs = now;
       lastServerKeepaliveMs = now;
       scheduleFromNow(now);
       broadcastSync('keepalive');
     } catch {
-      await triggerTimeout(true);
+      if (options.enabled()) {
+        await triggerTimeout(true);
+      }
     } finally {
       isExtending.value = false;
     }
   }
 
   function notifyLogoutAcrossTabs(): void {
-    clearTimers();
-    showWarning.value = false;
+    if (!consumeSessionClosure()) {
+      return;
+    }
     broadcastSync('logout');
   }
 
@@ -331,13 +366,17 @@ export function useIdleSessionGuard(
 
   watch(
     () => [options.enabled(), options.timeoutMinutes()] as const,
-    ([active]) => {
+    ([active], prev) => {
       if (active) {
+        if (prev?.[0] && timeoutTriggered) {
+          return;
+        }
         const now = Date.now();
         lastServerKeepaliveMs = now;
         attachListeners();
         scheduleFromNow(now);
       } else {
+        timeoutTriggered = false;
         showWarning.value = false;
         clearTimers();
       }

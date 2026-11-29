@@ -5,6 +5,7 @@ import { apiClient, ApiError } from '../../services/apiClient';
 import { useAuthStore } from '../../stores/authStore';
 import { DEFAULT_FEATURE_FLAGS, useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { useFinanceStore } from '../../stores/financeStore';
+import { useOperationsStore } from '../../stores/operationsStore';
 import DashboardView from './DashboardView.vue';
 
 const pushMock = vi.fn();
@@ -346,5 +347,43 @@ describe('DashboardView.vue', () => {
     expect(wrapper.find('#qa-solvencia').exists()).toBe(true);
     expect(wrapper.find('#qa-consultas').exists()).toBe(false);
     expect(wrapper.find('#qa-incidencias').exists()).toBe(false);
+  });
+
+  it('no dispara peticiones fantasma en refreshDashboardData cuando clearSession limpia activeUnitId al cerrar sesión', async () => {
+    const authStore = useAuthStore();
+    const financeStore = useFinanceStore();
+    const opsStore = useOperationsStore();
+    authStore.setProfileForTesting({
+      id: 77,
+      nombre: 'Ana Logout',
+      cedula: 'V-77777777',
+      correo: 'ana.logout@condominio.test',
+      telefono: '04147777777',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      unidad_activa_id: 1,
+    });
+    const dashSpy = vi.spyOn(financeStore, 'fetchDashboardData').mockResolvedValue();
+    const uniSpy = vi.spyOn(opsStore, 'fetchUnidades').mockResolvedValue([]);
+
+    const wrapper = mount(DashboardView);
+    await flushPromises();
+    dashSpy.mockClear();
+    uniSpy.mockClear();
+
+    // Cambio de unidad con sesión activa SÍ refresca
+    authStore.setProfileForTesting({ ...authStore.data!, unidad_activa_id: 2 });
+    await flushPromises();
+    expect(dashSpy).toHaveBeenCalledTimes(1);
+    expect(uniSpy).toHaveBeenCalledTimes(1);
+
+    // clearSession() cambia activeUnitId 2 -> null con sesión cerrada -> NO debe disparar peticiones
+    dashSpy.mockClear();
+    uniSpy.mockClear();
+    authStore.clearSession();
+    await flushPromises();
+    expect(dashSpy).not.toHaveBeenCalled();
+    expect(uniSpy).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 });

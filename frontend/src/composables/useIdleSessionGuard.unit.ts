@@ -7,6 +7,7 @@ import { mount } from '@vue/test-utils';
 import {
   IDLE_BROADCAST_CHANNEL,
   IDLE_STORAGE_SYNC_KEY,
+  broadcastIdleSyncEvent,
   resolveIdleTimeoutMinutes,
   useIdleSessionGuard,
   type UseIdleSessionGuardOptions,
@@ -509,5 +510,178 @@ describe('useIdleSessionGuard (Hito 30 — Timeout dual y sincronización entre 
     expect(onKeepalive).toHaveBeenCalledTimes(2);
     expect(onTimeout).toHaveBeenCalledTimes(1);
     wrapper.unmount();
+  });
+
+  it('sella cierre manual en notifyLogoutAcrossTabs evitando re-armado por mousemove, keepalive en vuelo o mensajes tardíos', async () => {
+    const enabled = ref(true);
+    const timeoutMin = ref(5);
+    let resolveBgKeepalive!: () => void;
+    let rejectBgKeepalive!: (err: Error) => void;
+    const onKeepalive = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveBgKeepalive = res;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_res, rej) => {
+            rejectBgKeepalive = rej;
+          }),
+      )
+      .mockResolvedValue({ activo: true });
+    const onTimeout = vi.fn().mockResolvedValue(undefined);
+    const onRemoteLogout = vi.fn().mockResolvedValue(undefined);
+
+    const wrapper = mount(IdleGuardHarness, {
+      props: {
+        guardOptions: {
+          enabled: () => enabled.value,
+          timeoutMinutes: () => timeoutMin.value,
+          warningSeconds: 60,
+          onKeepalive,
+          onTimeout,
+          onRemoteLogout,
+        },
+      },
+    });
+    const peerTimeout = vi.fn().mockResolvedValue(undefined);
+    const peerRemoteLogout = vi.fn().mockResolvedValue(undefined);
+    const peer = mount(IdleGuardHarness, {
+      props: {
+        guardOptions: {
+          enabled: () => true,
+          timeoutMinutes: () => 5,
+          onKeepalive: vi.fn().mockResolvedValue({ activo: true }),
+          onTimeout: peerTimeout,
+          onRemoteLogout: peerRemoteLogout,
+        },
+      },
+    });
+
+    // 1. Keepalive en vuelo + cierre manual antes de que resuelva -> NO debe difundir 'keepalive' tras 'logout'
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    wrapper.vm.recordActivity(Date.now());
+    expect(onKeepalive).toHaveBeenCalledTimes(1);
+
+    const setItemSpy = vi.spyOn(localStorage, 'setItem');
+    setItemSpy.mockClear();
+    wrapper.vm.notifyLogoutAcrossTabs();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(setItemSpy.mock.calls[0][1])).type).toBe('logout');
+    expect(peerRemoteLogout).toHaveBeenCalledTimes(1);
+    expect(peerTimeout).not.toHaveBeenCalled();
+
+    // Resolver keepalive en vuelo tras cierre manual -> ignorado (sin escritura 'keepalive')
+    resolveBgKeepalive();
+    await Promise.resolve();
+    await nextTick();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+    // Mientras POST /logout sigue en vuelo (enabled sigue true), mousemove, cambio de timeoutMinutes,
+    // extendSession y mensajes remotos 'activity' NO re-arman temporizadores ni llaman keepalive
+    vi.advanceTimersByTime(3 * 60 * 1000);
+    window.dispatchEvent(new Event('mousemove'));
+    timeoutMin.value = 10;
+    await nextTick();
+    await wrapper.vm.extendSession();
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: IDLE_STORAGE_SYNC_KEY,
+        newValue: JSON.stringify({ type: 'activity', ts: Date.now() }),
+      }),
+    );
+    expect(onKeepalive).toHaveBeenCalledTimes(1);
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // 2. Ciclo completo de re-login (enabled: true -> false -> true) reactiva el guardia normalmente
+    enabled.value = false;
+    await nextTick();
+    await wrapper.vm.extendSession();
+    expect(onKeepalive).toHaveBeenCalledTimes(1);
+
+    enabled.value = true;
+    await nextTick();
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    wrapper.vm.recordActivity(Date.now());
+    expect(onKeepalive).toHaveBeenCalledTimes(2);
+    // Logout manual mientras el segundo keepalive en vuelo rechaza con 401 -> NO dispara onTimeout ni idle_timeout
+    setItemSpy.mockClear();
+    wrapper.vm.notifyLogoutAcrossTabs();
+    rejectBgKeepalive(new Error('401'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(setItemSpy.mock.calls[0][1])).type).toBe('logout');
+
+    // 3. Si extendSession() estaba en vuelo y el usuario cierra sesión (o enabled pasa a false) antes de resolver/rechazar
+    enabled.value = false;
+    await nextTick();
+    enabled.value = true;
+    await nextTick();
+    let resolveExt!: () => void;
+    onKeepalive.mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveExt = res;
+        }),
+    );
+    const extPromise = wrapper.vm.extendSession();
+    wrapper.vm.notifyLogoutAcrossTabs();
+    setItemSpy.mockClear();
+    resolveExt();
+    await extPromise;
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // Si onKeepalive rechaza después de que handleUnauthorizedError ya puso enabled=false -> sin doble onTimeout
+    enabled.value = false;
+    await nextTick();
+    enabled.value = true;
+    await nextTick();
+    onKeepalive.mockImplementationOnce(async () => {
+      enabled.value = false;
+      throw new Error('401 inactividad');
+    });
+    await wrapper.vm.extendSession();
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // 4. broadcastIdleSyncEvent standalone abre canal transitorio BroadcastChannel, emite, cierra y escribe localStorage
+    const peerIdleTimeout = vi.fn().mockResolvedValue(undefined);
+    const peerIdle = mount(IdleGuardHarness, {
+      props: {
+        guardOptions: {
+          enabled: () => true,
+          timeoutMinutes: () => 5,
+          onKeepalive: vi.fn().mockResolvedValue({ activo: true }),
+          onTimeout: peerIdleTimeout,
+        },
+      },
+    });
+    const channelsBefore = MockBroadcastChannel.instances.length;
+    broadcastIdleSyncEvent('idle_timeout');
+    await nextTick();
+    expect(peerIdleTimeout).toHaveBeenCalledTimes(1);
+    expect(MockBroadcastChannel.instances).toHaveLength(channelsBefore);
+    expect(JSON.parse(localStorage.getItem(IDLE_STORAGE_SYNC_KEY) ?? '{}').type).toBe(
+      'idle_timeout',
+    );
+
+    // También tolera BroadcastChannel ausente (undefined) en broadcastIdleSyncEvent
+    vi.stubGlobal('BroadcastChannel', undefined);
+    setItemSpy.mockClear();
+    broadcastIdleSyncEvent('logout');
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(setItemSpy.mock.calls[0][1])).type).toBe('logout');
+
+    wrapper.unmount();
+    peer.unmount();
+    peerIdle.unmount();
   });
 });

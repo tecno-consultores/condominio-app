@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore, getActivePinia } from 'pinia';
 import type { Router } from 'vue-router';
 import { clearDiagnosticsBuffer } from '../composables/useDiagnosticsCollector';
+import { broadcastIdleSyncEvent } from '../composables/useIdleSessionGuard';
 import {
   ApiError,
   apiRequest,
@@ -686,6 +687,39 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function redirectAfterUnauthorized(
+    wasAuthenticated: boolean,
+    isIdleTimeout: boolean,
+  ): Promise<void> {
+    if (!boundRouter) {
+      return;
+    }
+    const currentRoute = boundRouter.currentRoute.value;
+    const currentPath = currentRoute.path;
+    const currentFullPath = currentRoute.fullPath || currentPath;
+    if (
+      currentPath === '/login' ||
+      currentPath === '/register' ||
+      currentPath === '/recuperar-clave'
+    ) {
+      return;
+    }
+    if (isIdleTimeout) {
+      await boundRouter.push({ path: '/login', query: { reason: 'idle_timeout' } });
+      return;
+    }
+    if (
+      wasAuthenticated &&
+      currentPath !== '/dashboard' &&
+      currentPath !== '/espera-aprobacion' &&
+      isSafeRedirectUrl(currentFullPath)
+    ) {
+      await boundRouter.push({ path: '/login', query: { redirect: currentFullPath } });
+      return;
+    }
+    await boundRouter.push('/login');
+  }
+
   async function handleUnauthorizedError(err: unknown): Promise<boolean> {
     if (!(err instanceof ApiError) || err.status !== 401) {
       return false;
@@ -693,32 +727,13 @@ export const useAuthStore = defineStore('auth', () => {
     const wasAuthenticated = data.value !== null;
     const isIdleTimeout = err.detail.toLowerCase().includes('inactividad');
     clearSession();
+    if (wasAuthenticated && isIdleTimeout) {
+      broadcastIdleSyncEvent('idle_timeout');
+    }
     errorMessage.value = isIdleTimeout
       ? 'Su sesión se cerró automáticamente por inactividad.'
       : 'Su sesión ha expirado. Inicie sesión nuevamente.';
-    if (boundRouter) {
-      const currentRoute = boundRouter.currentRoute.value;
-      const currentPath = currentRoute.path;
-      const currentFullPath = currentRoute.fullPath || currentPath;
-      if (
-        currentPath !== '/login' &&
-        currentPath !== '/register' &&
-        currentPath !== '/recuperar-clave'
-      ) {
-        if (isIdleTimeout) {
-          await boundRouter.push({ path: '/login', query: { reason: 'idle_timeout' } });
-        } else if (
-          wasAuthenticated &&
-          currentPath !== '/dashboard' &&
-          currentPath !== '/espera-aprobacion' &&
-          isSafeRedirectUrl(currentFullPath)
-        ) {
-          await boundRouter.push({ path: '/login', query: { redirect: currentFullPath } });
-        } else {
-          await boundRouter.push('/login');
-        }
-      }
-    }
+    await redirectAfterUnauthorized(wasAuthenticated, isIdleTimeout);
     return true;
   }
 

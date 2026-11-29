@@ -64,5 +64,15 @@ describe('resolveStoreError — Separación estricta isStale vs mutaciones/4xx',
     expect(unauth.unauthorized).toBe(true);
     expect(unauth.isStale).toBe(false);
     expect(authStore.isAuthenticated).toBe(false);
+
+    // Un 401 tardío cuando la sesión ya fue limpiada NO debe re-invocar handleUnauthorizedError ni pisar /login?reason=idle_timeout
+    const handleSpy = vi.spyOn(authStore, 'handleUnauthorizedError');
+    const lateUnauth = await resolveStoreError(new ApiError(401, 'No autenticado'), 'Fallback', {
+      isGetOperation: true,
+      hasCachedData: false,
+    });
+    expect(lateUnauth.unauthorized).toBe(true);
+    expect(lateUnauth.isStale).toBe(false);
+    expect(handleSpy).not.toHaveBeenCalled();
   });
 });

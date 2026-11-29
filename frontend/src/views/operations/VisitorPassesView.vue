@@ -59,7 +59,9 @@ watch(
     if (newUnitId !== null) {
       unidadId.value = newUnitId;
     }
-    void store.fetchMisPases();
+    if (authStore.isActiveUser) {
+      void store.fetchMisPases();
+    }
   },
 );
 

@@ -104,10 +104,10 @@ make certify
 
 ## 📚 Documentación, Especificaciones y Manuales
 
-- 📐 **[`docs/specs/README.md`](./docs/specs/README.md)** — Catálogo maestro de las 13 especificaciones (`01..13`) y mapa de trazabilidad GUI ↔ API.
+- 📐 **[`docs/specs/README.md`](./docs/specs/README.md)** — Catálogo maestro de las 14 especificaciones (`01..14`) y mapa de trazabilidad GUI ↔ API.
 - 🛡️ **[`docs/qa/README.md`](./docs/qa/README.md)** — Guía Thin-Repo de las 13 capas QA 11X, FINOS CALM `1.2` y Graphify AST `--code-only`.
 - 🔐 **[`SECURITY.md`](./SECURITY.md)** — Política de divulgación responsable y los **22 vectores** de seguridad híbrida mitigados.
-- ⚡ **[`backend/README.md`](./backend/README.md)** — Arquitectura, invariantes (Radon Grado A, 29 tablas, 10 routers + WS, PG17 RLS, Motor PDF, Worker) y gates del Backend.
+- ⚡ **[`backend/README.md`](./backend/README.md)** — Arquitectura, invariantes (Radon Grado A `49/49`, `30` tablas, `13` routers + WS, PG17 RLS, 2FA TOTP, CSV `SAVEPOINT`, Motor PDF, Worker) y gates del Backend.
 - 🎨 **[`frontend/README.md`](./frontend/README.md)** — Arquitectura, tokens `OKLCH` + `light-dark()`, Screenplay E2E, Stryker, Lighthouse y Karate UI.
 - 📘 **[`docs/MANUAL_ADMINISTRADOR_E_INSTALADOR.md`](./docs/MANUAL_ADMINISTRADOR_E_INSTALADOR.md)** — Manual técnico de instalación, TLS, respaldos y administración de Junta.
 - 🏡 **[`docs/MANUAL_USUARIO_RESIDENTE.md`](./docs/MANUAL_USUARIO_RESIDENTE.md)** — Guía práctica para propietarios, inquilinos y conserjes.

@@ -113,7 +113,7 @@ onMounted(async () => {
 watch(
   () => authStore.activeUnitId,
   (newUnitId, prevUnitId) => {
-    if (newUnitId !== prevUnitId) {
+    if (newUnitId !== prevUnitId && authStore.isActiveUser) {
       pdfFeedback.value = null;
       void refreshDashboardData();
     }

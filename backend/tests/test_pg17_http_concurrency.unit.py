@@ -788,3 +788,107 @@ async def test_pg17_keydb_sec16_login_2fa_atomico_y_timeout_inactividad() -> Non
                 await s_del.commit()
         await redis_conn.aclose()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pg17_keydb_ws_expiracion_pasiva_ttl_real() -> None:
+    """Prueba real unmocked contra PG17 + KeyDB: WS /ws/notificaciones no extiende TTL y cierra 4401 al expirar EX."""
+    import contextlib
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import NullPool
+    from starlette.websockets import WebSocketDisconnect
+
+    from src.redis_mfa_session import build_session_idle_key
+    from src.security import decode_access_token
+
+    pg_url, redis_url = _require_pg_and_redis()
+    engine = create_async_engine(pg_url, echo=False, poolclass=NullPool)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    redis_probe = aioredis.from_url(redis_url, decode_responses=True)
+    ws_redis_clients: list[aioredis.Redis] = []
+    sufijo = uuid.uuid4().hex[:8]
+    correo = f"wsidle.{sufijo}@condo.test"
+    clave = "ClaveSeguraWsIdle!2026"
+    user_id = 0
+
+    try:
+        async with factory() as s:
+            s.sync_session.info["tenant_id"] = "1"
+            u = Usuario(
+                condominio_id=1,
+                nombre="Usuario WS Idle PG17",
+                cedula=f"V-19{sufijo[:6]}",
+                correo=correo,
+                telefono="+584141900000",
+                password_hash=get_password_hash(clave),
+                es_activo=True,
+                rol="PROPIETARIO",
+            )
+            s.add(u)
+            await s.commit()
+            await s.refresh(u)
+            user_id = u.id
+
+        async def _override_pg_db() -> AsyncIterator[AsyncSession]:
+            async with factory() as session:
+                session.sync_session.info.setdefault("tenant_id", "")
+                yield session
+
+        def _override_ws_redis() -> aioredis.Redis:
+            client_loop = aioredis.from_url(redis_url, decode_responses=True)
+            ws_redis_clients.append(client_loop)
+            return client_loop
+
+        app.dependency_overrides[get_db] = _override_pg_db
+        app.dependency_overrides[get_redis_client] = _override_ws_redis
+
+        # 1. Login real contra PG17 + KeyDB -> JWT con idle=True y clave real session_idle:{sid}
+        client = TestClient(app)
+        r_login = client.post("/api/auth/login", json={"correo": correo, "password": clave})
+        assert r_login.status_code == 200
+        raw_access = r_login.cookies.get("access_token", "").strip('"').removeprefix("Bearer ").strip()
+        payload = decode_access_token(raw_access)
+        assert payload.get("idle") is True
+        sid = str(payload["sid"])
+        idle_key = build_session_idle_key(sid)
+
+        initial_ttl = await redis_probe.ttl(idle_key)
+        assert initial_ttl >= 60
+
+        # 2. Acortar TTL real en KeyDB a 2s (sin borrar la clave manualmente)
+        assert await redis_probe.expire(idle_key, 2) is True
+
+        # 3. Conectar /ws/notificaciones sobre KeyDB Pub/Sub real; ping/pong NO extiende el TTL
+        ws_headers = {"Cookie": f'access_token="Bearer {raw_access}"', "Origin": "http://localhost:8080"}
+        with client.websocket_connect("/ws/notificaciones", headers=ws_headers) as ws:
+            ws.send_text("ping")
+            assert ws.receive_text() == "pong"
+            ttl_after_ping = await redis_probe.ttl(idle_key)
+            assert 0 < ttl_after_ping <= 2
+
+            # 4. Esperar pasivamente a que KeyDB expire la clave por EX -> cierre automático 4401
+            with pytest.raises(WebSocketDisconnect) as exc_live:
+                ws.receive_text()
+            assert exc_live.value.code == 4401
+
+        assert await redis_probe.get(idle_key) is None
+
+        # 5. Intento de reconexión tras expiración real en KeyDB es rechazado al handshake con 4401
+        with pytest.raises(WebSocketDisconnect) as exc_reconn:
+            with client.websocket_connect("/ws/notificaciones", headers=ws_headers):
+                pass
+        assert exc_reconn.value.code == 4401
+    finally:
+        app.dependency_overrides.clear()
+        for rc in ws_redis_clients:
+            with contextlib.suppress(Exception):
+                await rc.aclose()
+        if user_id:
+            async with factory() as s_del:
+                s_del.sync_session.info["disable_runtime_role"] = True
+                s_del.sync_session.info["is_superadmin"] = True
+                await s_del.execute(text("DELETE FROM usuarios WHERE id = :uid"), {"uid": user_id})
+                await s_del.commit()
+        await redis_probe.aclose()
+        await engine.dispose()

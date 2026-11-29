@@ -37,7 +37,10 @@ export async function resolveStoreError(
   options: StoreErrorOptions,
 ): Promise<StoreErrorResolution> {
   if (err instanceof ApiError && err.status === 401) {
-    await useAuthStore().handleUnauthorizedError(err);
+    const authStore = useAuthStore();
+    if (authStore.isAuthenticated) {
+      await authStore.handleUnauthorizedError(err);
+    }
     return {
       unauthorized: true,
       isStale: false,

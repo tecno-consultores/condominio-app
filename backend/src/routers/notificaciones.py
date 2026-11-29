@@ -181,7 +181,7 @@ async def _load_active_unit_ids(db: AsyncSession, user: Usuario) -> frozenset[in
 def _extract_session_meta(payload: dict[str, Any]) -> tuple[str, int, bool]:
     sid_raw = payload.get("sid")
     sv_raw = payload.get("sv")
-    sid = str(sid_raw) if sid_raw else ""
+    sid = str(sid_raw).strip() if sid_raw else ""
     epoch = int(sv_raw) if sv_raw else 0
     idle_tracked = payload.get("idle") is True
     return sid, epoch, idle_tracked

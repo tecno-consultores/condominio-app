@@ -893,9 +893,11 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     assert trk.set_calls[-1] == ("session_idle:sid-trk", str(now_fixed + 30), 120)
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 180, force_refresh=True) is True
     assert trk.set_calls[-1] == ("session_idle:sid-trk", str(now_fixed + 30), 180)
-    # Valor corrupto (no entero) se trata como expirado
+    # Valor corrupto (no entero o dígito Unicode no-ASCII como '²') se trata como expirado sin lanzar ValueError
     trk.data["session_idle:sid-corrupt"] = b"not-a-timestamp"
     assert await rms.is_session_idle_expired(trk, "sid-corrupt") is True
+    trk.data["session_idle:sid-unicode"] = "²".encode()
+    assert await rms.is_session_idle_expired(trk, "sid-unicode") is True
     await rms.clear_session_idle(trk, "sid-trk")
     assert await rms.touch_or_check_session_idle(trk, "sid-trk", 180) is False
     assert await rms.is_session_idle_expired(trk, "sid-trk") is True
@@ -935,6 +937,8 @@ async def test_contratos_estrictos_totp_idle_guard_y_redis_mfa_session(monkeypat
     with pytest.raises(HTTPException) as exc_p5:
         await rms.is_session_idle_expired(err_redis, "sid-prod")  # type: ignore[arg-type]
     assert exc_p5.value.status_code == 503
+    # Incluso en producción, un dígito Unicode no-ASCII ('²') devuelve expirado (True) y NO 503
+    assert await rms.is_session_idle_expired(trk, "sid-unicode") is True
     with pytest.raises(HTTPException):
         await rms.clear_session_idle(err_redis, "sid-prod")  # type: ignore[arg-type]
 

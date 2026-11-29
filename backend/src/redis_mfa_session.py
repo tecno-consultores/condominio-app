@@ -333,7 +333,7 @@ async def initialize_session_idle(
 def _parse_str_ts(raw: str | bytes) -> int | None:
     text = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else raw
     clean = text.strip()
-    return int(clean) if clean.isdigit() else None
+    return int(clean) if clean.isascii() and clean.isdigit() else None
 
 
 def _parse_int_ts(raw: Any) -> int | None:
