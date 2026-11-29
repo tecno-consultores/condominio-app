@@ -10,9 +10,11 @@ import {
   useOperationsStore,
   type ComplementoFinancieroDTO,
   type EstructuraResumenDTO,
+  type ImportacionUnidadesCsvResponseDTO,
   type TipoEstructura,
   type TipoPuestoEstacionamiento,
 } from '../../stores/operationsStore';
+import { parseCsvPreview, type CsvPreviewData } from '../../utils/csvExport';
 import { compareDecimal, parseDecimal, roundDecimalHalfUp } from '../../utils/decimal';
 
 type ComplementTab = 'estacionamientos' | 'maleteros';
@@ -31,6 +33,9 @@ const { currentKey: coordsKey, rotateKey: rotateCoordsKey } = useIdempotency();
 const { currentKey: alicuotaKey, rotateKey: rotateAlicuotaKey } = useIdempotency();
 const { currentKey: parkingKey, rotateKey: rotateParkingKey } = useIdempotency();
 const { currentKey: storageKey, rotateKey: rotateStorageKey } = useIdempotency();
+const { currentKey: csvUnitsKey, rotateKey: rotateCsvUnitsKey } = useIdempotency();
+
+const MAX_CSV_BYTES = 2 * 1024 * 1024;
 
 const complementsEnabled = computed<boolean>(() =>
   featureFlagsStore.isEnabled('complementos_estacionamiento_maletero'),
@@ -70,6 +75,12 @@ const storageAlicuota = ref('0.0000');
 const storageTarifa = ref('0.00');
 const editingStorageId = ref<number | null>(null);
 const editStorageTarifa = ref('');
+
+const unitsCsvFile = ref<File | null>(null);
+const unitsCsvPreview = ref<CsvPreviewData | null>(null);
+const unitsCsvActualizarExistentes = ref(false);
+const unitsCsvError = ref<string | null>(null);
+const unitsCsvResult = ref<ImportacionUnidadesCsvResponseDTO | null>(null);
 
 onMounted(async () => {
   const tasks: Promise<unknown>[] = [
@@ -499,6 +510,59 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
     successBanner.value = 'Maletero eliminado.';
   } catch {
     // Error preservado en operationsStore.errorMessage
+  }
+}
+
+async function handleDownloadUnitsTemplate(): Promise<void> {
+  unitsCsvError.value = null;
+  try {
+    await operationsStore.descargarPlantillaUnidadesCsv();
+  } catch {
+    unitsCsvError.value =
+      operationsStore.errorMessage || 'No se pudo descargar la plantilla CSV de unidades.';
+  }
+}
+
+async function handleUnitsCsvFileChange(event: Event): Promise<void> {
+  unitsCsvError.value = null;
+  unitsCsvResult.value = null;
+  const input = event.target as HTMLInputElement | null;
+  const selected = input?.files?.[0] ?? null;
+  if (!selected) {
+    unitsCsvFile.value = null;
+    unitsCsvPreview.value = null;
+    return;
+  }
+  if (selected.size > MAX_CSV_BYTES) {
+    unitsCsvFile.value = null;
+    unitsCsvPreview.value = null;
+    unitsCsvError.value = 'El archivo CSV supera el límite permitido de 2 MB.';
+    return;
+  }
+  unitsCsvFile.value = selected;
+  const rawText = await selected.text();
+  unitsCsvPreview.value = parseCsvPreview(rawText, 5);
+}
+
+async function handleImportUnitsCsv(): Promise<void> {
+  unitsCsvError.value = null;
+  successBanner.value = null;
+  if (!unitsCsvFile.value) {
+    unitsCsvError.value = 'Seleccione un archivo CSV de unidades antes de importar.';
+    return;
+  }
+  try {
+    const res = await operationsStore.importarUnidadesCsv(
+      unitsCsvFile.value,
+      unitsCsvActualizarExistentes.value,
+      csvUnitsKey.value,
+    );
+    rotateCsvUnitsKey();
+    unitsCsvResult.value = res;
+    successBanner.value = `Importación CSV completada: ${res.creados} creada(s), ${res.actualizados} actualizada(s), ${res.omitidos} omitida(s), ${res.errores} error(es).`;
+  } catch {
+    unitsCsvError.value =
+      operationsStore.errorMessage || 'No se pudo importar el archivo CSV de unidades.';
   }
 }
 </script>
@@ -1161,6 +1225,156 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
         Guardar Alícuota / Cuota Fija
       </button>
     </form>
+
+    <section
+      id="estructura-csv-section"
+      class="admin-structure__form"
+      aria-labelledby="estructura-csv-heading"
+    >
+      <div class="admin-structure__csv-header">
+        <div>
+          <h2 id="estructura-csv-heading" class="admin-structure__section-title">
+            Importar Unidades y Complementos desde CSV
+          </h2>
+          <p class="admin-structure__subtitle">
+            Cargue estructuras, unidades habitacionales, múltiples estacionamientos (separados por
+            <code>|</code>) y maletero opcional (máx. 2 MB y 1.000 filas).
+          </p>
+        </div>
+        <button
+          id="btn-download-unidades-plantilla"
+          type="button"
+          class="admin-structure__btn-secondary"
+          @click="handleDownloadUnitsTemplate"
+        >
+          Descargar Plantilla CSV
+        </button>
+      </div>
+
+      <div
+        v-if="!complementsEnabled"
+        id="csv-complementos-disabled-warning"
+        class="admin-structure__alert admin-structure__alert--warning"
+        role="status"
+      >
+        El módulo de Estacionamientos y Maleteros está deshabilitado: el CSV importará estructuras y
+        unidades, pero omitirá las columnas de estacionamientos y maleteros.
+      </div>
+
+      <div
+        v-if="unitsCsvError"
+        id="csv-unidades-error"
+        class="admin-structure__alert admin-structure__alert--danger"
+        role="alert"
+      >
+        {{ unitsCsvError }}
+      </div>
+
+      <div class="admin-structure__grid">
+        <div class="admin-structure__field">
+          <label for="input-csv-unidades" class="admin-structure__label">
+            Archivo CSV de unidades
+          </label>
+          <input
+            id="input-csv-unidades"
+            type="file"
+            accept=".csv,text/csv"
+            class="admin-structure__input"
+            @change="handleUnitsCsvFileChange"
+          />
+        </div>
+
+        <label for="switch-csv-actualizar-existentes" class="admin-structure__checkbox">
+          <input
+            id="switch-csv-actualizar-existentes"
+            v-model="unitsCsvActualizarExistentes"
+            type="checkbox"
+          />
+          <span>Actualizar unidades existentes (si se desmarca, se omiten)</span>
+        </label>
+      </div>
+
+      <div>
+        <button
+          id="btn-submit-csv-unidades"
+          type="button"
+          class="admin-structure__submit"
+          :disabled="operationsStore.isLoading || !unitsCsvFile"
+          @click="handleImportUnitsCsv"
+        >
+          Importar Unidades CSV
+        </button>
+      </div>
+
+      <div v-if="unitsCsvPreview && unitsCsvPreview.headers.length > 0" id="csv-unidades-preview">
+        <p class="admin-structure__subtitle">
+          Vista previa ({{ unitsCsvPreview.rows.length }} de
+          {{ unitsCsvPreview.totalDataRows }} fila(s), separador "{{ unitsCsvPreview.delimiter }}"):
+        </p>
+        <div class="admin-structure__table-wrap">
+          <table class="admin-structure__table">
+            <thead>
+              <tr>
+                <th
+                  v-for="(header, idx) in unitsCsvPreview.headers"
+                  :key="`unh-${idx}`"
+                  scope="col"
+                >
+                  {{ header }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rIdx) in unitsCsvPreview.rows" :key="`unr-${rIdx}`">
+                <td v-for="(cell, cIdx) in row" :key="`unc-${rIdx}-${cIdx}`">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div v-if="unitsCsvResult" id="csv-unidades-results" class="admin-structure__csv-results">
+        <p class="admin-structure__subtitle">
+          Resumen: <strong>{{ unitsCsvResult.creados }}</strong> creada(s) ·
+          <strong>{{ unitsCsvResult.actualizados }}</strong> actualizada(s) ·
+          <strong>{{ unitsCsvResult.omitidos }}</strong> omitida(s) ·
+          <strong>{{ unitsCsvResult.errores }}</strong> error(es) · Estacionamientos:
+          <strong>{{ unitsCsvResult.estacionamientos_creados }}</strong> · Maleteros:
+          <strong>{{ unitsCsvResult.maleteros_creados }}</strong>
+        </p>
+        <div class="admin-structure__table-wrap">
+          <table class="admin-structure__table">
+            <thead>
+              <tr>
+                <th scope="col">Fila</th>
+                <th scope="col">Unidad</th>
+                <th scope="col">Estado</th>
+                <th scope="col">Detalle</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in unitsCsvResult.resultados" :key="`res-un-${item.fila}`">
+                <td class="tabular-num">{{ item.fila }}</td>
+                <td>{{ item.identificador }}</td>
+                <td>
+                  <span
+                    class="admin-structure__badge"
+                    :class="
+                      item.estado === 'ERROR'
+                        ? 'admin-structure__badge--danger'
+                        : 'admin-structure__badge--ok'
+                    "
+                  >
+                    {{ item.estado }}
+                  </span>
+                </td>
+                <td>{{ item.detalle }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -1391,6 +1605,76 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
 
 .tabular-num {
   font-variant-numeric: tabular-nums;
+}
+
+.admin-structure__csv-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.admin-structure__checkbox {
+  min-block-size: 2.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.admin-structure__table-wrap {
+  overflow-x: auto;
+}
+
+.admin-structure__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.825rem;
+}
+
+.admin-structure__table th,
+.admin-structure__table td {
+  padding: 0.45rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.admin-structure__table th {
+  background-color: var(--surface-subtle);
+  font-weight: 700;
+}
+
+.admin-structure__csv-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.admin-structure__badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.admin-structure__badge--ok {
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok-text);
+}
+
+.admin-structure__badge--danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+
+.admin-structure__submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .sr-only {

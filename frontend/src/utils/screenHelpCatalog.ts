@@ -428,31 +428,32 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
       return {
         title: 'Constructor de Estructura y Unidades',
         purpose:
-          'Configuración inicial o ampliación de torres, edificios, plantas, alícuotas, cuotas fijas, estacionamientos y maleteros.',
+          'Configuración de torres, bloques, manzanas o calles con ubicación en mapa OpenStreetMap, alícuotas, estacionamientos y maleteros e importación masiva CSV.',
         steps: [
-          'Defina el nombre del edificio o torre (ejemplo: Torre A) y las unidades separadas por coma.',
-          'Presione "Generar Estructura" y ajuste las alícuotas o cuotas fijas por unidad.',
-          'Use las pestañas de Estacionamientos y Maleteros para registrar, editar o desvincular complementos inmobiliarios.',
+          'Defina el nombre de la estructura, seleccione el tipo (Torre / Edificio, Bloque, Manzana o Calle) y opcionalmente haga clic en el mapa para fijar coordenadas GPS.',
+          'Presione "Generar Estructura y Unidades" y ajuste alícuotas, estacionamientos y maleteros.',
+          'Use la sección "Importar Unidades y Complementos desde CSV" para descargar la plantilla, previsualizar el archivo e importar hasta 1.000 unidades con sus estacionamientos.',
         ],
         tips: [
           'La suma de las alícuotas del condominio debe aproximarse al 100.00% según documento de condominio.',
-          'Los puestos de estacionamiento y maleteros vinculados se reflejan automáticamente en recibos y certificados de solvencia.',
+          'Active la casilla "Actualizar unidades existentes" únicamente si desea sobrescribir alícuotas o cuotas de unidades ya registradas.',
         ],
       };
 
     case '/admin/usuarios':
       return {
         title: 'Bandeja de Activación de Usuarios Fantasma',
-        purpose: 'Verificación de identidad de nuevos registros y asignación de roles y unidades.',
+        purpose:
+          'Aprobación de residentes pendientes, creación directa de cuentas activas, carga masiva por CSV y asignación de claves provisionales.',
         steps: [
-          'Localice la tarjeta del usuario solicitante con sus datos personales.',
-          'Verifique o corrija la unidad asignada a su contrato de ocupación.',
-          'Seleccione el rol correspondiente (PROPIETARIO, INQUILINO o CONSERJE).',
-          'Presione "Activar Usuario" para concederle acceso formal a la plataforma.',
+          'Use la pestaña "Pendientes" para aprobar solicitudes de auto-registro asignando unidad y rol.',
+          'Use "Crear Usuario" para dar de alta directa a un residente o conserje con clave temporal obligatoria.',
+          'Use "Importar CSV" para cargar hasta 500 usuarios por lote y descargar el archivo de credenciales temporales de un solo uso.',
+          'Use "Usuarios Activos" para asignar claves de acceso provisionales cuando un residente pierda acceso.',
         ],
         tips: [
-          'Los usuarios no pueden ver información financiera ni votar hasta que la Junta los active.',
-          'Si un registro no corresponde a un vecino real, comuníquese con él o desestime la solicitud.',
+          'Las contraseñas temporales generadas se muestran una única vez y exigen cambio obligatorio en el primer inicio de sesión.',
+          'Los cargos de Junta de Condominio requieren unidad asignada en condición de PROPIETARIO conforme a la LPH.',
         ],
       };
 

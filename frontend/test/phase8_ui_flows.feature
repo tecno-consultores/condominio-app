@@ -105,6 +105,8 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And click('#btn-login-submit')
     Then waitFor('#deuda-card')
     When driver baseUrl + '/admin/usuarios'
+    And waitFor('#tab-usuarios-activos')
+    And click('#tab-usuarios-activos')
     And waitFor('#btn-temp-reset-109')
     And click('#btn-temp-reset-109')
     And waitFor('#input-temp-password-109, #input-temp-password')
@@ -113,7 +115,8 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And click('#btn-confirm-temp-reset-109, #btn-confirm-temp-reset')
     Then waitFor('#temp-reset-success-banner')
     And match text('#temp-reset-success-banner') contains 'temporal'
-    And waitFor('#btn-activate-user-501')
+    When click('#tab-usuarios-pendientes')
+    Then waitFor('#btn-activate-user-501')
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')
     Given url baseUrl
@@ -153,6 +156,8 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And click('#btn-login-submit')
     Then waitFor('#deuda-card')
     When driver baseUrl + '/admin/usuarios'
+    And waitFor('#tab-usuarios-activos')
+    And click('#tab-usuarios-activos')
     And waitFor('#btn-temp-reset-109')
     And click('#btn-temp-reset-109')
     And waitFor('#input-temp-password-109, #input-temp-password')
@@ -1063,6 +1068,8 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And click('#btn-login-submit')
     Then waitFor('#deuda-card')
     When driver baseUrl + '/admin/usuarios'
+    And waitFor('#tab-usuarios-activos')
+    And click('#tab-usuarios-activos')
     And waitFor('#btn-temp-reset-109')
     And click('#btn-temp-reset-109')
     And waitFor('#input-temp-password-109, #input-temp-password')
@@ -1298,5 +1305,38 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And waitFor('#select-est-tipo')
     And match script("Array.from(document.querySelectorAll('#select-est-tipo option')).map((o) => o.value)") == ['TORRE', 'BLOQUE', 'MANZANA', 'CALLE']
     And waitFor('#structure-location-map-card')
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')
+
+  # ==============================================================================
+  # HITO 29: Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades)
+  # ==============================================================================
+
+  @tier1 @hito29
+  Scenario: 42. [H29-T1] ADMINISTRADOR crea usuario directo en /admin/usuarios, visualiza pestaña CSV y sección CSV en /admin/estructura
+    Given driver baseUrl + '/login'
+    And waitFor('#login-correo')
+    When input('#login-correo', 'admin@condominio.test')
+    And input('#login-password', 'AdminTecnico123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    When driver baseUrl + '/admin/usuarios'
+    And waitFor('#tab-usuarios-crear')
+    And click('#tab-usuarios-crear')
+    And waitFor('#form-crear-usuario-directo')
+    And input('#input-direct-nombre', 'Beatriz Alta Directa')
+    And input('#input-direct-cedula', 'V-29998877')
+    And input('#input-direct-correo', 'beatriz.h29@condominio.test')
+    And input('#input-direct-telefono', '+584142223344')
+    And click('#btn-submit-direct-user')
+    Then waitFor('#direct-user-password-banner')
+    And waitFor('#direct-user-password-code')
+    When click('#tab-usuarios-csv')
+    Then waitFor('#btn-download-usuarios-plantilla')
+    And waitFor('#input-csv-usuarios')
+    When driver baseUrl + '/admin/estructura'
+    Then waitFor('#estructura-csv-section')
+    And waitFor('#btn-download-unidades-plantilla')
+    And waitFor('#switch-csv-actualizar-existentes')
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')

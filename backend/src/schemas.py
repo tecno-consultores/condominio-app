@@ -1148,3 +1148,75 @@ class ConfiguracionCondominioResponse(BaseModel):
     timeout_inactividad_residente_min: int
     exigir_2fa_privilegiados: bool
     actualizado_en: datetime | None = None
+
+
+# ==============================================================================
+# ESQUEMAS DE ALTA DIRECTA DE USUARIOS E IMPORTACIÓN MASIVA CSV (HITO 29)
+# ==============================================================================
+
+EstadoFilaUsuarioCsv = Literal["CREADO", "ERROR"]
+EstadoFilaUnidadCsv = Literal["CREADO", "ACTUALIZADO", "OMITIDO", "ERROR"]
+
+
+class UsuarioDirectoCreateRequest(_SchemaEstricto):
+    """Payload de alta directa de usuario activo por Directiva o ADMINISTRADOR."""
+
+    nombre: str = Field(min_length=2, max_length=120)
+    cedula: str = Field(min_length=3, max_length=30)
+    correo: CorreoValido
+    telefono: str = Field(min_length=5, max_length=30)
+    rol: RolResidente
+    unidad_id: EnteroEstricto | None = Field(default=None, ge=1, le=2_000_000_000)
+    tipo_ocupante: TipoOcupante | None = None
+    puede_votar_asamblea: bool | None = Field(default=None, strict=True)
+    password_temporal: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class UsuarioDirectoCreateResponse(UsuarioResponse):
+    """Respuesta única de alta directa devolviendo la contraseña temporal emitida."""
+
+    debe_cambiar_password: bool = True
+    unidad_activa_id: int | None = None
+    password_temporal_generada: str
+
+
+class ResultadoFilaUsuarioCsv(_SchemaEstricto):
+    """Resultado individual por fila del proceso SAVEPOINT de importación de usuarios."""
+
+    fila: int
+    identificador: str
+    estado: EstadoFilaUsuarioCsv
+    detalle: str
+    usuario_id: int | None = None
+    password_temporal_generada: str | None = None
+
+
+class ImportacionUsuariosCsvResponse(BaseModel):
+    """Resumen consolidado de importación masiva CSV de usuarios."""
+
+    total_filas: int
+    creados: int
+    errores: int
+    resultados: list[ResultadoFilaUsuarioCsv]
+
+
+class ResultadoFilaUnidadCsv(_SchemaEstricto):
+    """Resultado individual por fila del proceso SAVEPOINT de importación de unidades."""
+
+    fila: int
+    identificador: str
+    estado: EstadoFilaUnidadCsv
+    detalle: str
+
+
+class ImportacionUnidadesCsvResponse(BaseModel):
+    """Resumen consolidado de importación masiva CSV de unidades y complementos."""
+
+    total_filas: int
+    creados: int
+    actualizados: int
+    omitidos: int
+    errores: int
+    estacionamientos_creados: int
+    maleteros_creados: int
+    resultados: list[ResultadoFilaUnidadCsv]

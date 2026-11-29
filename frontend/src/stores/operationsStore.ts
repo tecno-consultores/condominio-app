@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import { apiClient } from '../services/apiClient';
+import { apiClient, ApiError } from '../services/apiClient';
+import { triggerCsvDownload } from '../utils/csvExport';
 import { generateIdempotencyKey } from '../utils/security';
 import { registerSessionResetter, type RolUsuario, type UsuarioPerfil } from './authStore';
 import { resolveStoreError } from './storeErrors';
@@ -11,6 +12,58 @@ export type EstadoIncidencia = 'ABIERTO' | 'EN_PROCESO' | 'CERRADO';
 export type RolResidente = Exclude<RolUsuario, 'FANTASMA'>;
 export type FrecuenciaTarea = 'DIARIA' | 'SEMANAL' | 'MENSUAL';
 export type TipoPuestoEstacionamiento = 'TECHADO' | 'DESCUBIERTO' | 'MOTO' | 'VISITANTE';
+
+export interface UsuarioDirectoCreateDTO {
+  nombre: string;
+  cedula: string;
+  correo: string;
+  telefono: string;
+  rol: Exclude<RolResidente, 'ADMINISTRADOR'>;
+  unidad_id?: number | null;
+  tipo_ocupante?: TipoOcupante | null;
+  puede_votar_asamblea?: boolean | null;
+  password_temporal?: string | null;
+}
+
+export interface UsuarioDirectoCreateResponseDTO extends UsuarioPerfil {
+  debe_cambiar_password: boolean;
+  unidad_activa_id: number | null;
+  password_temporal_generada: string;
+}
+
+export interface ResultadoFilaUsuarioCsvDTO {
+  fila: number;
+  identificador: string;
+  estado: 'CREADO' | 'ERROR';
+  detalle: string;
+  usuario_id: number | null;
+  password_temporal_generada: string | null;
+}
+
+export interface ImportacionUsuariosCsvResponseDTO {
+  total_filas: number;
+  creados: number;
+  errores: number;
+  resultados: ResultadoFilaUsuarioCsvDTO[];
+}
+
+export interface ResultadoFilaUnidadCsvDTO {
+  fila: number;
+  identificador: string;
+  estado: 'CREADO' | 'ACTUALIZADO' | 'OMITIDO' | 'ERROR';
+  detalle: string;
+}
+
+export interface ImportacionUnidadesCsvResponseDTO {
+  total_filas: number;
+  creados: number;
+  actualizados: number;
+  omitidos: number;
+  errores: number;
+  estacionamientos_creados: number;
+  maleteros_creados: number;
+  resultados: ResultadoFilaUnidadCsvDTO[];
+}
 
 export interface ComplementoFinancieroDTO {
   id: number;
@@ -1068,6 +1121,139 @@ export const useOperationsStore = defineStore('operations', () => {
     }
   }
 
+  async function processCsvDownloadResponse(response: Response, filename: string): Promise<string> {
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        `No se pudo descargar la plantilla CSV (${response.status}).`,
+      );
+    }
+    const text = await response.text();
+    triggerCsvDownload(filename, text);
+    return text;
+  }
+
+  async function crearUsuarioDirecto(
+    payload: UsuarioDirectoCreateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<UsuarioDirectoCreateResponseDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const created = await apiClient.post<UsuarioDirectoCreateResponseDTO>(
+        '/api/usuarios',
+        payload,
+        {
+          idempotencyKey,
+        },
+      );
+      data.value = {
+        ...data.value,
+        usuariosActivos: [...data.value.usuariosActivos, created],
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return created;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo crear el usuario directamente.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function descargarPlantillaUsuariosCsv(): Promise<string> {
+    errorMessage.value = null;
+    try {
+      const response = await fetch('/api/usuarios/plantilla-csv', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'text/csv' },
+      });
+      return await processCsvDownloadResponse(response, 'plantilla_usuarios.csv');
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo descargar la plantilla CSV de usuarios.');
+      throw error;
+    }
+  }
+
+  async function importarUsuariosCsv(
+    file: File,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ImportacionUsuariosCsvResponseDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const form = new FormData();
+      form.append('archivo', file);
+      const res = await apiClient.post<ImportacionUsuariosCsvResponseDTO>(
+        '/api/usuarios/importar-csv',
+        form,
+        { idempotencyKey },
+      );
+      if (res.creados > 0) {
+        await fetchUsuariosActivos();
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo importar el archivo CSV de usuarios.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function descargarPlantillaUnidadesCsv(): Promise<string> {
+    errorMessage.value = null;
+    try {
+      const response = await fetch('/api/estructura/unidades/plantilla-csv', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'text/csv' },
+      });
+      return await processCsvDownloadResponse(response, 'plantilla_unidades.csv');
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo descargar la plantilla CSV de unidades.');
+      throw error;
+    }
+  }
+
+  async function importarUnidadesCsv(
+    file: File,
+    actualizarExistentes = false,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ImportacionUnidadesCsvResponseDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const form = new FormData();
+      form.append('archivo', file);
+      const query = actualizarExistentes ? 'true' : 'false';
+      const res = await apiClient.post<ImportacionUnidadesCsvResponseDTO>(
+        `/api/estructura/unidades/importar-csv?actualizar_existentes=${query}`,
+        form,
+        { idempotencyKey },
+      );
+      if (res.creados > 0 || res.actualizados > 0) {
+        const refreshTasks: Promise<unknown>[] = [fetchEstructuras(), fetchUnidades()];
+        if (res.estacionamientos_creados > 0 || res.maleteros_creados > 0) {
+          refreshTasks.push(fetchComplementos());
+        }
+        await Promise.allSettled(refreshTasks);
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo importar el archivo CSV de unidades.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   return {
     data,
     isLoading,
@@ -1106,5 +1292,10 @@ export const useOperationsStore = defineStore('operations', () => {
     crearMaletero,
     actualizarMaletero,
     eliminarMaletero,
+    crearUsuarioDirecto,
+    descargarPlantillaUsuariosCsv,
+    importarUsuariosCsv,
+    descargarPlantillaUnidadesCsv,
+    importarUnidadesCsv,
   };
 });

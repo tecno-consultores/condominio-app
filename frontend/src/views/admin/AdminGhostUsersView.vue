@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import EmptyStateCard from '../../components/common/EmptyStateCard.vue';
 import SkeletonCard from '../../components/common/SkeletonCard.vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
@@ -10,12 +10,28 @@ import { useIdempotency } from '../../composables/useIdempotency';
 import type { UsuarioPerfil } from '../../stores/authStore';
 import {
   useOperationsStore,
+  type ImportacionUsuariosCsvResponseDTO,
   type RolResidente,
   type TipoOcupante,
+  type UsuarioDirectoCreateDTO,
 } from '../../stores/operationsStore';
+import {
+  buildTemporaryCredentialsCsv,
+  parseCsvPreview,
+  triggerCsvDownload,
+  type CsvPreviewData,
+} from '../../utils/csvExport';
+
+type UsersAdminTab = 'pendientes' | 'crear' | 'csv' | 'activos';
+type DirectCreateRole = Exclude<RolResidente, 'ADMINISTRADOR'>;
+
+const MAX_CSV_BYTES = 2 * 1024 * 1024;
+const TAB_ORDER: UsersAdminTab[] = ['pendientes', 'crear', 'csv', 'activos'];
 
 const operationsStore = useOperationsStore();
 const { currentKey, rotateKey } = useIdempotency();
+const { currentKey: directCreateKey, rotateKey: rotateDirectCreateKey } = useIdempotency();
+const { currentKey: csvImportKey, rotateKey: rotateCsvImportKey } = useIdempotency();
 
 interface PendingRowConfig {
   unidad_id: number;
@@ -24,12 +40,84 @@ interface PendingRowConfig {
   puede_votar_asamblea: boolean;
 }
 
+interface DirectCredentialOnce {
+  identificador: string;
+  nombre: string;
+  password: string;
+}
+
+const activeTab = ref<UsersAdminTab>('pendientes');
+const tabRefs = reactive<Record<UsersAdminTab, HTMLButtonElement | null>>({
+  pendientes: null,
+  crear: null,
+  csv: null,
+  activos: null,
+});
+
 const rowConfigs = reactive<Record<number, PendingRowConfig>>({});
 const successBanner = ref<string | null>(null);
 const activeResetUserId = ref<number | null>(null);
 const tempPasswordInputs = reactive<Record<number, string>>({});
 const tempResetSuccess = ref<string | null>(null);
 const tempResetError = ref<string | null>(null);
+
+// Alta directa (Hito 29)
+const directNombre = ref('');
+const directCedula = ref('');
+const directCorreo = ref('');
+const directTelefono = ref('');
+const directRol = ref<DirectCreateRole>('PROPIETARIO');
+const directUnidadId = ref('');
+const directTipoOcupante = ref<TipoOcupante>('PROPIETARIO');
+const directPuedeVotar = ref(true);
+const directPasswordTemporal = ref('');
+const directError = ref<string | null>(null);
+const directCreatedCredencial = ref<DirectCredentialOnce | null>(null);
+
+// Importación CSV (Hito 29)
+const csvFile = ref<File | null>(null);
+const csvPreview = ref<CsvPreviewData | null>(null);
+const csvError = ref<string | null>(null);
+const csvResult = ref<ImportacionUsuariosCsvResponseDTO | null>(null);
+const credentialsDownloaded = ref(false);
+
+const hasGeneratedCredentials = computed<boolean>(() => {
+  if (!csvResult.value || credentialsDownloaded.value) {
+    return false;
+  }
+  return csvResult.value.resultados.some(
+    (row) => row.estado === 'CREADO' && Boolean(row.password_temporal_generada),
+  );
+});
+
+function setTabRef(tab: UsersAdminTab, el: unknown): void {
+  tabRefs[tab] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function switchTab(tab: UsersAdminTab): void {
+  activeTab.value = tab;
+}
+
+function handleTabKeydown(event: KeyboardEvent, current: UsersAdminTab): void {
+  const index = TAB_ORDER.indexOf(current);
+  let targetIndex = -1;
+  if (event.key === 'ArrowRight') {
+    targetIndex = (index + 1) % TAB_ORDER.length;
+  } else if (event.key === 'ArrowLeft') {
+    targetIndex = (index - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+  } else if (event.key === 'Home') {
+    targetIndex = 0;
+  } else if (event.key === 'End') {
+    targetIndex = TAB_ORDER.length - 1;
+  }
+  if (targetIndex < 0) {
+    return;
+  }
+  event.preventDefault();
+  const nextTab = TAB_ORDER[targetIndex];
+  activeTab.value = nextTab;
+  tabRefs[nextTab]?.focus();
+}
 
 async function loadUsersAdminData(): Promise<void> {
   await Promise.allSettled([
@@ -65,8 +153,48 @@ function handleOcupanteChange(userId: number): void {
   cfg.puede_votar_asamblea = true;
 }
 
+function handleDirectRolChange(): void {
+  if (directRol.value === 'INQUILINO') {
+    directTipoOcupante.value = 'INQUILINO';
+    directPuedeVotar.value = false;
+    return;
+  }
+  if (directRol.value === 'CONSERJE') {
+    directUnidadId.value = '';
+    directPuedeVotar.value = false;
+    return;
+  }
+  directTipoOcupante.value = 'PROPIETARIO';
+  directPuedeVotar.value = true;
+}
+
+function handleDirectOcupanteChange(): void {
+  if (directTipoOcupante.value === 'INQUILINO') {
+    directPuedeVotar.value = false;
+    return;
+  }
+  directPuedeVotar.value = true;
+}
+
+function clearVolatileCredentials(): void {
+  directCreatedCredencial.value = null;
+  if (csvResult.value) {
+    csvResult.value = {
+      ...csvResult.value,
+      resultados: csvResult.value.resultados.map((row) => ({
+        ...row,
+        password_temporal_generada: null,
+      })),
+    };
+  }
+}
+
 onMounted(() => {
   void loadUsersAdminData();
+});
+
+onBeforeUnmount(() => {
+  clearVolatileCredentials();
 });
 
 function openTempReset(userId: number): void {
@@ -116,6 +244,161 @@ async function handleActivateGhost(userId: number): Promise<void> {
     // Error preservado en operationsStore.errorMessage
   }
 }
+
+function validateDirectUserForm(): string | null {
+  if (
+    directNombre.value.trim().length < 2 ||
+    directCedula.value.trim().length < 4 ||
+    !directCorreo.value.trim().includes('@') ||
+    directTelefono.value.trim().length < 7
+  ) {
+    return 'Complete nombre, cédula, correo válido y teléfono del usuario.';
+  }
+  const rawPwd = directPasswordTemporal.value.trim();
+  if (rawPwd.length > 0 && (rawPwd.length < 12 || rawPwd.length > 128)) {
+    return 'Si indica una contraseña temporal manual, debe tener entre 12 y 128 caracteres.';
+  }
+  return null;
+}
+
+function buildDirectUserPayload(): UsuarioDirectoCreateDTO {
+  const unitIdNum = directUnidadId.value ? Number(directUnidadId.value) : null;
+  const rawPwd = directPasswordTemporal.value.trim();
+  const payload: UsuarioDirectoCreateDTO = {
+    nombre: directNombre.value.trim(),
+    cedula: directCedula.value.trim(),
+    correo: directCorreo.value.trim().toLowerCase(),
+    telefono: directTelefono.value.trim(),
+    rol: directRol.value,
+    unidad_id: unitIdNum,
+  };
+  if (unitIdNum !== null) {
+    payload.tipo_ocupante = directTipoOcupante.value;
+    payload.puede_votar_asamblea =
+      directTipoOcupante.value === 'INQUILINO' ? false : directPuedeVotar.value;
+  }
+  if (rawPwd.length > 0) {
+    payload.password_temporal = rawPwd;
+  }
+  return payload;
+}
+
+function resetDirectUserForm(): void {
+  directNombre.value = '';
+  directCedula.value = '';
+  directCorreo.value = '';
+  directTelefono.value = '';
+  directRol.value = 'PROPIETARIO';
+  directUnidadId.value = '';
+  directTipoOcupante.value = 'PROPIETARIO';
+  directPuedeVotar.value = true;
+  directPasswordTemporal.value = '';
+}
+
+async function handleCreateDirectUser(): Promise<void> {
+  directError.value = null;
+  successBanner.value = null;
+  directCreatedCredencial.value = null;
+
+  const validationErr = validateDirectUserForm();
+  if (validationErr) {
+    directError.value = validationErr;
+    return;
+  }
+
+  try {
+    const created = await operationsStore.crearUsuarioDirecto(
+      buildDirectUserPayload(),
+      directCreateKey.value,
+    );
+    rotateDirectCreateKey();
+    directCreatedCredencial.value = {
+      identificador: created.cedula,
+      nombre: created.nombre,
+      password: created.password_temporal_generada,
+    };
+    successBanner.value = `Usuario "${created.nombre}" creado en estado activo con cambio de contraseña obligatorio.`;
+    resetDirectUserForm();
+  } catch {
+    directError.value = operationsStore.errorMessage || 'No se pudo crear el usuario directamente.';
+  }
+}
+
+function handleDownloadDirectCredential(): void {
+  const cred = directCreatedCredencial.value;
+  if (!cred) {
+    return;
+  }
+  const csvContent = buildTemporaryCredentialsCsv([
+    {
+      identificador: cred.identificador,
+      estado: 'CREADO',
+      password_temporal_generada: cred.password,
+    },
+  ]);
+  triggerCsvDownload(`credencial_temporal_${cred.identificador}.csv`, csvContent);
+  directCreatedCredencial.value = null;
+}
+
+async function handleDownloadUsersTemplate(): Promise<void> {
+  csvError.value = null;
+  try {
+    await operationsStore.descargarPlantillaUsuariosCsv();
+  } catch {
+    csvError.value =
+      operationsStore.errorMessage || 'No se pudo descargar la plantilla CSV de usuarios.';
+  }
+}
+
+async function handleUsersCsvFileChange(event: Event): Promise<void> {
+  csvError.value = null;
+  csvResult.value = null;
+  credentialsDownloaded.value = false;
+  const input = event.target as HTMLInputElement | null;
+  const selected = input?.files?.[0] ?? null;
+  if (!selected) {
+    csvFile.value = null;
+    csvPreview.value = null;
+    return;
+  }
+  if (selected.size > MAX_CSV_BYTES) {
+    csvFile.value = null;
+    csvPreview.value = null;
+    csvError.value = 'El archivo CSV supera el límite permitido de 2 MB.';
+    return;
+  }
+  csvFile.value = selected;
+  const rawText = await selected.text();
+  csvPreview.value = parseCsvPreview(rawText, 5);
+}
+
+async function handleImportUsersCsv(): Promise<void> {
+  csvError.value = null;
+  successBanner.value = null;
+  if (!csvFile.value) {
+    csvError.value = 'Seleccione un archivo CSV de usuarios antes de importar.';
+    return;
+  }
+  try {
+    const result = await operationsStore.importarUsuariosCsv(csvFile.value, csvImportKey.value);
+    rotateCsvImportKey();
+    csvResult.value = result;
+    credentialsDownloaded.value = false;
+    successBanner.value = `Importación CSV completada: ${result.creados} creado(s), ${result.errores} error(es) de ${result.total_filas} fila(s).`;
+  } catch {
+    csvError.value = operationsStore.errorMessage || 'No se pudo procesar el archivo CSV.';
+  }
+}
+
+function handleDownloadBatchCredentials(): void {
+  if (!csvResult.value || !hasGeneratedCredentials.value) {
+    return;
+  }
+  const csvContent = buildTemporaryCredentialsCsv(csvResult.value.resultados);
+  triggerCsvDownload('credenciales_temporales_usuarios.csv', csvContent);
+  credentialsDownloaded.value = true;
+  clearVolatileCredentials();
+}
 </script>
 
 <template>
@@ -123,11 +406,11 @@ async function handleActivateGhost(userId: number): Promise<void> {
     <header class="ghost-users__header">
       <div>
         <h1 id="ghost-users-heading" class="ghost-users__title">
-          Bandeja de Usuarios Fantasma Pendientes
+          Gestión de Usuarios y Bandeja de Aprobación
         </h1>
         <p class="ghost-users__subtitle">
-          Asigne el inmueble habitacional y el rol definitivo para liberar la cuenta del residente
-          de su contención inicial.
+          Apruebe residentes pendientes, registre cuentas directamente, importe lotes CSV o asigne
+          claves de acceso provisionales.
         </p>
       </div>
       <button
@@ -169,194 +452,609 @@ async function handleActivateGhost(userId: number): Promise<void> {
       {{ successBanner }}
     </div>
 
-    <SkeletonCard
-      v-if="operationsStore.isLoading && operationsStore.data.usuariosPendientes.length === 0"
-      :lines="3"
-      height="120px"
-      label="Cargando usuarios fantasma..."
-    />
-    <EmptyStateCard
-      v-else-if="operationsStore.data.usuariosPendientes.length === 0"
-      id="ghost-empty-state"
-      class="ghost-users__empty empty-state"
-      title="Bandeja sin solicitudes pendientes"
-      description="No existen usuarios fantasma pendientes de asignación en este momento."
-      icon="users"
-    />
-
-    <div v-else class="ghost-users__list">
-      <article
-        v-for="user in operationsStore.data.usuariosPendientes"
-        :key="user.id"
-        :data-testid="`ghost-user-card-${user.id}`"
-        class="ghost-users__card"
+    <div class="ghost-users__tablist" role="tablist" aria-label="Secciones de gestión de usuarios">
+      <button
+        id="tab-usuarios-pendientes"
+        :ref="(el) => setTabRef('pendientes', el)"
+        type="button"
+        role="tab"
+        class="ghost-users__tab"
+        :class="{ 'ghost-users__tab--active': activeTab === 'pendientes' }"
+        :aria-selected="activeTab === 'pendientes'"
+        aria-controls="panel-usuarios-pendientes"
+        :tabindex="activeTab === 'pendientes' ? 0 : -1"
+        @click="switchTab('pendientes')"
+        @keydown="handleTabKeydown($event, 'pendientes')"
       >
-        <div class="ghost-users__info">
-          <h2 class="ghost-users__name">{{ user.nombre }}</h2>
-          <p class="ghost-users__meta">
-            Cédula: <strong>{{ user.cedula }}</strong> · Correo: {{ user.correo }} · Tel:
-            {{ user.telefono }}
-          </p>
-        </div>
+        Pendientes ({{ operationsStore.data.usuariosPendientes.length }})
+      </button>
 
-        <div class="ghost-users__controls">
-          <label :for="`select-unit-${user.id}`" class="ghost-users__label">
-            Unidad
-            <select
-              :id="`select-unit-${user.id}`"
-              v-model.number="getRowConfig(user.id).unidad_id"
-              class="ghost-users__select"
+      <button
+        id="tab-usuarios-crear"
+        :ref="(el) => setTabRef('crear', el)"
+        type="button"
+        role="tab"
+        class="ghost-users__tab"
+        :class="{ 'ghost-users__tab--active': activeTab === 'crear' }"
+        :aria-selected="activeTab === 'crear'"
+        aria-controls="panel-usuarios-crear"
+        :tabindex="activeTab === 'crear' ? 0 : -1"
+        @click="switchTab('crear')"
+        @keydown="handleTabKeydown($event, 'crear')"
+      >
+        Crear Usuario
+      </button>
+
+      <button
+        id="tab-usuarios-csv"
+        :ref="(el) => setTabRef('csv', el)"
+        type="button"
+        role="tab"
+        class="ghost-users__tab"
+        :class="{ 'ghost-users__tab--active': activeTab === 'csv' }"
+        :aria-selected="activeTab === 'csv'"
+        aria-controls="panel-usuarios-csv"
+        :tabindex="activeTab === 'csv' ? 0 : -1"
+        @click="switchTab('csv')"
+        @keydown="handleTabKeydown($event, 'csv')"
+      >
+        Importar CSV
+      </button>
+
+      <button
+        id="tab-usuarios-activos"
+        :ref="(el) => setTabRef('activos', el)"
+        type="button"
+        role="tab"
+        class="ghost-users__tab"
+        :class="{ 'ghost-users__tab--active': activeTab === 'activos' }"
+        :aria-selected="activeTab === 'activos'"
+        aria-controls="panel-usuarios-activos"
+        :tabindex="activeTab === 'activos' ? 0 : -1"
+        @click="switchTab('activos')"
+        @keydown="handleTabKeydown($event, 'activos')"
+      >
+        Usuarios Activos ({{ operationsStore.data.usuariosActivos.length }})
+      </button>
+    </div>
+
+    <div
+      v-if="activeTab === 'pendientes'"
+      id="panel-usuarios-pendientes"
+      role="tabpanel"
+      aria-labelledby="tab-usuarios-pendientes"
+      class="ghost-users__tabpanel"
+    >
+      <SkeletonCard
+        v-if="operationsStore.isLoading && operationsStore.data.usuariosPendientes.length === 0"
+        :lines="3"
+        height="120px"
+        label="Cargando usuarios fantasma..."
+      />
+      <EmptyStateCard
+        v-else-if="operationsStore.data.usuariosPendientes.length === 0"
+        id="ghost-empty-state"
+        class="ghost-users__empty empty-state"
+        title="Bandeja sin solicitudes pendientes"
+        description="No existen usuarios fantasma pendientes de asignación en este momento."
+        icon="users"
+      />
+
+      <div v-else class="ghost-users__list">
+        <article
+          v-for="user in operationsStore.data.usuariosPendientes"
+          :key="user.id"
+          :data-testid="`ghost-user-card-${user.id}`"
+          class="ghost-users__card"
+        >
+          <div class="ghost-users__info">
+            <h2 class="ghost-users__name">{{ user.nombre }}</h2>
+            <p class="ghost-users__meta">
+              Cédula: <strong>{{ user.cedula }}</strong> · Correo: {{ user.correo }} · Tel:
+              {{ user.telefono }}
+            </p>
+          </div>
+
+          <div class="ghost-users__controls">
+            <label :for="`select-unit-${user.id}`" class="ghost-users__label">
+              Unidad
+              <select
+                :id="`select-unit-${user.id}`"
+                v-model.number="getRowConfig(user.id).unidad_id"
+                class="ghost-users__select"
+              >
+                <option v-for="u in operationsStore.data.unidades" :key="u.id" :value="u.id">
+                  {{ u.identificador }}
+                </option>
+              </select>
+            </label>
+
+            <label :for="`select-ocupante-${user.id}`" class="ghost-users__label">
+              Ocupante
+              <select
+                :id="`select-ocupante-${user.id}`"
+                v-model="getRowConfig(user.id).tipo_ocupante"
+                class="ghost-users__select"
+                @change="handleOcupanteChange(user.id)"
+              >
+                <option value="PROPIETARIO">PROPIETARIO</option>
+                <option value="INQUILINO">INQUILINO</option>
+              </select>
+            </label>
+
+            <label :for="`select-rol-${user.id}`" class="ghost-users__label">
+              Rol RBAC
+              <select
+                :id="`select-rol-${user.id}`"
+                v-model="getRowConfig(user.id).rol"
+                class="ghost-users__select"
+              >
+                <option
+                  v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'"
+                  value="PROPIETARIO"
+                >
+                  PROPIETARIO
+                </option>
+                <option value="INQUILINO">INQUILINO</option>
+                <option v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'" value="VOCERO">
+                  VOCERO
+                </option>
+                <option v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'" value="TESORERO">
+                  TESORERO
+                </option>
+                <option
+                  v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'"
+                  value="SECRETARIO"
+                >
+                  SECRETARIO
+                </option>
+                <option value="CONSERJE">CONSERJE</option>
+              </select>
+            </label>
+
+            <label :for="`check-votar-${user.id}`" class="ghost-users__checkbox">
+              <input
+                :id="`check-votar-${user.id}`"
+                v-model="getRowConfig(user.id).puede_votar_asamblea"
+                type="checkbox"
+                :disabled="getRowConfig(user.id).tipo_ocupante === 'INQUILINO'"
+              />
+              <span>Voto en Asamblea (LPH)</span>
+            </label>
+
+            <button
+              :id="`btn-activate-user-${user.id}`"
+              type="button"
+              class="ghost-users__btn"
+              @click="handleActivateGhost(user.id)"
             >
-              <option v-for="u in operationsStore.data.unidades" :key="u.id" :value="u.id">
+              Vincular y Activar Cuenta
+            </button>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div
+      v-else-if="activeTab === 'crear'"
+      id="panel-usuarios-crear"
+      role="tabpanel"
+      aria-labelledby="tab-usuarios-crear"
+      class="ghost-users__tabpanel"
+    >
+      <div
+        v-if="directError"
+        id="direct-user-error"
+        class="ghost-users__alert ghost-users__alert--danger"
+        role="alert"
+      >
+        {{ directError }}
+      </div>
+
+      <div
+        v-if="directCreatedCredencial"
+        id="direct-user-password-banner"
+        class="ghost-users__alert ghost-users__alert--warning"
+        role="status"
+      >
+        <p class="ghost-users__cred-text">
+          Credencial temporal única para <strong>{{ directCreatedCredencial.nombre }}</strong> ({{
+            directCreatedCredencial.identificador
+          }}):
+          <code id="direct-user-password-code">{{ directCreatedCredencial.password }}</code>
+        </p>
+        <button
+          id="btn-download-direct-credencial"
+          type="button"
+          class="ghost-users__btn ghost-users__btn--secondary"
+          @click="handleDownloadDirectCredential"
+        >
+          Descargar credencial CSV (uso único)
+        </button>
+      </div>
+
+      <form
+        id="form-crear-usuario-directo"
+        class="ghost-users__card"
+        novalidate
+        @submit.prevent="handleCreateDirectUser"
+      >
+        <h2 class="ghost-users__name">Alta Directa de Usuario Activo</h2>
+        <p class="ghost-users__meta">
+          El usuario se crea activo con cambio obligatorio de contraseña en su primer acceso. Si
+          deja la contraseña vacía, el servidor generará una clave aleatoria segura.
+        </p>
+
+        <div class="ghost-users__grid">
+          <label for="input-direct-nombre" class="ghost-users__label">
+            Nombre completo
+            <input
+              id="input-direct-nombre"
+              v-model="directNombre"
+              type="text"
+              class="ghost-users__input"
+              placeholder="Ej. María Pérez"
+            />
+          </label>
+
+          <label for="input-direct-cedula" class="ghost-users__label">
+            Cédula / RIF
+            <input
+              id="input-direct-cedula"
+              v-model="directCedula"
+              type="text"
+              class="ghost-users__input"
+              placeholder="Ej. V-20123456"
+            />
+          </label>
+
+          <label for="input-direct-correo" class="ghost-users__label">
+            Correo electrónico
+            <input
+              id="input-direct-correo"
+              v-model="directCorreo"
+              type="email"
+              class="ghost-users__input"
+              placeholder="Ej. maria@condominio.test"
+            />
+          </label>
+
+          <label for="input-direct-telefono" class="ghost-users__label">
+            Teléfono
+            <input
+              id="input-direct-telefono"
+              v-model="directTelefono"
+              type="tel"
+              class="ghost-users__input"
+              placeholder="Ej. +584141234567"
+            />
+          </label>
+
+          <label for="select-direct-rol" class="ghost-users__label">
+            Rol RBAC
+            <select
+              id="select-direct-rol"
+              v-model="directRol"
+              class="ghost-users__select"
+              @change="handleDirectRolChange"
+            >
+              <option value="PROPIETARIO">PROPIETARIO</option>
+              <option value="INQUILINO">INQUILINO</option>
+              <option value="CONSERJE">CONSERJE</option>
+              <option value="VOCERO">VOCERO</option>
+              <option value="TESORERO">TESORERO</option>
+              <option value="SECRETARIO">SECRETARIO</option>
+              <option value="VICEPRESIDENTE">VICEPRESIDENTE</option>
+              <option value="PRESIDENTE">PRESIDENTE</option>
+            </select>
+          </label>
+
+          <label for="select-direct-unidad" class="ghost-users__label">
+            Unidad habitacional (opcional)
+            <select
+              id="select-direct-unidad"
+              v-model="directUnidadId"
+              class="ghost-users__select"
+              :disabled="directRol === 'CONSERJE'"
+            >
+              <option value="">Sin unidad asignada</option>
+              <option
+                v-for="u in operationsStore.data.unidades"
+                :key="`direct-u-${u.id}`"
+                :value="String(u.id)"
+              >
                 {{ u.identificador }}
               </option>
             </select>
           </label>
 
-          <label :for="`select-ocupante-${user.id}`" class="ghost-users__label">
-            Ocupante
+          <label v-if="directUnidadId" for="select-direct-ocupante" class="ghost-users__label">
+            Tipo de ocupante
             <select
-              :id="`select-ocupante-${user.id}`"
-              v-model="getRowConfig(user.id).tipo_ocupante"
+              id="select-direct-ocupante"
+              v-model="directTipoOcupante"
               class="ghost-users__select"
-              @change="handleOcupanteChange(user.id)"
+              @change="handleDirectOcupanteChange"
             >
               <option value="PROPIETARIO">PROPIETARIO</option>
               <option value="INQUILINO">INQUILINO</option>
             </select>
           </label>
 
-          <label :for="`select-rol-${user.id}`" class="ghost-users__label">
-            Rol RBAC
-            <select
-              :id="`select-rol-${user.id}`"
-              v-model="getRowConfig(user.id).rol"
-              class="ghost-users__select"
-            >
-              <option
-                v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'"
-                value="PROPIETARIO"
-              >
-                PROPIETARIO
-              </option>
-              <option value="INQUILINO">INQUILINO</option>
-              <option v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'" value="VOCERO">
-                VOCERO
-              </option>
-              <option v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'" value="TESORERO">
-                TESORERO
-              </option>
-              <option v-if="getRowConfig(user.id).tipo_ocupante !== 'INQUILINO'" value="SECRETARIO">
-                SECRETARIO
-              </option>
-              <option value="CONSERJE">CONSERJE</option>
-            </select>
-          </label>
-
-          <label :for="`check-votar-${user.id}`" class="ghost-users__checkbox">
+          <label for="input-direct-password" class="ghost-users__label">
+            Contraseña temporal (opcional, mín. 12 caracteres)
             <input
-              :id="`check-votar-${user.id}`"
-              v-model="getRowConfig(user.id).puede_votar_asamblea"
-              type="checkbox"
-              :disabled="getRowConfig(user.id).tipo_ocupante === 'INQUILINO'"
+              id="input-direct-password"
+              v-model="directPasswordTemporal"
+              type="password"
+              autocomplete="new-password"
+              class="ghost-users__input"
+              placeholder="Vacío para autogenerar"
             />
-            <span>Voto en Asamblea (LPH)</span>
+          </label>
+        </div>
+
+        <label v-if="directUnidadId" for="check-direct-votar" class="ghost-users__checkbox">
+          <input
+            id="check-direct-votar"
+            v-model="directPuedeVotar"
+            type="checkbox"
+            :disabled="directTipoOcupante === 'INQUILINO'"
+          />
+          <span>Puede votar en asamblea (LPH)</span>
+        </label>
+
+        <div>
+          <button
+            id="btn-submit-direct-user"
+            type="submit"
+            class="ghost-users__btn"
+            :disabled="operationsStore.isLoading"
+          >
+            Crear Usuario Activo
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div
+      v-else-if="activeTab === 'csv'"
+      id="panel-usuarios-csv"
+      role="tabpanel"
+      aria-labelledby="tab-usuarios-csv"
+      class="ghost-users__tabpanel"
+    >
+      <div
+        v-if="csvError"
+        id="csv-usuarios-error"
+        class="ghost-users__alert ghost-users__alert--danger"
+        role="alert"
+      >
+        {{ csvError }}
+      </div>
+
+      <article class="ghost-users__card">
+        <div class="active-users__row">
+          <div>
+            <h2 class="ghost-users__name">Importación Masiva de Usuarios por CSV</h2>
+            <p class="ghost-users__meta">
+              Soporta UTF-8/BOM con coma o punto y coma (máximo 2 MB y 500 filas por lote). Cada
+              fila se procesa de forma aislada con punto de guardado.
+            </p>
+          </div>
+          <button
+            id="btn-download-usuarios-plantilla"
+            type="button"
+            class="ghost-users__btn ghost-users__btn--secondary"
+            @click="handleDownloadUsersTemplate"
+          >
+            Descargar Plantilla CSV
+          </button>
+        </div>
+
+        <div class="ghost-users__controls">
+          <label for="input-csv-usuarios" class="ghost-users__label">
+            Archivo CSV de usuarios
+            <input
+              id="input-csv-usuarios"
+              type="file"
+              accept=".csv,text/csv"
+              class="ghost-users__input"
+              @change="handleUsersCsvFileChange"
+            />
           </label>
 
           <button
-            :id="`btn-activate-user-${user.id}`"
+            id="btn-submit-csv-usuarios"
             type="button"
             class="ghost-users__btn"
-            @click="handleActivateGhost(user.id)"
+            :disabled="operationsStore.isLoading || !csvFile"
+            @click="handleImportUsersCsv"
           >
-            Vincular y Activar Cuenta
+            Importar Usuarios CSV
           </button>
+        </div>
+
+        <div v-if="csvPreview && csvPreview.headers.length > 0" id="csv-usuarios-preview">
+          <p class="ghost-users__meta">
+            Vista previa ({{ csvPreview.rows.length }} de {{ csvPreview.totalDataRows }} fila(s),
+            separador "{{ csvPreview.delimiter }}"):
+          </p>
+          <div class="ghost-users__table-wrap">
+            <table class="ghost-users__table">
+              <thead>
+                <tr>
+                  <th v-for="(header, idx) in csvPreview.headers" :key="`uh-${idx}`" scope="col">
+                    {{ header }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(row, rIdx) in csvPreview.rows" :key="`ur-${rIdx}`">
+                  <td v-for="(cell, cIdx) in row" :key="`uc-${rIdx}-${cIdx}`">{{ cell }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="csvResult" id="csv-usuarios-results" class="ghost-users__results">
+          <div class="active-users__row">
+            <p class="ghost-users__meta">
+              Resumen: <strong>{{ csvResult.creados }}</strong> creado(s) ·
+              <strong>{{ csvResult.errores }}</strong> error(es) · Total:
+              <strong>{{ csvResult.total_filas }}</strong>
+            </p>
+
+            <button
+              v-if="hasGeneratedCredentials"
+              id="btn-download-credenciales-csv"
+              type="button"
+              class="ghost-users__btn ghost-users__btn--secondary"
+              @click="handleDownloadBatchCredentials"
+            >
+              Descargar credenciales temporales (uso único)
+            </button>
+          </div>
+
+          <div class="ghost-users__table-wrap">
+            <table class="ghost-users__table">
+              <thead>
+                <tr>
+                  <th scope="col">Fila</th>
+                  <th scope="col">Identificador</th>
+                  <th scope="col">Estado</th>
+                  <th scope="col">Detalle</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in csvResult.resultados" :key="`res-u-${item.fila}`">
+                  <td class="tabular-num">{{ item.fila }}</td>
+                  <td>{{ item.identificador }}</td>
+                  <td>
+                    <span
+                      class="ghost-users__badge"
+                      :class="
+                        item.estado === 'CREADO'
+                          ? 'ghost-users__badge--ok'
+                          : 'ghost-users__badge--danger'
+                      "
+                    >
+                      {{ item.estado }}
+                    </span>
+                  </td>
+                  <td>{{ item.detalle }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </article>
     </div>
 
-    <section id="active-users-section" class="active-users" aria-labelledby="active-users-heading">
-      <div class="active-users__header">
-        <h2 id="active-users-heading" class="active-users__title">
-          Residentes Activos — Contraseña Temporal
-        </h2>
-        <p class="ghost-users__subtitle">
-          Asigne una contraseña temporal de un solo uso y revoque sesiones activas del residente.
-        </p>
-      </div>
-
-      <div
-        v-if="tempResetError"
-        id="temp-reset-error-banner"
-        class="ghost-users__alert ghost-users__alert--danger"
-        role="alert"
+    <div
+      v-else
+      id="panel-usuarios-activos"
+      role="tabpanel"
+      aria-labelledby="tab-usuarios-activos"
+      class="ghost-users__tabpanel"
+    >
+      <section
+        id="active-users-section"
+        class="active-users"
+        aria-labelledby="active-users-heading"
       >
-        {{ tempResetError }}
-      </div>
+        <div class="active-users__header">
+          <h2 id="active-users-heading" class="active-users__title">
+            Residentes Activos — Contraseña Temporal
+          </h2>
+          <p class="ghost-users__subtitle">
+            Asigne una contraseña temporal de un solo uso y revoque sesiones activas del residente.
+          </p>
+        </div>
 
-      <div
-        v-if="tempResetSuccess"
-        id="temp-reset-success-banner"
-        class="ghost-users__alert ghost-users__alert--success"
-        role="status"
-      >
-        {{ tempResetSuccess }}
-      </div>
-
-      <div v-if="operationsStore.data.usuariosActivos.length > 0" class="ghost-users__list">
-        <article
-          v-for="user in operationsStore.data.usuariosActivos"
-          :key="`active-${user.id}`"
-          :data-testid="`active-user-card-${user.id}`"
-          class="ghost-users__card"
+        <div
+          v-if="tempResetError"
+          id="temp-reset-error-banner"
+          class="ghost-users__alert ghost-users__alert--danger"
+          role="alert"
         >
-          <div class="active-users__row">
-            <div class="ghost-users__info">
-              <h3 class="ghost-users__name">{{ user.nombre }}</h3>
-              <p class="ghost-users__meta">
-                Rol: <strong>{{ user.rol }}</strong> · Cédula: {{ user.cedula }} · Correo:
-                {{ user.correo }}
-              </p>
+          {{ tempResetError }}
+        </div>
+
+        <div
+          v-if="tempResetSuccess"
+          id="temp-reset-success-banner"
+          class="ghost-users__alert ghost-users__alert--success"
+          role="status"
+        >
+          {{ tempResetSuccess }}
+        </div>
+
+        <div v-if="operationsStore.data.usuariosActivos.length > 0" class="ghost-users__list">
+          <article
+            v-for="user in operationsStore.data.usuariosActivos"
+            :key="`active-${user.id}`"
+            :data-testid="`active-user-card-${user.id}`"
+            class="ghost-users__card"
+          >
+            <div class="active-users__row">
+              <div class="ghost-users__info">
+                <h3 class="ghost-users__name">{{ user.nombre }}</h3>
+                <p class="ghost-users__meta">
+                  Rol: <strong>{{ user.rol }}</strong> · Cédula: {{ user.cedula }} · Correo:
+                  {{ user.correo }}
+                </p>
+              </div>
+
+              <button
+                :id="`btn-temp-reset-${user.id}`"
+                :data-testid="`btn-temp-reset-${user.id}`"
+                type="button"
+                class="ghost-users__btn ghost-users__btn--secondary"
+                @click="openTempReset(user.id)"
+              >
+                Clave de acceso provisional
+              </button>
             </div>
 
-            <button
-              :id="`btn-temp-reset-${user.id}`"
-              :data-testid="`btn-temp-reset-${user.id}`"
-              type="button"
-              class="ghost-users__btn ghost-users__btn--secondary"
-              @click="openTempReset(user.id)"
-            >
-              Clave de acceso provisional
-            </button>
-          </div>
+            <div v-if="activeResetUserId === user.id" class="active-users__temp-form">
+              <label :for="`input-temp-password-${user.id}`" class="ghost-users__label">
+                Contraseña temporal
+                <input
+                  :id="`input-temp-password-${user.id}`"
+                  v-model="tempPasswordInputs[user.id]"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="8"
+                  maxlength="128"
+                  class="ghost-users__input"
+                />
+              </label>
 
-          <div v-if="activeResetUserId === user.id" class="active-users__temp-form">
-            <label :for="`input-temp-password-${user.id}`" class="ghost-users__label">
-              Contraseña temporal
-              <input
-                :id="`input-temp-password-${user.id}`"
-                v-model="tempPasswordInputs[user.id]"
-                type="password"
-                autocomplete="new-password"
-                minlength="8"
-                maxlength="128"
-                class="ghost-users__input"
-              />
-            </label>
+              <button
+                :id="`btn-confirm-temp-reset-${user.id}`"
+                type="button"
+                class="ghost-users__btn"
+                :disabled="operationsStore.isLoading"
+                @click="handleConfirmTempReset(user)"
+              >
+                Confirmar clave temporal
+              </button>
+            </div>
+          </article>
+        </div>
 
-            <button
-              :id="`btn-confirm-temp-reset-${user.id}`"
-              type="button"
-              class="ghost-users__btn"
-              :disabled="operationsStore.isLoading"
-              @click="handleConfirmTempReset(user)"
-            >
-              Confirmar clave temporal
-            </button>
-          </div>
-        </article>
-      </div>
-    </section>
+        <EmptyStateCard
+          v-else
+          id="active-users-empty-state"
+          class="ghost-users__empty empty-state"
+          title="Sin usuarios activos registrados"
+          description="Utilice la pestaña Crear Usuario o Importar CSV para dar de alta residentes."
+          icon="users"
+        />
+      </section>
+    </div>
   </section>
 </template>
 
@@ -388,11 +1086,46 @@ async function handleActivateGhost(userId: number): Promise<void> {
   color: var(--text-secondary);
 }
 
+.ghost-users__tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ghost-users__tab {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-card);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ghost-users__tab--active {
+  background-color: var(--brand-600);
+  border-color: var(--brand-600);
+  color: var(--text-on-accent);
+}
+
+.ghost-users__tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
 .ghost-users__alert {
   padding: 0.75rem 1rem;
   border-radius: var(--radius-md);
   font-size: 0.875rem;
   font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
 }
 
 .ghost-users__alert--danger {
@@ -413,6 +1146,10 @@ async function handleActivateGhost(userId: number): Promise<void> {
   color: var(--status-ok-text);
 }
 
+.ghost-users__cred-text {
+  margin: 0;
+}
+
 .ghost-users__empty {
   margin: 0;
   padding: 1.25rem;
@@ -427,6 +1164,12 @@ async function handleActivateGhost(userId: number): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
+}
+
+.ghost-users__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
 }
 
 .ghost-users__card {
@@ -500,6 +1243,11 @@ async function handleActivateGhost(userId: number): Promise<void> {
   cursor: pointer;
 }
 
+.ghost-users__btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .ghost-users__btn--secondary {
   background-color: var(--surface-subtle);
   border: 1px solid var(--border-control);
@@ -508,7 +1256,7 @@ async function handleActivateGhost(userId: number): Promise<void> {
 
 .ghost-users__input {
   min-block-size: 2.75rem;
-  min-inline-size: 14rem;
+  min-inline-size: 12rem;
   padding: 0.5rem 0.7rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-control);
@@ -517,12 +1265,57 @@ async function handleActivateGhost(userId: number): Promise<void> {
   font-size: 0.875rem;
 }
 
+.ghost-users__table-wrap {
+  overflow-x: auto;
+}
+
+.ghost-users__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.825rem;
+}
+
+.ghost-users__table th,
+.ghost-users__table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.ghost-users__table th {
+  background-color: var(--surface-subtle);
+  font-weight: 700;
+}
+
+.ghost-users__results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ghost-users__badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.ghost-users__badge--ok {
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok-text);
+}
+
+.ghost-users__badge--danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+
 .active-users {
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .active-users__title {
@@ -547,5 +1340,9 @@ async function handleActivateGhost(userId: number): Promise<void> {
   gap: 0.75rem;
   padding-top: 0.75rem;
   border-top: 1px dashed var(--border-subtle);
+}
+
+.tabular-num {
+  font-variant-numeric: tabular-nums;
 }
 </style>

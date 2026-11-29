@@ -44,9 +44,7 @@ function broadcastWsEvent(event) {
   });
   for (const client of wsClients) {
     if (event.unidad_id !== null && event.unidad_id !== undefined) {
-      const allowedUnits = new Set(
-        (client.user.unidades_ocupadas ?? []).map((u) => Number(u.id)),
-      );
+      const allowedUnits = new Set((client.user.unidades_ocupadas ?? []).map((u) => Number(u.id)));
       if (client.user.unidad_activa_id) {
         allowedUnits.add(Number(client.user.unidad_activa_id));
       }
@@ -92,7 +90,7 @@ function parseClientWsFrames(socket, buffer) {
       return Buffer.alloc(0);
     }
     if (opcode === 0x9) {
-      socket.write(encodeWsFrame(0xA, payload));
+      socket.write(encodeWsFrame(0xa, payload));
     } else if (opcode === 0x1) {
       const text = payload.toString('utf8').trim();
       if (text === 'ping') {
@@ -1956,6 +1954,40 @@ function handleStructureRoutes({ method, pathname, body, user, state, searchPara
     );
     return jsonResp(200, list);
   }
+  if (pathname === '/api/estructura/unidades/plantilla-csv' && method === 'GET') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    return {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="plantilla_unidades.csv"',
+      },
+      rawBody:
+        'estructura_nombre,estructura_tipo,identificador,alicuota,cuota_fija_usd,estacionamiento_codigos,estacionamiento_ubicacion,estacionamiento_tipo,estacionamiento_alicuota,estacionamiento_tarifa_usd,maletero_codigo\nTorre Norte,TORRE,A-101,5.0000,45.00,E-01|E-02,Sotano 1,TECHADO,0.2500,5.00,M-01\n',
+    };
+  }
+  if (pathname === '/api/estructura/unidades/importar-csv' && method === 'POST') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    return jsonResp(200, {
+      total_filas: 1,
+      creados: 1,
+      actualizados: 0,
+      omitidos: 0,
+      errores: 0,
+      estacionamientos_creados: 1,
+      maleteros_creados: 1,
+      resultados: [
+        {
+          fila: 2,
+          identificador: 'CSV-101',
+          estado: 'CREADO',
+          detalle: 'Unidad creado en Torre CSV.',
+        },
+      ],
+    });
+  }
   if (pathname === '/api/estructura/estructuras' && method === 'GET') {
     const err = requireRole(user, BOARD_ADMIN_ROLES);
     if (err) return err;
@@ -2014,6 +2046,55 @@ function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
       .filter((u) => u.es_activo && u.rol !== 'ADMINISTRADOR')
       .map((u) => hydrateProfile(u, state));
     return jsonResp(200, activos);
+  }
+  if (pathname === '/api/usuarios' && method === 'POST') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    const created = {
+      id: ++state.nextId,
+      nombre: String(body.nombre ?? 'Usuario Directo'),
+      cedula: String(body.cedula ?? 'V-29998877'),
+      correo: String(body.correo ?? 'directo@condominio.test'),
+      telefono: String(body.telefono ?? '+584141112233'),
+      es_activo: true,
+      rol: String(body.rol ?? 'PROPIETARIO'),
+      debe_cambiar_password: true,
+      unidad_activa_id: body.unidad_id ? Number(body.unidad_id) : null,
+      password_temporal_generada: String(body.password_temporal ?? 'ClaveGen#2026A'),
+    };
+    return jsonResp(201, created);
+  }
+  if (pathname === '/api/usuarios/plantilla-csv' && method === 'GET') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    return {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="plantilla_usuarios.csv"',
+      },
+      rawBody:
+        'nombre,cedula,correo,telefono,rol,unidad_identificador,tipo_ocupante,puede_votar_asamblea,password_temporal\nAna Propietaria,V-12345678,ana.propietaria@condominio.test,+584141234567,PROPIETARIO,A-101,PROPIETARIO,true,\n',
+    };
+  }
+  if (pathname === '/api/usuarios/importar-csv' && method === 'POST') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    return jsonResp(200, {
+      total_filas: 1,
+      creados: 1,
+      errores: 0,
+      resultados: [
+        {
+          fila: 2,
+          identificador: 'csv.user@condominio.test',
+          estado: 'CREADO',
+          detalle: 'Usuario activado con rol PROPIETARIO.',
+          usuario_id: ++state.nextId,
+          password_temporal_generada: 'ClaveCsv#2026A',
+        },
+      ],
+    });
   }
   if (pathname === '/api/usuarios/pendientes' && method === 'GET') {
     return requireRole(user, BOARD_ADMIN_ROLES) ?? jsonResp(200, state.usuariosPendientes);

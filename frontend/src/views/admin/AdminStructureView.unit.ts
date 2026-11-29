@@ -527,4 +527,113 @@ describe('AdminStructureView.vue — Generador de Estructura Física', () => {
     expect(reloadComplementsSpy).toHaveBeenCalledOnce();
     expect(wrapper.find('#tab-estacionamientos').exists()).toBe(true);
   });
+
+  it('soporta descarga de plantilla, vista previa, switch actualizar_existentes e importación CSV de unidades (Hito 29)', async () => {
+    const { useFeatureFlagsStore, DEFAULT_FEATURE_FLAGS } =
+      await import('../../stores/featureFlagsStore');
+    const opsStore = useOperationsStore();
+    const flagsStore = useFeatureFlagsStore();
+    vi.spyOn(opsStore, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(opsStore, 'fetchEstructuras').mockResolvedValue([]);
+    vi.spyOn(opsStore, 'fetchComplementos').mockResolvedValue({
+      puestos_estacionamiento: [],
+      maleteros: [],
+    });
+
+    const tplSpy = vi
+      .spyOn(opsStore, 'descargarPlantillaUnidadesCsv')
+      .mockResolvedValue('estructura_nombre,estructura_tipo,identificador,alicuota\n');
+    const importSpy = vi.spyOn(opsStore, 'importarUnidadesCsv').mockResolvedValueOnce({
+      total_filas: 2,
+      creados: 1,
+      actualizados: 0,
+      omitidos: 0,
+      errores: 1,
+      estacionamientos_creados: 2,
+      maleteros_creados: 1,
+      resultados: [
+        { fila: 2, identificador: 'A-101', estado: 'CREADO', detalle: 'Unidad creada.' },
+        { fila: 3, identificador: 'A-ERR', estado: 'ERROR', detalle: 'Alícuota inválida.' },
+      ],
+    });
+
+    flagsStore.applyConfig({
+      condominio_id: 1,
+      funciones: { ...DEFAULT_FEATURE_FLAGS, complementos_estacionamiento_maletero: false },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: null,
+    });
+
+    const wrapper = mount(AdminStructureView);
+    await flushPromises();
+
+    expect(wrapper.find('#csv-complementos-disabled-warning').exists()).toBe(true);
+
+    await wrapper.find('#btn-download-unidades-plantilla').trigger('click');
+    await flushPromises();
+    expect(tplSpy).toHaveBeenCalledOnce();
+
+    tplSpy.mockRejectedValueOnce(new Error('tpl err'));
+    opsStore.errorMessage = 'Error plantilla unidades';
+    await wrapper.find('#btn-download-unidades-plantilla').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-error').text()).toContain('Error plantilla unidades');
+
+    tplSpy.mockRejectedValueOnce(new Error('tpl err 2'));
+    opsStore.errorMessage = null;
+    await wrapper.find('#btn-download-unidades-plantilla').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-error').text()).toContain('No se pudo descargar');
+
+    const fileInput = wrapper.find('#input-csv-unidades').element as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', { value: [], configurable: true });
+    await wrapper.find('#input-csv-unidades').trigger('change');
+    await flushPromises();
+
+    const oversized = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'grande.csv', {
+      type: 'text/csv',
+    });
+    Object.defineProperty(fileInput, 'files', { value: [oversized], configurable: true });
+    await wrapper.find('#input-csv-unidades').trigger('change');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-error').text()).toContain('2 MB');
+
+    const validCsv = new File(
+      [
+        'estructura_nombre,estructura_tipo,identificador,alicuota\nTorre Norte,TORRE,A-101,5.0000\n',
+      ],
+      'unidades.csv',
+      { type: 'text/csv' },
+    );
+    Object.defineProperty(validCsv, 'text', {
+      value: async () =>
+        'estructura_nombre,estructura_tipo,identificador,alicuota\nTorre Norte,TORRE,A-101,5.0000\n',
+    });
+    Object.defineProperty(fileInput, 'files', { value: [validCsv], configurable: true });
+    await wrapper.find('#input-csv-unidades').trigger('change');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-preview').text()).toContain('Torre Norte');
+
+    await wrapper.find('#switch-csv-actualizar-existentes').setValue(true);
+    await wrapper.find('#btn-submit-csv-unidades').trigger('click');
+    await flushPromises();
+    expect(importSpy).toHaveBeenCalledWith(validCsv, true, expect.any(String));
+    expect(wrapper.find('#csv-unidades-results').text()).toContain('CREADO');
+    expect(wrapper.find('#csv-unidades-results').text()).toContain('ERROR');
+    expect(wrapper.find('#estructura-success-banner').text()).toContain('1 creada(s)');
+
+    importSpy.mockRejectedValueOnce(new Error('err import'));
+    opsStore.errorMessage = 'Error CSV unidades';
+    await wrapper.find('#btn-submit-csv-unidades').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-error').text()).toContain('Error CSV unidades');
+
+    importSpy.mockRejectedValueOnce(new Error('err import 2'));
+    opsStore.errorMessage = null;
+    await wrapper.find('#btn-submit-csv-unidades').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-unidades-error').text()).toContain('No se pudo importar');
+  });
 });

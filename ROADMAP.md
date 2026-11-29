@@ -38,7 +38,7 @@
 | **Hito 26** | Notificaciones en Vivo por WebSocket (`/ws/`) y Cierre `v1.2.0` (Fase 8) | `13_REMEDIACION_INTEGRAL...` | ✅ Completado | `100%` |
 | **Hito 27** | Rol Técnico `ADMINISTRADOR` Día 0 y Diagnóstico Multi-Componente sin SIEM (Fase 9) | `14_ROL_ADMINISTRADOR...` | ✅ Completado | `100%` |
 | **Hito 28** | Feature Flags (9 módulos), Estructura Unificada (4 tipos), Mapa Leaflet/OSM y Pie Global (Fase 10) | `plan_v1_3_0_hitos_28_30` | ✅ Completado | `100%` |
-| **Hito 29** | Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades/Complementos) (Fase 10) | `plan_v1_3_0_hitos_28_30` | ⏳ Pendiente | `0%` |
+| **Hito 29** | Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades/Complementos) (Fase 10) | `plan_v1_3_0_hitos_28_30` | ✅ Completado | `100%` |
 | **Hito 30** | Mi Cuenta (`/mi-cuenta`), 2FA TOTP AES-256-GCM (`SEC-16`), Timeout Dual y Cierre `v1.3.0` (Fase 10) | `plan_v1_3_0_hitos_28_30` | ⏳ Pendiente | `0%` |
 
 - **Leyenda:**
@@ -311,7 +311,7 @@
 
 ---
 
-> **🚀 FASE 10: Plataforma Modular, Carga Masiva CSV, Seguridad 2FA TOTP y Cierre `v1.3.0` (Hitos 28 al 30) — `[33% EN PROGRESO]`**
+> **🚀 FASE 10: Plataforma Modular, Carga Masiva CSV, Seguridad 2FA TOTP y Cierre `v1.3.0` (Hitos 28 al 30) — `[67% EN PROGRESO]`**
 
 ## ✅ Hito 28: Feature Flags (9 Módulos), Estructura Unificada (4 Tipos), Mapa Leaflet/OSM y Pie Global
 - **Plan de Ingeniería:** `v1.3.0` (Ola 1 — Plataforma Modular, Georreferenciación y Branding Global)
@@ -320,12 +320,12 @@
   - [x] **Sub-tarea 28.2 (Frontend Vue 3 `/admin/funciones`, Mapa Leaflet/OSM Lazy, CSP Nginx y Pie de Página Global):** Incorporados `leaflet` y `@types/leaflet` (chunk lazy separado), actualizada CSP `img-src` OpenStreetMap en `nginx.conf`/`nginx.qa.conf`, creados `featureFlagsStore.ts`, `AdminFeatureFlagsView.vue` y `StructureLocationMap.vue`, filtrados navegación/rutas/Dashboard/WS/cambio de unidad por feature flags, unificados `4` tipos en `AdminStructureView.vue` y montado `AppFooter.vue` global in-flow en `App.vue` con `__APP_VERSION__` y `__APP_LICENSE__`.
   - [x] **Sub-tarea 28.3 (Certificación QA 11X Hito 28 `Rule Zero`):** Certificados backend (`568` Pytest `99.30%`, `25/25` PG17 `qa-parity` `30` tablas `0001..0012`, Mutmut `93.53%` MSI en los `4` módulos tocados, `114/114` Karate API BDD), frontend (`49/49` `.vue` `0` huérfanos, `73/73` suites / `307/307` Vitest `98.71%` Stmts / `95.04%` Branch, Stryker `84.54%` MSI, Lighthouse CI `6/6`, `332/332` Playwright E2E + Axe WCAG 2.1 AA y Karate UI BDD), grafos AST Graphify y compuerta `10/10`.
 
-## ⏳ Hito 29: Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades/Complementos)
+## ✅ Hito 29: Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades/Complementos)
 - **Plan de Ingeniería:** `v1.3.0` (Ola 2 — Aprovisionamiento Ágil y Carga Masiva con `SAVEPOINT`)
 - **Sub-tareas de Implementación:**
-  - [ ] **Sub-tarea 29.1 (Servicio `importacion_csv_service.py` y Endpoints de Alta/CSV de Usuarios y Unidades):** Parser CSV UTF-8/BOM (`,` / `;`), cuota `<= 2 MB`, Anti-CSV-Injection, `SAVEPOINT` fila por fila, aritmética `Decimal`, `POST /api/usuarios`, `POST /api/usuarios/importar-csv`, `GET /api/usuarios/plantilla-csv`, `POST /api/estructura/unidades/importar-csv` y `GET /api/estructura/unidades/plantilla-csv`.
-  - [ ] **Sub-tarea 29.2 (UI Vue 3 de Alta Directa e Importación Masiva CSV):** Ampliación de `AdminGhostUsersView.vue` (4 pestañas + descarga única de credenciales) y `AdminStructureView.vue` (importación masiva de unidades/estacionamientos/maleteros).
-  - [ ] **Sub-tarea 29.3 (Certificación QA 11X Hito 29 `Rule Zero`):** Suites unitarias/integración `>= 95%`, Mutmut/Stryker `>= 80%`, Karate API/UI BDD, Playwright E2E/WCAG, AST Graphify y compuerta `10/10`.
+  - [x] **Sub-tarea 29.1 (Servicios CSV `SAVEPOINT` y Endpoints de Alta Directa/CSV de Usuarios y Unidades):** Implementados `src/importacion_csv_parser.py`, `src/importacion_csv_service.py` y `src/importacion_unidades_csv_service.py` (UTF-8/BOM `,`/`;`, cuota `<= 2 MB`, tope `500`/`1.000` filas, Anti-CSV-Injection, `SAVEPOINT` por fila, aritmética `Decimal`), y los `5` endpoints en `routers/administracion.py` (`POST /api/usuarios`, `GET /api/usuarios/plantilla-csv`, `POST /api/usuarios/importar-csv`, `GET /api/estructura/unidades/plantilla-csv`, `POST /api/estructura/unidades/importar-csv?actualizar_existentes=false|true`).
+  - [x] **Sub-tarea 29.2 (UI Vue 3 de Alta Directa e Importación Masiva CSV):** Creada utilidad `src/utils/csvExport.ts` (Anti-CSV-Injection + preview UTF-8/BOM + descarga única Blob), ampliados `operationsStore.ts`, `AdminGhostUsersView.vue` (4 pestañas con navegación por teclado + descarga única de credenciales) y `AdminStructureView.vue` (sección Importar Unidades CSV con switch *Actualizar existentes* y aviso de flag de complementos).
+  - [x] **Sub-tarea 29.3 (Certificación QA 11X Hito 29 `Rule Zero`):** Certificados backend (`578` Pytest `99.31%`, Radon Grado A en `44` archivos, Mutmut `83.17%` MSI en los `3` módulos CSV, `116/116` Karate API BDD), frontend (`49/49` `.vue` `0` huérfanos, `74/74` suites / `313/313` Vitest `98.65%` Stmts / `95.24%` Branch, Stryker `97.95%` MSI en `operationsStore.ts` + `csvExport.ts`, `336/336` Playwright E2E + Axe WCAG 2.1 AA, Lighthouse CI `6/6` y `60/60` Karate UI BDD), 3 grafos AST Graphify y compuerta `10/10`.
 
 ## ⏳ Hito 30: Mi Cuenta (`/mi-cuenta`), Seguridad 2FA TOTP (`SEC-16`), Timeout Dual y Cierre `v1.3.0`
 - **Plan de Ingeniería:** `v1.3.0` (Ola 3 — Autogestión de Cuenta, 2FA AES-256-GCM, Inactividad y Release `v1.3.0`)

@@ -988,6 +988,73 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         },
         {"condominio_id": "x"},
     ),
+    "UsuarioDirectoCreateRequest": (
+        {
+            "nombre": "Ana Vecina",
+            "cedula": "V-12345678",
+            "correo": "ana.directa@example.com",
+            "telefono": "+584141234567",
+            "rol": "PROPIETARIO",
+            "unidad_id": 1,
+            "tipo_ocupante": "PROPIETARIO",
+            "puede_votar_asamblea": True,
+            "password_temporal": "ClaveSeguraTemp123!",
+        },
+        {
+            "nombre": "A",
+            "cedula": "V-1",
+            "correo": "bad",
+            "telefono": "1",
+            "rol": "ADMINISTRADOR",
+        },
+    ),
+    "UsuarioDirectoCreateResponse": (
+        {
+            "id": 10,
+            "nombre": "Ana Vecina",
+            "cedula": "V-12345678",
+            "correo": "ana.directa@example.com",
+            "telefono": "+584141234567",
+            "es_activo": True,
+            "rol": "PROPIETARIO",
+            "debe_cambiar_password": True,
+            "unidad_activa_id": 1,
+            "password_temporal_generada": "ClaveTemp123!",
+        },
+        {"id": "bad"},
+    ),
+    "ResultadoFilaUsuarioCsv": (
+        {
+            "fila": 2,
+            "identificador": "ana@example.com",
+            "estado": "CREADO",
+            "detalle": "OK",
+            "usuario_id": 10,
+            "password_temporal_generada": "ClaveTemp123!",
+        },
+        {"fila": 2, "identificador": "a", "estado": "OTRO", "detalle": "x"},
+    ),
+    "ImportacionUsuariosCsvResponse": (
+        {"total_filas": 1, "creados": 1, "errores": 0, "resultados": []},
+        {"total_filas": "bad"},
+    ),
+    "ResultadoFilaUnidadCsv": (
+        {"fila": 2, "identificador": "A-101", "estado": "CREADO", "detalle": "OK"},
+        {"fila": 2, "identificador": "A-101", "estado": "INVALIDO", "detalle": "x"},
+    ),
+    "ImportacionUnidadesCsvResponse": (
+        {
+            "total_filas": 1,
+            "creados": 1,
+            "actualizados": 0,
+            "omitidos": 0,
+            "errores": 0,
+            "estacionamientos_creados": 2,
+            "maleteros_creados": 1,
+            "resultados": [],
+        },
+        {"total_filas": "bad"},
+    ),
 }
 
 

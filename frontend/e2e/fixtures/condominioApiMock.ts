@@ -1865,6 +1865,36 @@ function handleStructureRoute(
   if (path === '/api/estructura/unidades' && method === 'GET') {
     return listUnitsByRole(state);
   }
+  if (path === '/api/estructura/unidades/plantilla-csv' && method === 'GET') {
+    return withRoles(state, ROLES_DIRECTIVA, () => ({
+      status: 200,
+      contentType: 'text/csv; charset=utf-8',
+      rawTextBody:
+        'estructura_nombre,estructura_tipo,identificador,alicuota,cuota_fija_usd,estacionamiento_codigos,estacionamiento_ubicacion,estacionamiento_tipo,estacionamiento_alicuota,estacionamiento_tarifa_usd,maletero_codigo\nTorre Norte,TORRE,A-101,5.0000,45.00,E-01|E-02,Sotano 1,TECHADO,0.2500,5.00,M-01\n',
+      body: null,
+    }));
+  }
+  if (path === '/api/estructura/unidades/importar-csv' && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      jsonResp(200, {
+        total_filas: 1,
+        creados: 1,
+        actualizados: 0,
+        omitidos: 0,
+        errores: 0,
+        estacionamientos_creados: 1,
+        maleteros_creados: 1,
+        resultados: [
+          {
+            fila: 2,
+            identificador: 'CSV-101',
+            estado: 'CREADO',
+            detalle: 'Unidad creado en Torre CSV.',
+          },
+        ],
+      }),
+    );
+  }
   if (path === '/api/estructura/estructuras' && method === 'GET') {
     return withRoles(state, ROLES_DIRECTIVA, () => jsonResp(200, state.estructuras));
   }
@@ -1924,6 +1954,59 @@ function assignTemporalPassword(
   });
 }
 
+function handleHito29UsersRoute(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse | null {
+  if (path === '/api/usuarios' && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      jsonResp(201, {
+        id: ++state.nextId,
+        nombre: String(body.nombre ?? 'Usuario Directo'),
+        cedula: String(body.cedula ?? 'V-29998877'),
+        correo: String(body.correo ?? 'directo@condominio.test'),
+        telefono: String(body.telefono ?? '+584141112233'),
+        es_activo: true,
+        rol: String(body.rol ?? 'PROPIETARIO'),
+        debe_cambiar_password: true,
+        unidad_activa_id: body.unidad_id ? Number(body.unidad_id) : null,
+        password_temporal_generada: String(body.password_temporal ?? 'ClaveGen#2026A'),
+      }),
+    );
+  }
+  if (path === '/api/usuarios/plantilla-csv' && method === 'GET') {
+    return withRoles(state, ROLES_DIRECTIVA, () => ({
+      status: 200,
+      contentType: 'text/csv; charset=utf-8',
+      rawTextBody:
+        'nombre,cedula,correo,telefono,rol,unidad_identificador,tipo_ocupante,puede_votar_asamblea,password_temporal\nAna Propietaria,V-12345678,ana.propietaria@condominio.test,+584141234567,PROPIETARIO,A-101,PROPIETARIO,true,\n',
+      body: null,
+    }));
+  }
+  if (path === '/api/usuarios/importar-csv' && method === 'POST') {
+    return withRoles(state, ROLES_DIRECTIVA, () =>
+      jsonResp(200, {
+        total_filas: 1,
+        creados: 1,
+        errores: 0,
+        resultados: [
+          {
+            fila: 2,
+            identificador: 'csv.user@condominio.test',
+            estado: 'CREADO',
+            detalle: 'Usuario activado con rol PROPIETARIO.',
+            usuario_id: ++state.nextId,
+            password_temporal_generada: 'ClaveCsv#2026A',
+          },
+        ],
+      }),
+    );
+  }
+  return null;
+}
+
 function handleAdminRoute(
   method: string,
   path: string,
@@ -1933,6 +2016,8 @@ function handleAdminRoute(
 ): HttpMockResponse | null {
   const structureResp = handleStructureRoute(method, path, body, state, searchParams);
   if (structureResp) return structureResp;
+  const hito29Resp = handleHito29UsersRoute(method, path, body, state);
+  if (hito29Resp) return hito29Resp;
   if ((path === '/api/usuarios' || path === '/api/usuarios/activos') && method === 'GET') {
     return withRoles(state, ROLES_DIRECTIVA, () =>
       jsonResp(

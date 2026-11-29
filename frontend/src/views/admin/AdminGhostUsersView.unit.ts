@@ -148,6 +148,9 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
     const wrapper = mount(AdminGhostUsersView);
     await flushPromises();
 
+    await wrapper.find('#tab-usuarios-activos').trigger('click');
+    await flushPromises();
+
     const trigger109 = wrapper.find('#btn-temp-reset-109');
     expect(trigger109.attributes('data-testid')).toBe('btn-temp-reset-109');
     expect(trigger109.text()).toBe('Clave de acceso provisional');
@@ -172,5 +175,199 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
     await wrapper.find('#btn-confirm-temp-reset-104').trigger('click');
     await flushPromises();
     expect(wrapper.find('#temp-reset-error-banner').text()).toContain('Presidente');
+  });
+
+  it('soporta pestañas con teclado, alta directa de usuarios e importación masiva CSV con credenciales de un solo uso (Hito 29)', async () => {
+    const store = useOperationsStore();
+    vi.spyOn(store, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(store, 'fetchUsuariosActivos').mockResolvedValue([]);
+    store.data.unidades = [{ id: 10, identificador: 'A-101', estructura_id: 1 }];
+    const createSpy = vi.spyOn(store, 'crearUsuarioDirecto').mockResolvedValueOnce({
+      id: 301,
+      nombre: 'Carlos Directo',
+      cedula: 'V-30111222',
+      correo: 'carlos@condominio.test',
+      telefono: '+584141112233',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      debe_cambiar_password: true,
+      unidad_activa_id: 10,
+      password_temporal_generada: 'ClaveGen#2026A',
+    });
+    const tplSpy = vi
+      .spyOn(store, 'descargarPlantillaUsuariosCsv')
+      .mockResolvedValue('nombre,cedula\n');
+    const importSpy = vi.spyOn(store, 'importarUsuariosCsv').mockResolvedValueOnce({
+      total_filas: 2,
+      creados: 1,
+      errores: 1,
+      resultados: [
+        {
+          fila: 2,
+          identificador: 'ana@condominio.test',
+          estado: 'CREADO',
+          detalle: 'Usuario activado con rol PROPIETARIO.',
+          usuario_id: 302,
+          password_temporal_generada: 'TmpBatch#2026!',
+        },
+        {
+          fila: 3,
+          identificador: 'dup@condominio.test',
+          estado: 'ERROR',
+          detalle: 'Correo duplicado.',
+          usuario_id: null,
+          password_temporal_generada: null,
+        },
+      ],
+    });
+    const urlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:once');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const wrapper = mount(AdminGhostUsersView);
+    await flushPromises();
+
+    // Navegación por teclado entre las 4 pestañas
+    await wrapper.find('#tab-usuarios-pendientes').trigger('keydown', { key: 'ArrowRight' });
+    await flushPromises();
+    expect(wrapper.find('#panel-usuarios-crear').exists()).toBe(true);
+    await wrapper.find('#tab-usuarios-crear').trigger('keydown', { key: 'End' });
+    await flushPromises();
+    expect(wrapper.find('#panel-usuarios-activos').exists()).toBe(true);
+    expect(wrapper.find('#active-users-empty-state').exists()).toBe(true);
+    await wrapper.find('#tab-usuarios-activos').trigger('keydown', { key: 'ArrowLeft' });
+    await flushPromises();
+    expect(wrapper.find('#panel-usuarios-csv').exists()).toBe(true);
+    await wrapper.find('#tab-usuarios-csv').trigger('keydown', { key: 'Home' });
+    await flushPromises();
+    expect(wrapper.find('#panel-usuarios-pendientes').exists()).toBe(true);
+    await wrapper.find('#tab-usuarios-pendientes').trigger('keydown', { key: 'Enter' });
+
+    // Pestaña Crear Usuario: validaciones + alta directa + descarga única
+    await wrapper.find('#tab-usuarios-crear').trigger('click');
+    await flushPromises();
+
+    await wrapper.find('#form-crear-usuario-directo').trigger('submit.prevent');
+    expect(wrapper.find('#direct-user-error').text()).toContain('Complete nombre');
+
+    await wrapper.find('#input-direct-nombre').setValue('Carlos Directo');
+    await wrapper.find('#input-direct-cedula').setValue('V-30111222');
+    await wrapper.find('#input-direct-correo').setValue('carlos@condominio.test');
+    await wrapper.find('#input-direct-telefono').setValue('+584141112233');
+    await wrapper.find('#select-direct-rol').setValue('CONSERJE');
+    await wrapper.find('#select-direct-rol').setValue('INQUILINO');
+    await wrapper.find('#select-direct-rol').setValue('PROPIETARIO');
+    await wrapper.find('#select-direct-unidad').setValue('10');
+    await wrapper.find('#select-direct-ocupante').setValue('INQUILINO');
+    await wrapper.find('#select-direct-ocupante').setValue('PROPIETARIO');
+    await wrapper.find('#input-direct-password').setValue('corta');
+    await wrapper.find('#form-crear-usuario-directo').trigger('submit.prevent');
+    expect(wrapper.find('#direct-user-error').text()).toContain('entre 12 y 128');
+
+    await wrapper.find('#input-direct-password').setValue('ClaveManual#2026');
+    await wrapper.find('#form-crear-usuario-directo').trigger('submit.prevent');
+    await flushPromises();
+    expect(createSpy).toHaveBeenCalledOnce();
+    expect(wrapper.find('#direct-user-password-code').text()).toBe('ClaveGen#2026A');
+
+    await wrapper.find('#btn-download-direct-credencial').trigger('click');
+    expect(urlSpy).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(wrapper.find('#direct-user-password-banner').exists()).toBe(false);
+
+    // Error al crear usuario directo (con errorMessage y con fallback vacío)
+    createSpy.mockRejectedValueOnce(new Error('409'));
+    store.errorMessage = 'Correo duplicado';
+    await wrapper.find('#input-direct-nombre').setValue('Duplicado');
+    await wrapper.find('#input-direct-cedula').setValue('V-30111222');
+    await wrapper.find('#input-direct-correo').setValue('carlos@condominio.test');
+    await wrapper.find('#input-direct-telefono').setValue('+584141112233');
+    await wrapper.find('#select-direct-unidad').setValue('10');
+    await wrapper.find('#select-direct-ocupante').setValue('INQUILINO');
+    await wrapper.find('#form-crear-usuario-directo').trigger('submit.prevent');
+    await flushPromises();
+    expect(wrapper.find('#direct-user-error').text()).toContain('Correo duplicado');
+
+    createSpy.mockRejectedValueOnce(new Error('500'));
+    store.errorMessage = null;
+    await wrapper.find('#form-crear-usuario-directo').trigger('submit.prevent');
+    await flushPromises();
+    expect(wrapper.find('#direct-user-error').text()).toContain('No se pudo crear el usuario');
+
+    // Pestaña Importar CSV: plantilla + tamaño > 2MB + vacío + preview + import + descarga única
+    await wrapper.find('#tab-usuarios-csv').trigger('click');
+    await flushPromises();
+
+    await wrapper.find('#btn-download-usuarios-plantilla').trigger('click');
+    await flushPromises();
+    expect(tplSpy).toHaveBeenCalledOnce();
+
+    tplSpy.mockRejectedValueOnce(new Error('tpl err'));
+    store.errorMessage = 'Error plantilla';
+    await wrapper.find('#btn-download-usuarios-plantilla').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-error').text()).toContain('Error plantilla');
+
+    tplSpy.mockRejectedValueOnce(new Error('tpl err 2'));
+    store.errorMessage = null;
+    await wrapper.find('#btn-download-usuarios-plantilla').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-error').text()).toContain('No se pudo descargar');
+
+    const fileInput = wrapper.find('#input-csv-usuarios').element as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', { value: [], configurable: true });
+    await wrapper.find('#input-csv-usuarios').trigger('change');
+    await flushPromises();
+
+    const oversized = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'grande.csv', {
+      type: 'text/csv',
+    });
+    Object.defineProperty(fileInput, 'files', { value: [oversized], configurable: true });
+    await wrapper.find('#input-csv-usuarios').trigger('change');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-error').text()).toContain('2 MB');
+
+    const validCsv = new File(
+      [
+        'nombre,cedula,correo,telefono,rol\nAna,V-1,ana@condominio.test,+584141112233,PROPIETARIO\n',
+      ],
+      'usuarios.csv',
+      { type: 'text/csv' },
+    );
+    Object.defineProperty(validCsv, 'text', {
+      value: async () =>
+        'nombre,cedula,correo,telefono,rol\nAna,V-1,ana@condominio.test,+584141112233,PROPIETARIO\n',
+    });
+    Object.defineProperty(fileInput, 'files', { value: [validCsv], configurable: true });
+    await wrapper.find('#input-csv-usuarios').trigger('change');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-preview').text()).toContain('ana@condominio.test');
+
+    await wrapper.find('#btn-submit-csv-usuarios').trigger('click');
+    await flushPromises();
+    expect(importSpy).toHaveBeenCalledOnce();
+    expect(wrapper.find('#csv-usuarios-results').text()).toContain('CREADO');
+    expect(wrapper.find('#csv-usuarios-results').text()).toContain('ERROR');
+    expect(wrapper.find('#btn-download-credenciales-csv').exists()).toBe(true);
+
+    await wrapper.find('#btn-download-credenciales-csv').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#btn-download-credenciales-csv').exists()).toBe(false);
+
+    importSpy.mockRejectedValueOnce(new Error('err import'));
+    store.errorMessage = 'Error CSV';
+    await wrapper.find('#btn-submit-csv-usuarios').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-error').text()).toContain('Error CSV');
+
+    importSpy.mockRejectedValueOnce(new Error('err import 2'));
+    store.errorMessage = null;
+    await wrapper.find('#btn-submit-csv-usuarios').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#csv-usuarios-error').text()).toContain('No se pudo procesar');
+
+    wrapper.unmount();
   });
 });

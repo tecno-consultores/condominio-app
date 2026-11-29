@@ -1,7 +1,7 @@
 # Mapa de Vistas (GUI) y Rutas API
 **Proyecto:** Condominio App
-**Versión:** 1.2.0+ (Fase 10 — Hito 28: Feature Flags, Estructura Unificada, Mapa Leaflet/OSM y Pie Global)
-**Inventario Verificado:** `27` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `85` endpoints HTTP REST (`84` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `12` routers FastAPI
+**Versión:** 1.2.0+ (Fase 10 — Hitos 28 y 29: Feature Flags, Mapa Leaflet/OSM, Pie Global, Alta Directa y Carga Masiva CSV)
+**Inventario Verificado:** `27` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `90` endpoints HTTP REST (`89` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `12` routers FastAPI
 
 Este documento integra la navegación del Frontend (Vue 3), el diseño de la Interfaz Gráfica (UI/UX) y los Endpoints del Backend (FastAPI) requeridos para cada pantalla.
 
@@ -103,18 +103,21 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 ### 🖥️ Vistas: Estructura, Usuarios y Junta
 * **Ruta Vue:** `/admin/estructura`, `/admin/usuarios` (alias `/admin/usuarios-pendientes`), `/admin/junta`
 * **Diseño GUI:**
-  * **Constructor:** Formulario para añadir Edificio/Torre/Bloque/Manzana/Calle y autogenerar identificadores (Ej. `A-42` o `42`), editar alícuota (%) y cuota fija diferenciada por unidad, y gestionar puestos de estacionamiento y maleteros vinculados a cada inmueble.
-  * **Bandeja de Usuarios:** Tarjetas de Usuarios Fantasma pendientes con asignación de unidad/rol, listado de usuarios activos y asignación de contraseñas temporales con cambio obligatorio (`POST /api/usuarios/{id}/reset-password-temporal`).
-  * **Composición de Junta:** Asignación de cargos (`PRESIDENTE`, `VICEPRESIDENTE`, `TESORERO`, `SECRETARIO`, `VOCERO`) exclusiva de `PRESIDENTE`.
+  * **Constructor:** Formulario unificado de `4` tipos (`TORRE` *"Torre / Edificio"*, `BLOQUE`, `MANZANA`, `CALLE`), coordenadas GPS opcionales con mapa interactivo **Leaflet + OpenStreetMap**, edición de alícuota (%) y cuota fija por unidad, gestión de puestos de estacionamiento/maleteros y sección **Importar Unidades CSV** (switch *"Actualizar existentes"*, descarga de plantilla, vista previa y resultados por fila con `SAVEPOINT`).
+  * **Bandeja de Usuarios:** `4` pestañas accesibles (*Pendientes*, *Crear Usuario*, *Importar CSV*, *Usuarios Activos*): aprobación de Usuarios Fantasma, alta directa activa con contraseña temporal autogenerada (`>= 12` chars) o manual + descarga única CSV, carga masiva CSV (`<= 2 MB`, máx. `500` filas, `SAVEPOINT` fila por fila, Anti-CSV-Injection) y asignación de contraseñas temporales con cambio obligatorio (`POST /api/usuarios/{id}/reset-password-temporal`).
+  * **Composición de Junta:** Asignación de cargos (`PRESIDENTE`, `VICEPRESIDENTE`, `TESORERO`, `SECRETARIO`, `VOCERO`) exclusiva de `ADMINISTRADOR` y `PRESIDENTE`.
 * **Endpoints FastAPI:**
-  * `GET /api/estructura/unidades`: Lista las unidades con DTO dual: `UnidadResponse` completo (`alicuota`, `cuota_fija_usd`, `credito_disponible_usd`, estacionamientos/maleteros) exclusivo para roles de Junta/Cobranza (`PRESIDENTE`, `VICEPRESIDENTE`, `TESORERO`, `SECRETARIO`, `VOCERO`), y `UnidadPublicaResponse` (`id`, `identificador`, `estructura_id`) para residentes, Usuarios Fantasma y anónimos.
-  * `POST /api/estructura/generar`: Crea sectores y unidades con su identificador.
+  * `GET /api/estructura/unidades`: Lista las unidades con DTO dual: `UnidadResponse` completo (`alicuota`, `cuota_fija_usd`, `credito_disponible_usd`, estacionamientos/maleteros) exclusivo para roles de Junta/Cobranza (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`, `TESORERO`, `SECRETARIO`, `VOCERO`), y `UnidadPublicaResponse` (`id`, `identificador`, `estructura_id`) para residentes, Usuarios Fantasma y anónimos.
+  * `POST /api/estructura/generar`: Crea sectores (`TORRE`/`BLOQUE`/`MANZANA`/`CALLE`, alias `EDIFICIO -> TORRE`), coordenadas GPS opcionales y unidades con su identificador.
+  * `GET /api/estructura/estructuras` y `PUT /api/estructura/{estructura_id}/coordenadas`: Listan estructuras físicas y actualizan pareja GPS `(latitud, longitud)` (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`).
+  * `GET /api/estructura/unidades/plantilla-csv` y `POST /api/estructura/unidades/importar-csv?actualizar_existentes=false`: Descarga de plantilla y carga masiva CSV de unidades/estructuras/estacionamientos (`|`) y maleteros con `SAVEPOINT` y `Decimal` (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`).
   * `GET /api/estructura/complementos`: Lista puestos de estacionamiento y maleteros (global para Junta; filtrado por unidad propia para residentes).
-  * `POST /api/estructura/estacionamientos`, `PUT /api/estructura/estacionamientos/{puesto_id}`, `DELETE /api/estructura/estacionamientos/{puesto_id}`: CRUD de puestos de estacionamiento (`PRESIDENTE`, `VICEPRESIDENTE`).
-  * `POST /api/estructura/maleteros`, `PUT /api/estructura/maleteros/{maletero_id}`, `DELETE /api/estructura/maleteros/{maletero_id}`: CRUD de maleteros (`PRESIDENTE`, `VICEPRESIDENTE`).
+  * `POST /api/estructura/estacionamientos`, `PUT /api/estructura/estacionamientos/{puesto_id}`, `DELETE /api/estructura/estacionamientos/{puesto_id}`: CRUD de puestos de estacionamiento (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`).
+  * `POST /api/estructura/maleteros`, `PUT /api/estructura/maleteros/{maletero_id}`, `DELETE /api/estructura/maleteros/{maletero_id}`: CRUD de maleteros (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`).
   * `GET /api/usuarios/pendientes` y `GET /api/usuarios/activos`: Listan "Fantasmas" pendientes y usuarios activos del condominio.
+  * `POST /api/usuarios`, `GET /api/usuarios/plantilla-csv` y `POST /api/usuarios/importar-csv`: Alta directa activa (`debe_cambiar_password=True`, unidad opcional, `CONSERJE` activo sin unidad, bloquea `ADMINISTRADOR` y escalación `VICEPRESIDENTE -> PRESIDENTE`), descarga de plantilla y carga masiva CSV (`<= 2 MB`, `500` filas, `SAVEPOINT`, Anti-CSV-Injection y correo SMTP opcional).
   * `PUT /api/usuarios/{id}/asignar`: Asigna unidad, rol y activa al usuario.
-  * `POST /api/usuarios/{usuario_id}/reset-password-temporal`: Asigna clave temporal, activa `debe_cambiar_password` y revoca sesiones previas (`PRESIDENTE`, `VICEPRESIDENTE`, impidiendo a `VICEPRESIDENTE` resetear al `PRESIDENTE`).
+  * `POST /api/usuarios/{usuario_id}/reset-password-temporal`: Asigna clave temporal, activa `debe_cambiar_password` y revoca sesiones previas (`ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`, impidiendo a `VICEPRESIDENTE` resetear al `PRESIDENTE`).
   * `PUT /api/junta/cargos`: Actualiza la composición de la junta.
 
 ---
@@ -255,7 +258,7 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 26 | `/admin/diagnostico` | `admin-diagnostico` | — | Exclusivo `ADMINISTRADOR` |
 | 27 | `/:pathMatch(.*)*` | `not-found` | — | Comodín 404 (`publicNotFound: true`) |
 
-### 13.2. Catálogo Completo de `85` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
+### 13.2. Catálogo Completo de `90` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
 
 | # | Método | Ruta | Origen | RBAC / Idempotencia |
 | :---: | :---: | :--- | :--- | :--- |
@@ -344,4 +347,9 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 83 | `PUT` | `/api/sistema/configuracion/funciones` | `configuracion.py` | Exclusivo `ADMINISTRADOR` + `Idempotency-Key`; actualiza flags/políticas, invalida KeyDB y emite WS `CONFIGURACION_ACTUALIZADA` |
 | 84 | `GET` | `/api/estructura/estructuras` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`; lista estructuras físicas (`TORRE`/`BLOQUE`/`MANZANA`/`CALLE`) con `latitud`/`longitud` y conteo de unidades |
 | 85 | `PUT` | `/api/estructura/{estructura_id}/coordenadas` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key`; actualiza o limpia pareja GPS `(latitud, longitud)` |
-| 86 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub, incl. `CONFIGURACION_ACTUALIZADA`) |
+| 86 | `POST` | `/api/usuarios` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key`; alta directa activa (`debe_cambiar_password=True`, unidad opcional, `CONSERJE` sin unidad) |
+| 87 | `GET` | `/api/usuarios/plantilla-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`; descarga plantilla CSV oficial de usuarios |
+| 88 | `POST` | `/api/usuarios/importar-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key` (`hash_body=False`); carga masiva `<= 2 MB` / `500` filas con `SAVEPOINT` y Anti-CSV-Injection |
+| 89 | `GET` | `/api/estructura/unidades/plantilla-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`; descarga plantilla CSV oficial de unidades y complementos |
+| 90 | `POST` | `/api/estructura/unidades/importar-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key` (`hash_body=False`); carga masiva `<= 2 MB` / `1.000` filas (`?actualizar_existentes=false\|true`, `E-01\|E-02`, `Decimal`) |
+| 91 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub, incl. `CONFIGURACION_ACTUALIZADA`) |

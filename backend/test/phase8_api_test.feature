@@ -5122,3 +5122,105 @@ Feature: Validación BDD de Caja Negra Fase 8 — PropTech v1.2.0 (Hitos 24, 25 
     And request { nombre: "#('Bad GPS ' + uidBad)", tipo: 'BLOQUE', identificadores: ["#('B28-' + uidBad)"], latitud: '10.480600' }
     When method post
     Then status 422
+
+  # ==============================================================================
+  # HITO 29: Alta Directa de Usuarios e Importación Masiva CSV (SAVEPOINT)
+  # ==============================================================================
+
+  @tier1 @hito29
+  Scenario: 82. ADMINISTRADOR crea usuario directo (CONSERJE), descarga plantillas y ejecuta carga masiva CSV de unidades y usuarios
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def adminCsrf = response.csrf_token
+
+    Given path '/api/usuarios/plantilla-csv'
+    When method get
+    Then status 200
+    And match response contains 'nombre,cedula,correo,telefono,rol'
+
+    Given path '/api/estructura/unidades/plantilla-csv'
+    When method get
+    Then status 200
+    And match response contains 'estacionamiento_codigos'
+
+    * def uid29 = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    Given path '/api/usuarios'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h29-direct-' + java.util.UUID.randomUUID()
+    And request
+      """
+      {
+        "nombre": "#('Conserje Directo ' + uid29)",
+        "cedula": "#('V-29' + uid29)",
+        "correo": "#('conserje.' + uid29 + '@condominio.test')",
+        "telefono": "+584142900001",
+        "rol": "CONSERJE"
+      }
+      """
+    When method post
+    Then status 201
+    And match response.es_activo == true
+    And match response.debe_cambiar_password == true
+    And match response.password_temporal_generada == '#string'
+
+    * def unitCode = 'H29-' + uid29
+    * def park1 = 'E29A-' + uid29
+    * def park2 = 'E29B-' + uid29
+    * def mal1 = 'M29-' + uid29
+    * def csvUnits = 'estructura_nombre,estructura_tipo,identificador,alicuota,cuota_fija_usd,estacionamiento_codigos,estacionamiento_ubicacion,estacionamiento_tipo,estacionamiento_alicuota,estacionamiento_tarifa_usd,maletero_codigo\nTorre CSV ' + uid29 + ',EDIFICIO,' + unitCode + ',4.0000,30.00,' + park1 + '|' + park2 + ',Sotano 1,TECHADO,0.2500,5.00,' + mal1 + '\nTorre Mala,TIPO_INVALIDO,BAD-' + uid29 + ',4.0000,,,,,,,\n'
+
+    Given path '/api/estructura/unidades/importar-csv'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h29-csv-u-' + java.util.UUID.randomUUID()
+    And header Content-Type = 'text/csv'
+    And request csvUnits
+    When method post
+    Then status 200
+    And match response.total_filas == 2
+    And match response.creados == 1
+    And match response.errores == 1
+    And match response.estacionamientos_creados == 2
+    And match response.maleteros_creados == 1
+
+    * def csvUsers = 'nombre,cedula,correo,telefono,rol,unidad_identificador,tipo_ocupante,puede_votar_asamblea,password_temporal\nVecino CSV ' + uid29 + ',V-99' + uid29 + ',vecino.' + uid29 + '@condominio.test,+584142900002,PROPIETARIO,' + unitCode + ',PROPIETARIO,true,\nInvalido,V-00' + uid29 + ',bad.' + uid29 + '@condominio.test,+584142900003,ADMINISTRADOR,,,,\n'
+
+    Given path '/api/usuarios/importar-csv'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h29-csv-usr-' + java.util.UUID.randomUUID()
+    And header Content-Type = 'text/csv'
+    And request csvUsers
+    When method post
+    Then status 200
+    And match response.total_filas == 2
+    And match response.creados == 1
+    And match response.errores == 1
+    And match response.resultados[0].estado == 'CREADO'
+    And match response.resultados[1].estado == 'ERROR'
+
+  @tier2 @hito29
+  Scenario: 83. Usuario Fantasma/residente sin permisos recibe 403 en alta directa y carga CSV
+    * def uidDeny = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    Given path '/api/auth/register'
+    And header Idempotency-Key = 'h29-reg-' + java.util.UUID.randomUUID()
+    And request { nombre: 'Residente H29', cedula: "#('V-88' + uidDeny)", correo: "#('res29.' + uidDeny + '@condominio.test')", telefono: '+584148800001', password: 'ClaveSeguraRes123!', unidad_solicitada_id: 1, tipo_ocupante_solicitado: 'PROPIETARIO' }
+    When method post
+    Then status 201
+
+    Given path '/api/auth/login'
+    And request { correo: "#('res29.' + uidDeny + '@condominio.test')", password: 'ClaveSeguraRes123!' }
+    When method post
+    Then status 200
+    * def resCsrf = response.csrf_token
+
+    Given path '/api/usuarios/plantilla-csv'
+    When method get
+    Then status 403
+
+    Given path '/api/usuarios'
+    And header X-CSRF-Token = resCsrf
+    And header Idempotency-Key = 'h29-deny-' + java.util.UUID.randomUUID()
+    And request { nombre: 'No Permitido', cedula: 'V-77112233', correo: 'noperm@condominio.test', telefono: '+584147711223', rol: 'CONSERJE' }
+    When method post
+    Then status 403

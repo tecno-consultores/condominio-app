@@ -4,7 +4,7 @@ import logging
 from decimal import Decimal
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +21,7 @@ from src.complementos_service import (
     listar_complementos_para_usuario,
     resolver_condominio_id,
 )
-from src.configuracion_service import exigir_funcion_activa
+from src.configuracion_service import exigir_funcion_activa, obtener_configuracion_condominio
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -30,6 +30,14 @@ from src.dependencies import (
     get_optional_active_user,
     verificar_roles,
     verificar_usuario_activo,
+)
+from src.importacion_csv_service import (
+    PLANTILLA_UNIDADES_CSV,
+    PLANTILLA_USUARIOS_CSV,
+    crear_usuario_directo,
+    extraer_bytes_csv_request,
+    importar_unidades_csv,
+    importar_usuarios_csv,
 )
 from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
 from src.redis_client import (
@@ -46,6 +54,8 @@ from src.schemas import (
     EstructuraGenerarRequest,
     EstructuraGenerarResponse,
     EstructuraResumenResponse,
+    ImportacionUnidadesCsvResponse,
+    ImportacionUsuariosCsvResponse,
     JuntaCargoRequest,
     MaleteroCreate,
     MaleteroResponse,
@@ -58,6 +68,8 @@ from src.schemas import (
     UnidadPublicaResponse,
     UnidadResponse,
     UsuarioAsignarRequest,
+    UsuarioDirectoCreateRequest,
+    UsuarioDirectoCreateResponse,
     UsuarioResponse,
 )
 from src.security import get_password_hash_async
@@ -694,3 +706,163 @@ async def eliminar_maletero(
         id=maletero_id,
         mensaje="Maletero eliminado correctamente.",
     )
+
+
+_CSV_UPLOAD_OPENAPI_EXTRA: dict[str, object] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "text/csv": {"schema": {"type": "string", "format": "binary"}},
+            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "properties": {"archivo": {"type": "string", "format": "binary"}},
+                }
+            },
+        },
+    }
+}
+
+
+@router.post(
+    "/usuarios",
+    response_model=UsuarioDirectoCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(exigir_idempotencia("crear_usuario_directo", roles=_ROLES_DIRECTIVA))],
+    responses={
+        400: {"description": "Datos o regla LPH inválida"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes o escalación jerárquica prohibida"},
+        404: {"description": "Unidad no encontrada"},
+        409: {"description": "Correo/cédula duplicado o Idempotency-Key repetida"},
+    },
+)
+async def crear_usuario_directamente(
+    datos: UsuarioDirectoCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> UsuarioDirectoCreateResponse:
+    """Crea un usuario activo con contraseña temporal obligatoria y contrato de unidad opcional."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    creado = await crear_usuario_directo(db, redis_conn, usuario_actual, datos)
+    logger.info("Alta directa de usuario id=%s rol=%s por usuario_id=%s", creado.id, creado.rol, usuario_actual.id)
+    return creado
+
+
+@router.get(
+    "/usuarios/plantilla-csv",
+    responses={
+        200: {"content": {"text/csv": {}}, "description": "Plantilla CSV descargable de usuarios"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+    },
+)
+async def descargar_plantilla_usuarios_csv(
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> Response:
+    """Descarga la plantilla CSV oficial para importación masiva de usuarios."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    return Response(
+        content=PLANTILLA_USUARIOS_CSV.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="plantilla_usuarios.csv"'},
+    )
+
+
+@router.post(
+    "/usuarios/importar-csv",
+    response_model=ImportacionUsuariosCsvResponse,
+    dependencies=[Depends(exigir_idempotencia("importar_usuarios_csv", roles=_ROLES_DIRECTIVA, hash_body=False))],
+    openapi_extra=_CSV_UPLOAD_OPENAPI_EXTRA,
+    responses={
+        400: {"description": "CSV vacío o codificación UTF-8 inválida"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        409: {"description": "Idempotency-Key repetida"},
+        413: {"description": "El archivo CSV excede el máximo de 2 MB"},
+        422: {"description": "Columnas faltantes o límite de 500 filas superado"},
+    },
+)
+async def importar_usuarios_masivo_csv(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> ImportacionUsuariosCsvResponse:
+    """Importa usuarios masivamente desde CSV (<= 2 MB, máx. 500 filas) usando SAVEPOINT por fila."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    raw_bytes = await extraer_bytes_csv_request(request)
+    resumen = await importar_usuarios_csv(db, redis_conn, usuario_actual, raw_bytes)
+    logger.info(
+        "Importación CSV usuarios completada por usuario_id=%s: creados=%s errores=%s",
+        usuario_actual.id,
+        resumen.creados,
+        resumen.errores,
+    )
+    return resumen
+
+
+@router.get(
+    "/estructura/unidades/plantilla-csv",
+    responses={
+        200: {"content": {"text/csv": {}}, "description": "Plantilla CSV descargable de unidades y complementos"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+    },
+)
+async def descargar_plantilla_unidades_csv(
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> Response:
+    """Descarga la plantilla CSV oficial para carga masiva de unidades, estacionamientos y maleteros."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    return Response(
+        content=PLANTILLA_UNIDADES_CSV.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="plantilla_unidades.csv"'},
+    )
+
+
+@router.post(
+    "/estructura/unidades/importar-csv",
+    response_model=ImportacionUnidadesCsvResponse,
+    dependencies=[Depends(exigir_idempotencia("importar_unidades_csv", roles=_ROLES_DIRECTIVA, hash_body=False))],
+    openapi_extra=_CSV_UPLOAD_OPENAPI_EXTRA,
+    responses={
+        400: {"description": "CSV vacío o codificación UTF-8 inválida"},
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        409: {"description": "Idempotency-Key repetida"},
+        413: {"description": "El archivo CSV excede el máximo de 2 MB"},
+        422: {"description": "Columnas faltantes o límite de 1000 filas superado"},
+    },
+)
+async def importar_unidades_masivo_csv(
+    request: Request,
+    actualizar_existentes: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> ImportacionUnidadesCsvResponse:
+    """Importa unidades, estructuras, estacionamientos (|) y maleteros desde CSV con SAVEPOINT por fila."""
+    verificar_roles(usuario_actual, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario_actual)
+    config = await obtener_configuracion_condominio(db, redis_conn, condo_id)
+    raw_bytes = await extraer_bytes_csv_request(request)
+    resumen = await importar_unidades_csv(
+        db,
+        usuario_actual,
+        raw_bytes,
+        actualizar_existentes=actualizar_existentes,
+        complementos_activos=bool(config.funciones.complementos_estacionamiento_maletero),
+    )
+    logger.info(
+        "Importación CSV unidades por usuario_id=%s: creados=%s actualizados=%s omitidos=%s errores=%s",
+        usuario_actual.id,
+        resumen.creados,
+        resumen.actualizados,
+        resumen.omitidos,
+        resumen.errores,
+    )
+    return resumen

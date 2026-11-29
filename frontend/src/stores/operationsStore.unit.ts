@@ -1074,20 +1074,49 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
     const putSpy = vi.spyOn(apiClient, 'put');
     const delSpy = vi.spyOn(apiClient, 'delete');
 
-    const activeUser = buildUsuario({ id: 109, es_activo: true, rol: 'INQUILINO' });
-    getSpy.mockResolvedValueOnce([activeUser]);
-    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser]);
-    expect(getSpy).toHaveBeenLastCalledWith('/api/usuarios/activos');
+    store.resetState();
+    expect(store.data.puestosEstacionamiento).toEqual([]);
+    expect(store.data.maleteros).toEqual([]);
 
-    getSpy.mockRejectedValueOnce(new Error('Err activos'));
-    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser]);
-    expect(store.isStale).toBe(true);
-
-    postSpy.mockResolvedValueOnce({
-      usuario_id: 109,
-      debe_cambiar_password: true,
-      mensaje: 'Temporal asignada',
+    const activeUser = buildUsuario({
+      id: 109,
+      es_activo: true,
+      rol: 'INQUILINO',
+      debe_cambiar_password: false,
     });
+    const otherUser = buildUsuario({
+      id: 110,
+      es_activo: true,
+      rol: 'PROPIETARIO',
+      debe_cambiar_password: false,
+    });
+
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err activos vacio')));
+    await expect(store.fetchUsuariosActivos()).resolves.toEqual([]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudieron cargar los usuarios activos.');
+
+    store.isStale = true;
+    getSpy.mockImplementationOnce(resolveCheckingLoading(store, [activeUser, otherUser]));
+    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser, otherUser]);
+    expect(getSpy).toHaveBeenLastCalledWith('/api/usuarios/activos');
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
+
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err activos')));
+    await expect(store.fetchUsuariosActivos()).resolves.toEqual([activeUser, otherUser]);
+    expect(store.isStale).toBe(true);
+    expect(store.isLoading).toBe(false);
+
+    store.isStale = true;
+    postSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, {
+        usuario_id: 109,
+        debe_cambiar_password: true,
+        mensaje: 'Temporal asignada',
+      }),
+    );
     await store.resetPasswordTemporal(109, 'ClaveTemporal123!', 'idemp-tmp-1');
     expect(postSpy).toHaveBeenLastCalledWith(
       '/api/usuarios/109/reset-password-temporal',
@@ -1095,9 +1124,14 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
       { idempotencyKey: 'idemp-tmp-1' },
     );
     expect(store.data.usuariosActivos[0]?.debe_cambiar_password).toBe(true);
+    expect(store.data.usuariosActivos[1]?.debe_cambiar_password).toBe(false);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    postSpy.mockRejectedValueOnce(new Error('403 VP'));
+    postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('403 VP')));
     await expect(store.resetPasswordTemporal(104, 'ClaveTemporal123!')).rejects.toThrow('403 VP');
+    expect(store.errorMessage).toBe('No se pudo asignar la contraseña temporal al usuario.');
+    expect(store.isLoading).toBe(false);
 
     const parking = {
       id: 1,
@@ -1123,18 +1157,43 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
       activo: true,
     };
 
-    getSpy.mockResolvedValueOnce({ puestos_estacionamiento: [parking], maleteros: [storage] });
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err comp vacio')));
+    const emptyComp = await store.fetchComplementos();
+    expect(getSpy).toHaveBeenLastCalledWith('/api/estructura/complementos');
+    expect(emptyComp).toEqual({ puestos_estacionamiento: [], maleteros: [] });
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudieron cargar los estacionamientos y maleteros.');
+
+    store.data.maleteros = [storage];
+    getSpy.mockRejectedValueOnce(new Error('Err comp solo maletero'));
+    await store.fetchComplementos();
+    expect(store.isStale).toBe(true);
+
+    store.data.maleteros = [];
+    store.isStale = true;
+    getSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { puestos_estacionamiento: [parking], maleteros: [storage] }),
+    );
     await store.fetchComplementos(1);
     expect(getSpy).toHaveBeenLastCalledWith('/api/estructura/complementos?unidad_id=1');
     expect(store.data.puestosEstacionamiento).toEqual([parking]);
     expect(store.data.maleteros).toEqual([storage]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    getSpy.mockRejectedValueOnce(new Error('Err comp'));
+    store.data.maleteros = [];
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err comp')));
     const fallbackComp = await store.fetchComplementos();
     expect(fallbackComp.puestos_estacionamiento).toHaveLength(1);
     expect(store.isStale).toBe(true);
+    expect(store.isLoading).toBe(false);
+    store.data.maleteros = [storage];
 
-    postSpy.mockResolvedValueOnce({ ...parking, id: 3, codigo: 'E-2' });
+    store.isStale = true;
+    postSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { ...parking, id: 3, codigo: 'E-2' }),
+    );
     await store.crearPuestoEstacionamiento(
       { codigo: 'E-2', ubicacion: 'Sótano 2' },
       'idemp-park-create',
@@ -1144,64 +1203,121 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
       { codigo: 'E-2', ubicacion: 'Sótano 2' },
       { idempotencyKey: 'idemp-park-create' },
     );
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    putSpy.mockResolvedValueOnce({ ...parking, tarifa_fija_usd: '12.00' });
+    store.isStale = true;
+    putSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { ...parking, tarifa_fija_usd: '12.00' }),
+    );
     await store.actualizarPuestoEstacionamiento(1, { tarifa_fija_usd: '12.00' }, 'idemp-park-upd');
     expect(putSpy).toHaveBeenLastCalledWith(
       '/api/estructura/estacionamientos/1',
       { tarifa_fija_usd: '12.00' },
       { idempotencyKey: 'idemp-park-upd' },
     );
+    expect(store.data.puestosEstacionamiento.find((p) => p.id === 1)?.tarifa_fija_usd).toBe(
+      '12.00',
+    );
+    expect(store.data.puestosEstacionamiento.find((p) => p.id === 3)?.tarifa_fija_usd).toBe(
+      '10.00',
+    );
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    delSpy.mockResolvedValueOnce({ deleted: true, id: 1, mensaje: 'Ok' });
+    store.isStale = true;
+    delSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { deleted: true, id: 1, mensaje: 'Ok' }),
+    );
     await store.eliminarPuestoEstacionamiento(1);
     expect(delSpy).toHaveBeenLastCalledWith('/api/estructura/estacionamientos/1');
     expect(store.data.puestosEstacionamiento.map((p) => p.id)).toEqual([3]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    postSpy.mockRejectedValueOnce(new Error('Err park'));
+    postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err park')));
     await expect(
       store.crearPuestoEstacionamiento({ codigo: 'E-X', ubicacion: 'X' }),
     ).rejects.toThrow();
-    putSpy.mockRejectedValueOnce(new Error('Err park upd'));
+    expect(store.errorMessage).toBe('No se pudo registrar el puesto de estacionamiento.');
+    expect(store.isLoading).toBe(false);
+
+    putSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err park upd')));
     await expect(
       store.actualizarPuestoEstacionamiento(3, { tarifa_fija_usd: '1.00' }),
     ).rejects.toThrow();
-    delSpy.mockRejectedValueOnce(new Error('Err park del'));
-    await expect(store.eliminarPuestoEstacionamiento(3)).rejects.toThrow();
+    expect(store.errorMessage).toBe('No se pudo actualizar el puesto de estacionamiento.');
+    expect(store.isLoading).toBe(false);
 
-    postSpy.mockResolvedValueOnce({ ...storage, id: 4, codigo: 'M-2' });
+    delSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err park del')));
+    await expect(store.eliminarPuestoEstacionamiento(3)).rejects.toThrow();
+    expect(store.errorMessage).toBe('No se pudo eliminar el puesto de estacionamiento.');
+    expect(store.isLoading).toBe(false);
+
+    store.isStale = true;
+    postSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { ...storage, id: 4, codigo: 'M-2' }),
+    );
     await store.crearMaletero({ codigo: 'M-2', ubicacion: 'PB' }, 'idemp-stor-create');
     expect(postSpy).toHaveBeenLastCalledWith(
       '/api/estructura/maleteros',
       { codigo: 'M-2', ubicacion: 'PB' },
       { idempotencyKey: 'idemp-stor-create' },
     );
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    putSpy.mockResolvedValueOnce({ ...storage, tarifa_fija_usd: '7.50' });
+    store.isStale = true;
+    putSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { ...storage, tarifa_fija_usd: '7.50' }),
+    );
     await store.actualizarMaletero(2, { tarifa_fija_usd: '7.50' }, 'idemp-stor-upd');
     expect(putSpy).toHaveBeenLastCalledWith(
       '/api/estructura/maleteros/2',
       { tarifa_fija_usd: '7.50' },
       { idempotencyKey: 'idemp-stor-upd' },
     );
+    expect(store.data.maleteros.find((m) => m.id === 2)?.tarifa_fija_usd).toBe('7.50');
+    expect(store.data.maleteros.find((m) => m.id === 4)?.tarifa_fija_usd).toBe('5.00');
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    delSpy.mockResolvedValueOnce({ deleted: true, id: 2, mensaje: 'Ok' });
+    store.isStale = true;
+    delSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { deleted: true, id: 2, mensaje: 'Ok' }),
+    );
     await store.eliminarMaletero(2);
     expect(delSpy).toHaveBeenLastCalledWith('/api/estructura/maleteros/2');
     expect(store.data.maleteros.map((m) => m.id)).toEqual([4]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    postSpy.mockRejectedValueOnce(new Error('Err stor'));
+    postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err stor')));
     await expect(store.crearMaletero({ codigo: 'M-X', ubicacion: 'X' })).rejects.toThrow();
-    putSpy.mockRejectedValueOnce(new Error('Err stor upd'));
+    expect(store.errorMessage).toBe('No se pudo registrar el maletero.');
+    expect(store.isLoading).toBe(false);
+
+    putSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err stor upd')));
     await expect(store.actualizarMaletero(4, { tarifa_fija_usd: '1.00' })).rejects.toThrow();
-    delSpy.mockRejectedValueOnce(new Error('Err stor del'));
+    expect(store.errorMessage).toBe('No se pudo actualizar el maletero.');
+    expect(store.isLoading).toBe(false);
+
+    delSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err stor del')));
     await expect(store.eliminarMaletero(4)).rejects.toThrow();
+    expect(store.errorMessage).toBe('No se pudo eliminar el maletero.');
+    expect(store.isLoading).toBe(false);
   });
 
   it('gestiona listado de estructuras y actualización de coordenadas GPS (Hito 28)', async () => {
     const store = useOperationsStore();
     const getSpy = vi.spyOn(apiClient, 'get');
     const putSpy = vi.spyOn(apiClient, 'put');
+
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Red est vacia')));
+    await expect(store.fetchEstructuras()).resolves.toEqual([]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('No se pudo cargar el listado de estructuras.');
 
     const est = {
       id: 10,
@@ -1211,19 +1327,32 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
       longitud: '-66.903600',
       total_unidades: 6,
     };
-    getSpy.mockResolvedValueOnce([est]);
+    const est2 = {
+      id: 11,
+      nombre: 'Bloque Sur',
+      tipo: 'BLOQUE',
+      latitud: null,
+      longitud: null,
+      total_unidades: 2,
+    };
+    store.isStale = true;
+    getSpy.mockImplementationOnce(resolveCheckingLoading(store, [est, est2]));
     const list = await store.fetchEstructuras();
     expect(getSpy).toHaveBeenCalledWith('/api/estructura/estructuras');
-    expect(list).toEqual([est]);
-    expect(store.data.estructuras).toEqual([est]);
+    expect(list).toEqual([est, est2]);
+    expect(store.data.estructuras).toEqual([est, est2]);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    getSpy.mockRejectedValueOnce(new Error('Red est'));
+    getSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Red est')));
     const fallback = await store.fetchEstructuras();
-    expect(fallback).toEqual([est]);
+    expect(fallback).toEqual([est, est2]);
     expect(store.isStale).toBe(true);
+    expect(store.isLoading).toBe(false);
 
     const updated = { ...est, latitud: '10.500000', longitud: '-66.910000' };
-    putSpy.mockResolvedValueOnce(updated);
+    store.isStale = true;
+    putSpy.mockImplementationOnce(resolveCheckingLoading(store, updated));
     const saved = await store.actualizarCoordenadasEstructura(
       10,
       { latitud: '10.500000', longitud: '-66.910000' },
@@ -1236,10 +1365,301 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
     );
     expect(saved.latitud).toBe('10.500000');
     expect(store.data.estructuras[0]?.latitud).toBe('10.500000');
+    expect(store.data.estructuras[1]?.id).toBe(11);
+    expect(store.data.estructuras[1]?.latitud).toBeNull();
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
 
-    putSpy.mockRejectedValueOnce(new Error('Err coords'));
+    putSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err coords')));
     await expect(
       store.actualizarCoordenadasEstructura(10, { latitud: null, longitud: null }),
     ).rejects.toThrow();
+    expect(store.errorMessage).toBe('No se pudieron actualizar las coordenadas de la estructura.');
+    expect(store.isLoading).toBe(false);
+  });
+
+  it('crea usuarios directos, descarga plantillas CSV e importa usuarios y unidades CSV (Hito 29)', async () => {
+    const store = useOperationsStore();
+    const postSpy = vi.spyOn(apiClient, 'post');
+    const getSpy = vi.spyOn(apiClient, 'get');
+    const originalFetch = globalThis.fetch;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    try {
+      const createdUser = {
+        id: 210,
+        nombre: 'Elena Directa',
+        cedula: 'V-22334455',
+        correo: 'elena@condominio.test',
+        telefono: '+584141112233',
+        es_activo: true,
+        rol: 'PROPIETARIO' as const,
+        debe_cambiar_password: true,
+        unidad_activa_id: 10,
+        password_temporal_generada: 'ClaveTemp#2026',
+      };
+      store.isStale = true;
+      postSpy.mockImplementationOnce(resolveCheckingLoading(store, createdUser));
+      const userRes = await store.crearUsuarioDirecto(
+        {
+          nombre: 'Elena Directa',
+          cedula: 'V-22334455',
+          correo: 'elena@condominio.test',
+          telefono: '+584141112233',
+          rol: 'PROPIETARIO',
+          unidad_id: 10,
+          tipo_ocupante: 'PROPIETARIO',
+          puede_votar_asamblea: true,
+        },
+        'idemp-user-direct',
+      );
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/api/usuarios',
+        expect.objectContaining({ cedula: 'V-22334455', rol: 'PROPIETARIO' }),
+        { idempotencyKey: 'idemp-user-direct' },
+      );
+      expect(userRes.password_temporal_generada).toBe('ClaveTemp#2026');
+      expect(store.data.usuariosActivos.some((u) => u.id === 210)).toBe(true);
+      expect(store.isStale).toBe(false);
+      expect(store.isLoading).toBe(false);
+
+      postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err direct')));
+      await expect(
+        store.crearUsuarioDirecto({
+          nombre: 'Fail',
+          cedula: 'V-1',
+          correo: 'fail@test.com',
+          telefono: '+584140000000',
+          rol: 'CONSERJE',
+        }),
+      ).rejects.toThrow();
+      expect(store.errorMessage).toBe('No se pudo crear el usuario directamente.');
+      expect(store.isLoading).toBe(false);
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => 'nombre,cedula,correo,telefono,rol\nAna,V-1,a@b.com,+58414,CONSERJE\n',
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 403,
+          text: async () => '',
+        })
+        .mockRejectedValueOnce(new Error('Red tpl usr'))
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => 'estructura_nombre,estructura_tipo,identificador,alicuota\n',
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          text: async () => '',
+        })
+        .mockRejectedValueOnce(new Error('Red tpl un'));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const userTpl = await store.descargarPlantillaUsuariosCsv();
+      expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/usuarios/plantilla-csv', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'text/csv' },
+      });
+      expect(userTpl).toContain('nombre,cedula');
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+      await expect(store.descargarPlantillaUsuariosCsv()).rejects.toThrow(
+        'No se pudo descargar la plantilla CSV (403).',
+      );
+      await expect(store.descargarPlantillaUsuariosCsv()).rejects.toThrow('Red tpl usr');
+      expect(store.errorMessage).toBe('No se pudo descargar la plantilla CSV de usuarios.');
+
+      const unitTpl = await store.descargarPlantillaUnidadesCsv();
+      expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/estructura/unidades/plantilla-csv', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'text/csv' },
+      });
+      expect(unitTpl).toContain('estructura_nombre');
+
+      await expect(store.descargarPlantillaUnidadesCsv()).rejects.toThrow(
+        'No se pudo descargar la plantilla CSV (500).',
+      );
+      await expect(store.descargarPlantillaUnidadesCsv()).rejects.toThrow('Red tpl un');
+      expect(store.errorMessage).toBe('No se pudo descargar la plantilla CSV de unidades.');
+
+      const csvUsersFile = new File(['nombre,cedula\nAna,V-1\n'], 'usuarios.csv', {
+        type: 'text/csv',
+      });
+      store.isStale = true;
+      postSpy.mockImplementationOnce(
+        resolveCheckingLoading(store, {
+          total_filas: 1,
+          creados: 1,
+          errores: 0,
+          resultados: [
+            {
+              fila: 2,
+              identificador: 'V-1',
+              estado: 'CREADO',
+              detalle: 'Usuario creado.',
+              usuario_id: 211,
+              password_temporal_generada: 'Tmp#99887766',
+            },
+          ],
+        }),
+      );
+      getSpy.mockClear();
+      getSpy.mockResolvedValueOnce([createdUser]);
+      const importUsersRes = await store.importarUsuariosCsv(csvUsersFile, 'idemp-csv-u');
+      expect(importUsersRes.creados).toBe(1);
+      expect(postSpy).toHaveBeenLastCalledWith('/api/usuarios/importar-csv', expect.any(FormData), {
+        idempotencyKey: 'idemp-csv-u',
+      });
+      const sentUsersForm = postSpy.mock.calls.at(-1)?.[1] as FormData;
+      expect(sentUsersForm.get('archivo')).toBe(csvUsersFile);
+      expect(getSpy).toHaveBeenCalledWith('/api/usuarios/activos');
+      expect(store.isStale).toBe(false);
+      expect(store.isLoading).toBe(false);
+
+      getSpy.mockClear();
+      postSpy.mockResolvedValueOnce({
+        total_filas: 1,
+        creados: 0,
+        errores: 1,
+        resultados: [
+          {
+            fila: 2,
+            identificador: 'V-1',
+            estado: 'ERROR',
+            detalle: 'Duplicado',
+            usuario_id: null,
+            password_temporal_generada: null,
+          },
+        ],
+      });
+      const importUsersZero = await store.importarUsuariosCsv(csvUsersFile);
+      expect(importUsersZero.errores).toBe(1);
+      expect(getSpy).not.toHaveBeenCalled();
+
+      postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err csv users')));
+      await expect(store.importarUsuariosCsv(csvUsersFile)).rejects.toThrow();
+      expect(store.errorMessage).toBe('No se pudo importar el archivo CSV de usuarios.');
+      expect(store.isLoading).toBe(false);
+
+      const csvUnitsFile = new File(['estructura_nombre,estructura_tipo\n'], 'unidades.csv', {
+        type: 'text/csv',
+      });
+      store.isStale = true;
+      postSpy.mockImplementationOnce(
+        resolveCheckingLoading(store, {
+          total_filas: 1,
+          creados: 1,
+          actualizados: 0,
+          omitidos: 0,
+          errores: 0,
+          estacionamientos_creados: 2,
+          maleteros_creados: 0,
+          resultados: [
+            { fila: 2, identificador: 'A-101', estado: 'CREADO', detalle: 'Unidad creada.' },
+          ],
+        }),
+      );
+      getSpy.mockClear();
+      getSpy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce({ puestos_estacionamiento: [], maleteros: [] });
+      const importUnitsRes = await store.importarUnidadesCsv(csvUnitsFile, true, 'idemp-csv-un');
+      expect(importUnitsRes.estacionamientos_creados).toBe(2);
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/api/estructura/unidades/importar-csv?actualizar_existentes=true',
+        expect.any(FormData),
+        { idempotencyKey: 'idemp-csv-un' },
+      );
+      const sentUnitsForm = postSpy.mock.calls.at(-1)?.[1] as FormData;
+      expect(sentUnitsForm.get('archivo')).toBe(csvUnitsFile);
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/estructuras');
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/unidades');
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/complementos');
+      expect(store.isStale).toBe(false);
+      expect(store.isLoading).toBe(false);
+
+      // Actualizados > 0 + solo maleteros_creados > 0
+      getSpy.mockClear();
+      postSpy.mockResolvedValueOnce({
+        total_filas: 1,
+        creados: 0,
+        actualizados: 1,
+        omitidos: 0,
+        errores: 0,
+        estacionamientos_creados: 0,
+        maleteros_creados: 1,
+        resultados: [
+          { fila: 2, identificador: 'A-101', estado: 'ACTUALIZADO', detalle: 'Actualizada.' },
+        ],
+      });
+      getSpy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce({ puestos_estacionamiento: [], maleteros: [] });
+      await store.importarUnidadesCsv(csvUnitsFile, true);
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/complementos');
+
+      // Creados > 0 sin complementos -> no llama fetchComplementos
+      getSpy.mockClear();
+      postSpy.mockResolvedValueOnce({
+        total_filas: 1,
+        creados: 1,
+        actualizados: 0,
+        omitidos: 0,
+        errores: 0,
+        estacionamientos_creados: 0,
+        maleteros_creados: 0,
+        resultados: [{ fila: 2, identificador: 'A-102', estado: 'CREADO', detalle: 'Creada.' }],
+      });
+      getSpy.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      await store.importarUnidadesCsv(csvUnitsFile, false);
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/estructuras');
+      expect(getSpy).toHaveBeenCalledWith('/api/estructura/unidades');
+      expect(getSpy).not.toHaveBeenCalledWith('/api/estructura/complementos');
+
+      // Omitido -> no refresca nada
+      getSpy.mockClear();
+      postSpy.mockResolvedValueOnce({
+        total_filas: 1,
+        creados: 0,
+        actualizados: 0,
+        omitidos: 1,
+        errores: 0,
+        estacionamientos_creados: 0,
+        maleteros_creados: 0,
+        resultados: [{ fila: 2, identificador: 'A-101', estado: 'OMITIDO', detalle: 'Ya existe.' }],
+      });
+      const importUnitsSkip = await store.importarUnidadesCsv(csvUnitsFile);
+      expect(importUnitsSkip.omitidos).toBe(1);
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/api/estructura/unidades/importar-csv?actualizar_existentes=false',
+        expect.any(FormData),
+        expect.objectContaining({ idempotencyKey: expect.any(String) }),
+      );
+
+      postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err csv units')));
+      await expect(store.importarUnidadesCsv(csvUnitsFile, false)).rejects.toThrow();
+      expect(store.errorMessage).toBe('No se pudo importar el archivo CSV de unidades.');
+      expect(store.isLoading).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -365,17 +365,19 @@ Esta sección explica de manera pedagógica cómo operar las funcionalidades del
 
 ---
 
-## 7. Configuración Inicial de la Comunidad: Torres y Unidades
+## 7. Configuración Inicial de la Comunidad: Torres, Mapa OSM e Importación CSV
 
 **Ruta en el Sistema:** Menú Lateral $\rightarrow$ **Administración** $\rightarrow$ **Estructura y Unidades** (`/admin/estructura`)  
-**Rol Requerido:** `PRESIDENTE` o `VICEPRESIDENTE`
+**Rol Requerido:** `ADMINISTRADOR`, `PRESIDENTE` o `VICEPRESIDENTE`
 
 Al instalar el sistema por primera vez en su edificio o conjunto residencial, debe crearse la infraestructura física:
 
-1. **Nombre del Edificio o Bloque:** Ingrese el nombre representativo (ejemplo: `Torre A`, `Edificio Azalea`, `Manzana 3`).
-2. **Generación Rápida de Identificadores:** En el campo de identificadores, escriba los números o letras de cada apartamento o casa separados por coma. Ejemplo:  
+1. **Nombre y Tipo Unificado (`4` tipos):** Ingrese el nombre representativo (ejemplo: `Torre A`, `Bloque Norte`, `Manzana 3`, `Calle 1`) y seleccione el tipo (`Torre / Edificio`, `Bloque`, `Manzana` o `Calle`).
+2. **Georreferenciación Opcional (Leaflet + OpenStreetMap):** Puede fijar o editar la pareja `(latitud, longitud)` haciendo clic directamente sobre el mapa interactivo o escribiendo las coordenadas.
+3. **Generación Rápida de Identificadores:** En el campo de identificadores, escriba los números o letras de cada apartamento o casa separados por coma. Ejemplo:  
    `1-A, 1-B, 1-C, 1-D, 2-A, 2-B, 2-C, 2-D, PH-1, PH-2`
-3. **Pulsar "Generar Estructura":** El sistema creará en un solo paso todas las unidades habitacionales sin riesgo de duplicarlas gracias a la protección de idempotencia.
+4. **Pulsar "Generar Estructura":** El sistema creará en un solo paso todas las unidades habitacionales sin riesgo de duplicarlas gracias a la protección de idempotencia.
+5. **Carga Masiva de Unidades y Complementos por CSV (`<= 2 MB`, máx. `1.000` filas):** En la sección **Importar Unidades CSV** puede descargar la plantilla oficial (`GET /api/estructura/unidades/plantilla-csv`), previsualizar el archivo UTF-8/BOM (`,` o `;`), elegir si desea **"Actualizar existentes"** (por defecto modo idempotente que omite duplicados) y cargar en lote estructuras, unidades, alícuotas (`Decimal`), múltiples estacionamientos separados por `|` (`E-01|E-02`) y maleteros opcionales con `SAVEPOINT` fila por fila.
 
 ---
 
@@ -391,19 +393,17 @@ La Ley de Propiedad Horizontal exige que los gastos comunes sean distribuidos de
 
 ---
 
-## 9. Activación de Usuarios Fantasma y Asignación de Inmuebles
+## 9. Activación de Usuarios Fantasma, Alta Directa e Importación Masiva CSV
 
-**Ruta en el Sistema:** Menú Lateral $\rightarrow$ **Administración** $\rightarrow$ **Usuarios Pendientes** (`/admin/usuarios`)  
-**Rol Requerido:** `PRESIDENTE` o `VICEPRESIDENTE`
+**Ruta en el Sistema:** Menú Lateral $\rightarrow$ **Administración** $\rightarrow$ **Usuarios Fantasma** (`/admin/usuarios`)  
+**Rol Requerido:** `ADMINISTRADOR`, `PRESIDENTE` o `VICEPRESIDENTE`
 
-Por motivos de seguridad, cuando un vecino se registra en la plataforma, su cuenta se crea en estado inactivo denominado **"Usuario Fantasma"**. El vecino no podrá ver balances, cuentas bancarias ni emitir votos hasta ser validado por la Junta:
+La pantalla ofrece `4` pestañas accesibles (**Pendientes**, **Crear Usuario**, **Importar CSV** y **Usuarios Activos**):
 
-1. Ingrese a la bandeja de **Usuarios Pendientes**.
-2. Revise el nombre completo, cédula de identidad, correo y teléfono del solicitante.
-3. Compruebe la **Unidad Inmobiliaria** solicitada. Si hubo un error en la selección del apartamento, corríjalo en el desplegable.
-4. Seleccione su condición: `PROPIETARIO`, `INQUILINO` o `CONSERJE`.
-5. Presione **"Activar Usuario"**: A partir de ese instante, el vecino tendrá acceso inmediato a su estado de cuenta y utilidades comunitarias.
-6. **Restablecimiento de Contraseña Temporal (Usuarios Activos):** En la sección de usuarios activos de `/admin/usuarios`, el `PRESIDENTE` (o `VICEPRESIDENTE`, salvo sobre la cuenta del Presidente) puede asignar una contraseña temporal a cualquier residente que haya perdido acceso a su correo. Esta acción revoca de inmediato todas las sesiones HTTP y WebSocket previas (`session_epoch`) y obliga al residente a definir una nueva contraseña personal en `/cambiar-clave-obligatorio` al iniciar sesión.
+1. **Aprobación de Usuarios Fantasma (`Pendientes`):** Revise el nombre completo, cédula, correo, teléfono y unidad solicitada; seleccione su condición (`PROPIETARIO`, `INQUILINO` o `CONSERJE`) y pulse **"Vincular y Activar Cuenta"**.
+2. **Alta Directa de Usuarios (`Crear Usuario`):** Permite registrar directamente una cuenta activa (`debe_cambiar_password=True`) con unidad opcional (`CONSERJE` puede activarse sin unidad; roles de Junta requieren unidad como `PROPIETARIO`; bloqueado crear `ADMINISTRADOR` o escalar `VICEPRESIDENTE -> PRESIDENTE`). Si deja la contraseña vacía, el servidor genera una clave aleatoria `>= 12` caracteres con descarga CSV de un solo uso.
+3. **Importación Masiva por CSV (`Importar CSV`):** Descargue la plantilla oficial (`GET /api/usuarios/plantilla-csv`), previsualice el archivo UTF-8/BOM (`,` o `;`, máx. `2 MB` y `500` filas) e importe fila por fila con `SAVEPOINT` y neutralización *Anti-CSV-Injection*. Al finalizar, descargue en un solo uso el archivo CSV con las contraseñas temporales generadas (y si `SMTP_ENABLED=true`, se encola automáticamente el correo de bienvenida).
+4. **Restablecimiento de Contraseña Temporal (`Usuarios Activos`):** El `ADMINISTRADOR`, `PRESIDENTE` (o `VICEPRESIDENTE`, salvo sobre la cuenta del Presidente) puede asignar una contraseña temporal a cualquier residente activo. Esta acción revoca de inmediato sesiones previas (`session_epoch`) y obliga al residente a definir una nueva contraseña personal en `/cambiar-clave-obligatorio`.
 
 ---
 

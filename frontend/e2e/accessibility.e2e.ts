@@ -431,4 +431,23 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
       .evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value));
     expect(types).toEqual(['TORRE', 'BLOQUE', 'MANZANA', 'CALLE']);
   });
+
+  test('Hito 29 — Pestañas de Alta Directa/CSV en /admin/usuarios y sección CSV en /admin/estructura cumplen WCAG 2.1 AA', async ({
+    page,
+  }) => {
+    await installCondominioApiMock(page, { initialProfile: 'ADMINISTRADOR' });
+    const admin = Actor.named('H29AdminCsv').whoCan(BrowseTheWeb.using(page));
+
+    await assertViewA11yAndOverflow(admin, '/admin/usuarios');
+    await page.click('#tab-usuarios-crear');
+    await expect(page.locator('#form-crear-usuario-directo')).toBeVisible();
+    await assertThemeAxeAndOverflow(admin, '/admin/usuarios#crear');
+
+    await page.click('#tab-usuarios-csv');
+    await expect(page.locator('#btn-download-usuarios-plantilla')).toBeVisible();
+    await assertThemeAxeAndOverflow(admin, '/admin/usuarios#csv');
+
+    await assertViewA11yAndOverflow(admin, '/admin/estructura');
+    await expect(page.locator('#estructura-csv-section')).toBeVisible();
+  });
 });

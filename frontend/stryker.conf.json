@@ -12,6 +12,7 @@
   "mutate": [
     "src/utils/security.ts",
     "src/utils/decimal.ts",
+    "src/utils/csvExport.ts",
     "src/utils/navigationCatalog.ts",
     "src/utils/qrGenerator.ts",
     "!src/utils/screenHelpCatalog.ts",

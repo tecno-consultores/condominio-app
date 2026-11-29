@@ -201,6 +201,10 @@ export class AssignTemporalPassword implements Task {
     const page = actor.page();
     await page.goto('/admin/usuarios', { waitUntil: 'domcontentloaded' });
     await page.locator('h1').first().waitFor({ state: 'visible' });
+    const activosTab = page.locator('#tab-usuarios-activos');
+    if (await activosTab.isVisible()) {
+      await activosTab.click();
+    }
     const trigger = page
       .locator(`[data-testid="btn-temp-reset-${this.userId}"], #btn-temp-reset-${this.userId}`)
       .or(page.getByRole('button', { name: /temporal|restablecer clave/i }))
