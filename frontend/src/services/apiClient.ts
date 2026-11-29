@@ -25,6 +25,8 @@ export interface RequestOptions {
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 const AUTO_IDEMPOTENCY_EXCLUDED_PATHS = new Set([
   '/api/auth/login',
+  '/api/auth/login/2fa',
+  '/api/auth/keepalive',
   '/api/auth/register',
   '/api/auth/refresh',
   '/api/auth/logout',
@@ -34,6 +36,7 @@ const AUTO_IDEMPOTENCY_EXCLUDED_PATHS = new Set([
 ]);
 const REFRESH_EXCLUDED_PATHS = new Set([
   '/api/auth/login',
+  '/api/auth/login/2fa',
   '/api/auth/register',
   '/api/auth/refresh',
   '/api/auth/logout',

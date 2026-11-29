@@ -552,4 +552,65 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
       vi.stubGlobal('WebSocket', originalWs);
     }
   });
+
+  it('abre diálogo nativo #dialog-idle-session-warning al acercarse el vencimiento, extiende con keepalive y cierra sesión por timeout (Hito 30)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+    try {
+      const authStore = useAuthStore();
+      const flagsStore = useFeatureFlagsStore();
+      flagsStore.timeoutInactividadResidenteMin = 5;
+      authStore.setProfileForTesting({
+        id: 401,
+        nombre: 'Lucia Idle',
+        cedula: 'V-44444444',
+        correo: 'lucia.idle@condominio.test',
+        telefono: '04140000401',
+        es_activo: true,
+        rol: 'PROPIETARIO',
+        unidad_activa_id: 1,
+        unidades_ocupadas: [],
+      });
+
+      const keepaliveSpy = vi.spyOn(authStore, 'keepaliveSession').mockResolvedValue({
+        activo: true,
+        timeout_inactividad_min: 5,
+        expira_en_segundos: 300,
+      });
+      const logoutSpy = vi.spyOn(authStore, 'logout').mockResolvedValue();
+
+      const wrapper = mount(AppShellLayout, { slots: { default: '<div>Ok</div>' } });
+      const dlgEl = wrapper.find('#dialog-idle-session-warning').element as HTMLDialogElement;
+      const showModalMock = vi.fn(() => {
+        dlgEl.setAttribute('open', '');
+      });
+      const closeMock = vi.fn(() => {
+        dlgEl.removeAttribute('open');
+      });
+      Object.defineProperty(dlgEl, 'showModal', { value: showModalMock, configurable: true });
+      Object.defineProperty(dlgEl, 'close', { value: closeMock, configurable: true });
+
+      // Avanzar 4 min -> abre modal con showModal()
+      vi.advanceTimersByTime(4 * 60 * 1000);
+      await flushPromises();
+      expect(showModalMock).toHaveBeenCalledTimes(1);
+      expect(wrapper.find('#idle-countdown-seconds').text()).toBe('60s');
+
+      // Pulsar "Continuar sesión" -> invoca keepalive y cierra modal
+      await wrapper.find('#btn-idle-keepalive').trigger('click');
+      await flushPromises();
+      expect(keepaliveSpy).toHaveBeenCalledTimes(1);
+      expect(closeMock).toHaveBeenCalledTimes(1);
+
+      // Dejar expirar completamente -> logout + redirect con ?reason=idle_timeout
+      vi.advanceTimersByTime(5 * 60 * 1000);
+      await flushPromises();
+      expect(logoutSpy).toHaveBeenCalledTimes(1);
+      expect(pushMock).toHaveBeenCalledWith({ path: '/login', query: { reason: 'idle_timeout' } });
+
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

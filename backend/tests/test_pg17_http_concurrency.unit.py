@@ -681,3 +681,110 @@ async def test_pg17_solvencia_condominio_2_emision_verificacion_y_aislamiento() 
             await _limpiar_escenario_solvencia_pg17(factory, ids)
         await redis_conn.aclose()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pg17_keydb_sec16_login_2fa_atomico_y_timeout_inactividad() -> None:
+    """Prueba unmocked SEC-16 contra PG17 + KeyDB reales: login -> 2FA GETDEL atómico -> keepalive -> idle 401."""
+    from src.redis_mfa_session import build_session_idle_key
+    from src.security import decode_access_token
+    from src.totp_service import compute_totp_code
+
+    pg_url, redis_url = _require_pg_and_redis()
+    engine = create_async_engine(pg_url, echo=False, pool_size=10, max_overflow=10)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    redis_conn = aioredis.from_url(redis_url, decode_responses=True)
+    sufijo = uuid.uuid4().hex[:8]
+    correo = f"sec16.{sufijo}@condo.test"
+    clave = "ClaveSeguraSec16!2026"
+    user_id = 0
+
+    try:
+        async with factory() as s:
+            s.sync_session.info["tenant_id"] = "1"
+            u = Usuario(
+                condominio_id=1,
+                nombre="Usuario SEC16 PG17",
+                cedula=f"V-16{sufijo[:6]}",
+                correo=correo,
+                telefono="+584141600000",
+                password_hash=get_password_hash(clave),
+                es_activo=True,
+                rol="PROPIETARIO",
+            )
+            s.add(u)
+            await s.commit()
+            await s.refresh(u)
+            user_id = u.id
+
+        async def _override_pg_db() -> AsyncIterator[AsyncSession]:
+            async with factory() as session:
+                session.sync_session.info.setdefault("tenant_id", "")
+                yield session
+
+        app.dependency_overrides[get_db] = _override_pg_db
+        app.dependency_overrides[get_redis_client] = lambda: redis_conn
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r1 = await client.post("/api/auth/login", json={"correo": correo, "password": clave})
+            assert r1.status_code == 200
+            csrf1 = r1.json()["csrf_token"]
+
+            r_init = await client.post(
+                "/api/auth/2fa/iniciar",
+                json={"password_actual": clave},
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            assert r_init.status_code == 200
+            secret = r_init.json()["secret_manual"]
+
+            r_conf = await client.post(
+                "/api/auth/2fa/confirmar",
+                json={"codigo": compute_totp_code(secret)},
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            assert r_conf.status_code == 200
+            assert len(r_conf.json()["codigos_recuperacion"]) == 8
+
+            r_out = await client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf1})
+            assert r_out.status_code == 200
+            client.cookies.clear()
+
+            # Pre-auth login devuelve challenge_id sin cookies de sesión
+            r_pre = await client.post("/api/auth/login", json={"correo": correo, "password": clave})
+            assert r_pre.status_code == 200
+            assert r_pre.json()["requires_2fa"] is True
+            cid = r_pre.json()["challenge_id"]
+            assert cid and "access_token" not in r_pre.cookies
+
+            # Carrera concurrente sobre /api/auth/login/2fa: GETDEL real en KeyDB permite exactamente 1 éxito
+            code_now = compute_totp_code(secret)
+            r_race = await asyncio.gather(
+                client.post("/api/auth/login/2fa", json={"challenge_id": cid, "codigo": code_now}),
+                client.post("/api/auth/login/2fa", json={"challenge_id": cid, "codigo": code_now}),
+            )
+            assert sorted(r.status_code for r in r_race) == [200, 401]
+            winner = next(r for r in r_race if r.status_code == 200)
+            csrf2 = winner.json()["csrf_token"]
+
+            r_ka = await client.post("/api/auth/keepalive", headers={"X-CSRF-Token": csrf2})
+            assert r_ka.status_code == 200
+            assert r_ka.json()["activo"] is True
+
+            # Simular expiración real en KeyDB de session_idle:{sid} -> 401 inmediato
+            access_tok = winner.cookies.get("access_token", "").strip('"').removeprefix("Bearer ").strip()
+            sid = str(decode_access_token(access_tok)["sid"])
+            assert await redis_conn.delete(build_session_idle_key(sid)) == 1
+            r_idle = await client.get("/api/auth/me")
+            assert r_idle.status_code == 401
+            assert r_idle.json()["detail"] == "Sesión cerrada por inactividad"
+    finally:
+        app.dependency_overrides.clear()
+        if user_id:
+            async with factory() as s_del:
+                s_del.sync_session.info["disable_runtime_role"] = True
+                s_del.sync_session.info["is_superadmin"] = True
+                await s_del.execute(text("DELETE FROM usuarios WHERE id = :uid"), {"uid": user_id})
+                await s_del.commit()
+        await redis_conn.aclose()
+        await engine.dispose()

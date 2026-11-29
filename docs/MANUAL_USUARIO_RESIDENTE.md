@@ -5,7 +5,7 @@
 
 **Condominio App — Tu Comunidad al Alcance de tu Mano**  
 *Manual de Uso para Propietarios, Inquilinos, Conserjes y Junta Directiva*  
-**Versión:** 1.2.0 (Lanzamiento Oficial — Fase 8 Completada)  
+**Versión:** 1.3.0 (Lanzamiento Oficial — Fase 10 Completada)  
 **Fecha de Publicación:** Noviembre 2026
 
 ---
@@ -28,6 +28,7 @@
 8. [Reserva de Áreas Sociales (Salón de Fiesta, Churuatas, Parrillera)](#8-reserva-de-áreas-sociales-salón-de-fiesta-churuatas-parrillera)
 9. [Certificado Digital de Solvencia con Código QR](#9-certificado-digital-de-solvencia-con-código-qr)
 10. [Preguntas Frecuentes y Ayuda en Pantalla](#10-preguntas-frecuentes-y-ayuda-en-pantalla)
+11. [Mi Cuenta, Verificación en Dos Pasos (2FA) y Cierre por Inactividad](#11-mi-cuenta-verificación-en-dos-pasos-2fa-y-cierre-por-inactividad)
 - [ANEXO: CÓMO GUARDAR ESTE MANUAL EN FORMATO PDF PARA WHATSAPP](#anexo-cómo-guardar-este-manual-en-formato-pdf-para-whatsapp)
 
 ---
@@ -177,6 +178,26 @@ Si necesita demostrar que su inmueble está libre de deudas para trámites legal
   Sí. Tanto el propietario como los inquilinos pueden solicitar su registro asociándolo a la misma unidad para su aprobación por la directiva.
 - **¿Cómo abro la ayuda en cualquier pantalla y cómo cierro sesión?**  
   En la barra superior encontrará el botón **`? Ayuda`** (o **`?`** en pantallas de acceso) con la guía paso a paso de esa vista. Para cerrar sesión de forma segura, pulse **Salir** en la barra superior móvil (`< 768px`) o **Cerrar sesión** en el menú lateral / cajón móvil.
+
+---
+
+## 11. Mi Cuenta, Verificación en Dos Pasos (2FA) y Cierre por Inactividad
+
+### 11.1. Gestión de Datos, Correo y Contraseña (`/mi-cuenta`)
+Desde el menú lateral o móvil ingrese a **Mi Hogar y Finanzas** $\rightarrow$ **Mi Cuenta y 2FA** (`/mi-cuenta`):
+1. **Datos y Correo:** Actualice su nombre o teléfono, o solicite un cambio de correo electrónico confirmando con su contraseña actual y el código de `6` dígitos enviado a su nuevo correo (válido por 15 minutos).
+2. **Contraseña:** Cambie su contraseña en cualquier momento confirmando su contraseña actual; al completarlo, el sistema cierra automáticamente las sesiones abiertas en otros dispositivos.
+
+### 11.2. Activar Autenticación en Dos Pasos (2FA TOTP)
+1. En la pestaña **Autenticación 2FA** de `/mi-cuenta`, confirme su contraseña y pulse **"Iniciar configuración 2FA"**.
+2. Escanee el **código QR generado localmente** (o copie la clave manual) con su aplicación autenticadora (*Google Authenticator*, *Aegis*, *Authy*, *Microsoft Authenticator* o *Bitwarden*).
+3. Ingrese el código numérico de `6` dígitos y pulse **"Confirmar y activar 2FA"**.
+4. **Guarde sus `8` códigos de recuperación** (puede copiarlos o descargar el archivo `.txt`); se muestran una única vez y le permiten acceder si pierde su teléfono. Si también los extraviara, solicite al Presidente o Administrador el restablecimiento asistido de su 2FA.
+
+### 11.3. Aviso de Cierre de Sesión por Inactividad
+Por seguridad, la plataforma cierra su sesión automáticamente tras el periodo de inactividad configurado por el condominio (por defecto `30` minutos para residentes y `15` minutos para Junta Directiva):
+- **60 segundos antes del cierre**, aparecerá un cuadro de aviso con cuenta regresiva sincronizado entre todas sus pestañas abiertas.
+- Pulse **"Continuar sesión"** para extender su tiempo de trabajo, o **"Cerrar sesión ahora"** para salir de inmediato. Si el contador llega a cero, será redirigido a `/login` con el aviso informativo correspondiente.
 
 ---
 

@@ -907,7 +907,7 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "DiagnosticoResumenResponse": (
         {
             "estado_general": "HEALTHY",
-            "version": "1.2.0",
+            "version": "1.3.0",
             "entorno": "production",
             "condominio_id": 1,
             "generado_en": "2026-11-28T12:00:00Z",
@@ -1054,6 +1054,66 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "resultados": [],
         },
         {"total_filas": "bad"},
+    ),
+    "Login2faRequest": (
+        {"challenge_id": "a" * 32, "codigo": "123456"},
+        {"challenge_id": "short", "codigo": "12"},
+    ),
+    "PerfilUpdateRequest": (
+        {"telefono": "+584121234567"},
+        {"telefono": "123"},
+    ),
+    "PasswordVoluntarioRequest": (
+        {"password_actual": "ClaveActual123!", "nueva_password": "ClaveNueva123!", "totp_code": "123456"},
+        {"password_actual": "123", "nueva_password": "456"},
+    ),
+    "CambioCorreoRequest": (
+        {
+            "nuevo_correo": "nuevo@example.com",
+            "password_actual": "ClaveActual123!",
+            "totp_code": "123456",
+        },
+        {"nuevo_correo": "mal-correo", "password_actual": "123"},
+    ),
+    "CambioCorreoConfirmarRequest": (
+        {"codigo": "123456"},
+        {"codigo": "12"},
+    ),
+    "CambioCorreoResponse": (
+        {"estado": "ACTUALIZADO", "correo": "nuevo@example.com", "mensaje": "OK"},
+        {"estado": "OTRO", "correo": "x", "mensaje": "y"},
+    ),
+    "TotpIniciarRequest": (
+        {"password_actual": "ClaveActual123!"},
+        {"password_actual": "123"},
+    ),
+    "TotpSetupStartResponse": (
+        {
+            "secret_manual": "FAKEBASE32MOCK77",
+            "otpauth_uri": "otpauth://totp/Condominio:u@e.com?secret=FAKEBASE32MOCK77",
+            "expira_en_segundos": 600,
+        },
+        {"secret_manual": 123},
+    ),
+    "TotpConfirmarRequest": (
+        {"codigo": "123456"},
+        {"codigo": "12"},
+    ),
+    "TotpSetupConfirmResponse": (
+        {"totp_enabled": True, "codigos_recuperacion": ["ABCD-1234"], "mensaje": "OK"},
+        {"totp_enabled": "bad"},
+    ),
+    "TotpDesactivarRequest": (
+        {"password_actual": "ClaveActual123!", "codigo": "123456"},
+        {"password_actual": "123", "codigo": "1"},
+    ),
+    "AdminReset2faRequest": (
+        {"password_actual": "ClaveActual123!", "totp_code": "123456"},
+        {"password_actual": "123"},
+    ),
+    "KeepaliveResponse": (
+        {"activo": True, "timeout_inactividad_min": 30, "expira_en_segundos": 1800},
+        {"activo": "bad"},
     ),
 }
 

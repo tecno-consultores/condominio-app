@@ -1254,6 +1254,40 @@ export const useOperationsStore = defineStore('operations', () => {
     }
   }
 
+  async function resetUsuario2fa(
+    usuarioId: number,
+    passwordActual: string,
+    totpCode?: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<{ mensaje: string }> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const payload: { password_actual: string; totp_code?: string } = {
+        password_actual: passwordActual,
+      };
+      if (totpCode && totpCode.trim()) {
+        payload.totp_code = totpCode.trim();
+      }
+      const res = await apiClient.post<{ mensaje: string }>(
+        `/api/usuarios/${usuarioId}/reset-2fa`,
+        payload,
+        { idempotencyKey },
+      );
+      data.value.usuariosActivos = data.value.usuariosActivos.map((u) =>
+        u.id === usuarioId ? { ...u, totp_enabled: false } : u,
+      );
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudo restablecer la autenticación 2FA del usuario.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   return {
     data,
     isLoading,
@@ -1297,5 +1331,6 @@ export const useOperationsStore = defineStore('operations', () => {
     importarUsuariosCsv,
     descargarPlantillaUnidadesCsv,
     importarUnidadesCsv,
+    resetUsuario2fa,
   };
 });

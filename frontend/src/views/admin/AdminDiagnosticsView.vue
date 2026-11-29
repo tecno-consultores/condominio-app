@@ -313,7 +313,7 @@ onMounted(() => {
       <article class="diag-kpi-card">
         <span class="diag-kpi-card__label">Versión / Entorno</span>
         <strong id="kpi-version-env" class="diag-kpi-card__value">
-          v{{ diagnosticsStore.resumen?.version ?? '1.2.0' }} ·
+          v{{ diagnosticsStore.resumen?.version ?? '1.3.0' }} ·
           {{ diagnosticsStore.resumen?.entorno ?? '—' }}
         </strong>
       </article>

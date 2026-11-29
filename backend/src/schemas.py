@@ -68,6 +68,7 @@ class UsuarioResponse(UsuarioBase):
     id: int
     es_activo: bool
     rol: str
+    totp_enabled: bool = False
 
 
 class ForgotPasswordRequest(_SchemaEstricto):
@@ -936,10 +937,17 @@ class HealthResponse(BaseModel):
 class AuthSessionResponse(BaseModel):
     message: str
     rol: str
-    csrf_token: str
+    csrf_token: str = Field(default_factory=str)
     debe_cambiar_password: bool = False
     unidad_activa_id: int | None = None
     unidades_ocupadas: list[UnidadOcupadaResumen] = Field(default_factory=list)
+    requires_2fa: bool = False
+    mfa_mode: Literal["verify", "enroll"] | None = None
+    challenge_id: str | None = None
+    totp_secret: str | None = None
+    otpauth_uri: str | None = None
+    codigos_recuperacion: list[str] | None = None
+    idle_timeout_minutes: int | None = None
 
 
 class LogoutResponse(BaseModel):
@@ -957,6 +965,8 @@ class AuthMeResponse(BaseModel):
     debe_cambiar_password: bool = False
     unidad_activa_id: int | None = None
     unidades_ocupadas: list[UnidadOcupadaResumen] = Field(default_factory=list)
+    totp_enabled: bool = False
+    codigos_recuperacion_restantes: int = 0
 
 
 class MensajeResponse(BaseModel):
@@ -1220,3 +1230,103 @@ class ImportacionUnidadesCsvResponse(BaseModel):
     estacionamientos_creados: int
     maleteros_creados: int
     resultados: list[ResultadoFilaUnidadCsv]
+
+
+# ==============================================================================
+# ESQUEMAS DE MI CUENTA, SEGURIDAD 2FA TOTP (SEC-16) Y TIMEOUT (HITO 30)
+# ==============================================================================
+
+EstadoCambioCorreo = Literal["ACTUALIZADO", "PENDIENTE_VERIFICACION"]
+
+
+class Login2faRequest(_SchemaEstricto):
+    """Completa el reto pre-auth 2FA emitido por POST /api/auth/login (SEC-16)."""
+
+    challenge_id: str = Field(..., min_length=16, max_length=256)
+    codigo: str = Field(..., min_length=6, max_length=32)
+
+
+class PerfilUpdateRequest(_SchemaEstricto):
+    """Actualización de datos editables de Mi Cuenta (nombre y cédula son solo lectura por LPH)."""
+
+    telefono: str = Field(..., min_length=5, max_length=30)
+
+
+class PasswordVoluntarioRequest(_SchemaEstricto):
+    """Cambio voluntario de contraseña desde Mi Cuenta con step-up TOTP opcional."""
+
+    password_actual: str = Field(..., min_length=8, max_length=128)
+    nueva_password: str = Field(..., min_length=8, max_length=128)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=32)
+
+
+class CambioCorreoRequest(_SchemaEstricto):
+    """Solicitud de cambio de correo electrónico con reautenticación y step-up TOTP."""
+
+    nuevo_correo: CorreoValido
+    password_actual: str = Field(..., min_length=8, max_length=128)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=32)
+
+
+class CambioCorreoConfirmarRequest(_SchemaEstricto):
+    """Confirmación del código de 6 dígitos enviado al nuevo correo cuando SMTP_ENABLED=true."""
+
+    codigo: str = Field(..., min_length=6, max_length=12)
+
+
+class CambioCorreoResponse(BaseModel):
+    """Resultado de solicitud o confirmación de cambio de correo."""
+
+    estado: EstadoCambioCorreo
+    correo: str
+    mensaje: str
+
+
+class TotpIniciarRequest(_SchemaEstricto):
+    """Inicio de enrolamiento 2FA TOTP exigiendo reautenticación con contraseña actual."""
+
+    password_actual: str = Field(..., min_length=8, max_length=128)
+
+
+class TotpSetupStartResponse(BaseModel):
+    """Secreto temporal Base32 y URI otpauth:// para escanear en aplicación autenticadora."""
+
+    secret_manual: str
+    otpauth_uri: str
+    expira_en_segundos: int
+
+
+class TotpConfirmarRequest(_SchemaEstricto):
+    """Confirmación de activación 2FA TOTP mediante código de 6 dígitos."""
+
+    codigo: str = Field(..., min_length=6, max_length=12)
+
+
+class TotpSetupConfirmResponse(BaseModel):
+    """Confirmación de activación 2FA con emisión única de 8 códigos de recuperación."""
+
+    totp_enabled: bool = True
+    codigos_recuperacion: list[str]
+    mensaje: str
+
+
+class TotpDesactivarRequest(_SchemaEstricto):
+    """Desactivación de 2FA TOTP exigiendo contraseña actual y código TOTP o de recuperación."""
+
+    password_actual: str = Field(..., min_length=8, max_length=128)
+    codigo: str = Field(..., min_length=6, max_length=32)
+
+
+class AdminReset2faRequest(_SchemaEstricto):
+    """Restablecimiento asistido de 2FA con reautenticación step-up del operador."""
+
+    password_actual: str = Field(..., min_length=8, max_length=128)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=32)
+
+
+class KeepaliveResponse(BaseModel):
+    """Respuesta de extensión explícita de ventana de inactividad en servidor."""
+
+    activo: bool = True
+    timeout_inactividad_min: int
+    expira_en_segundos: int

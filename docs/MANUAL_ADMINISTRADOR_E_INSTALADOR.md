@@ -5,7 +5,7 @@
 
 **Condominio App — Sistema Integral de Gestión Residencial y PropTech**  
 *Conforme a la Ley de Propiedad Horizontal (LPH) y al Estándar Corporativo de Calidad Nivel 11X*  
-**Versión de Documentación:** 1.2.0 (Lanzamiento Oficial — Fases 1 a 8, Hitos 1 al 26)  
+**Versión de Documentación:** 1.3.0 (Lanzamiento Oficial — Fases 1 a 10, Hitos 1 al 30)  
 **Fecha de Emisión:** Noviembre 2026
 
 ---
@@ -32,6 +32,7 @@
   - [16. Operaciones de Garita: Control de Acceso QR y Paquetería](#16-operaciones-de-garita-control-de-acceso-qr-y-paquetería)
   - [17. Gestión de Áreas Sociales con Candado por Morosidad](#17-gestión-de-áreas-sociales-con-candado-por-morosidad)
   - [18. Checklist Diario de Conserjería y Mantenimiento de Bombas](#18-checklist-diario-de-conserjería-y-mantenimiento-de-bombas)
+  - [19. Módulos Configurables, Carga Masiva CSV, Seguridad 2FA TOTP y Recuperación CLI (`v1.3.0`)](#19-módulos-configurables-carga-masiva-csv-seguridad-2fa-totp-y-recuperación-cli-v130)
 - [ANEXO: INSTRUCCIONES PARA EXPORTAR ESTE MANUAL A FORMATO PDF](#anexo-instrucciones-para-exportar-este-manual-a-formato-pdf)
 
 ---
@@ -549,6 +550,31 @@ Herramientas operativas diseñadas para el personal de conserjería y miembros a
   - Limpieza de ascensores y cuartos de basura.
   - Inspección de cuartos de transformadores y portón vehicular.
 - **Vinculación con Incidencias:** Si un conserje completa una tarea de reparación vinculada a una avería vecinal (ejemplo: cambiar bombillo del piso 3), la incidencia pública de los vecinos se marca como **Resuelta** de manera automática.
+
+---
+
+## 19. Módulos Configurables, Carga Masiva CSV, Seguridad 2FA TOTP y Recuperación CLI (`v1.3.0`)
+
+### 19.1. Gestión Modular (9 Feature Flags) y Políticas de Sesión (`/admin/funciones`)
+- **Acceso Exclusivo:** Rol técnico `ADMINISTRADOR`.
+- Permite activar o desactivar sin borrar datos históricos los **9 módulos opcionales**: *Complementos (Estacionamientos/Maleteros)*, *Incidencias*, *Cartas Consulta*, *Pases de Visita QR*, *Paquetería*, *Reserva de Áreas Sociales*, *Checklist de Conserjería*, *Galería de Voceros* y *Bitácora de Actas*.
+- Al guardar cambios, se invalida la caché KeyDB `condo:config:{id}` y se transmite el evento WebSocket `CONFIGURACION_ACTUALIZADA` a todos los usuarios conectados.
+- Desde la misma pantalla se configuran:
+  - **Timeout de inactividad para roles privilegiados** (`5..120` min, por defecto `15` min) y **para residentes/conserje** (`5..120` min, por defecto `30` min), impuestos en servidor mediante KeyDB `session_idle:{sid}`.
+  - **Política `exigir_2fa_privilegiados`:** obliga a los roles de Junta y `ADMINISTRADOR` a enrolar y usar 2FA TOTP en cada inicio de sesión.
+
+### 19.2. Estructura Georreferenciada (4 Tipos + Mapa OSM) e Importación Masiva CSV
+- En **`/admin/estructura`** las estructuras se unifican en `4` tipos (`TORRE`, `BLOQUE`, `MANZANA`, `CALLE`) con mapa interactivo **Leaflet + OpenStreetMap** para coordenadas GPS opcionales y sección **Importar Unidades CSV** (`<= 2 MB`, máx. `1.000` filas, `SAVEPOINT` por fila, switch *"Actualizar existentes"* y soporte `E-01|E-02` para puestos).
+- En **`/admin/usuarios`** se dispone de `4` pestañas (*Pendientes*, *Crear Usuario*, *Importar CSV* hasta `500` filas con `SAVEPOINT` + Anti-CSV-Injection y descarga única de credenciales, y *Usuarios Activos*).
+
+### 19.3. Restablecimiento 2FA Asistido y Recuperación de Emergencia CLI (`--reset-2fa`)
+- **`ADMINISTRADOR` y `PRESIDENTE`** pueden restablecer el 2FA de cualquier vecino o miembro no-administrador desde `/admin/usuarios` (*Usuarios Activos* $\rightarrow$ **"Restablecer 2FA"**), previa confirmación *step-up* de su contraseña actual (y su código TOTP si tienen 2FA activo), revocando de inmediato todas las sesiones del usuario afectado.
+- **Protección de Cuentas `ADMINISTRADOR`:** Ningún endpoint HTTP permite desactivar el 2FA de una cuenta `ADMINISTRADOR` (`HTTP 403`). En caso de pérdida del dispositivo autenticador, ejecute fuera de banda en el servidor:
+
+```bash
+docker compose -f docker-compose.prod.yml exec api \
+  python -m src.bootstrap --reset-2fa --correo admin@mi-condominio.com --condominio-id 1
+```
 
 ---
 

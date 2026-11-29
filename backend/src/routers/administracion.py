@@ -22,6 +22,7 @@ from src.complementos_service import (
     resolver_condominio_id,
 )
 from src.configuracion_service import exigir_funcion_activa, obtener_configuracion_condominio
+from src.cuenta_seguridad_service import ejecutar_reset_2fa_administrativo
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -47,6 +48,7 @@ from src.redis_client import (
     get_redis_client,
 )
 from src.schemas import (
+    AdminReset2faRequest,
     AlicuotaUpdateRequest,
     ComplementoEliminadoResponse,
     ComplementosEstructuraResponse,
@@ -60,6 +62,7 @@ from src.schemas import (
     MaleteroCreate,
     MaleteroResponse,
     MaleteroUpdate,
+    MensajeResponse,
     PuestoEstacionamientoCreate,
     PuestoEstacionamientoResponse,
     PuestoEstacionamientoUpdate,
@@ -866,3 +869,33 @@ async def importar_unidades_masivo_csv(
         resumen.errores,
     )
     return resumen
+
+
+@router.post(
+    "/usuarios/{usuario_id}/reset-2fa",
+    response_model=MensajeResponse,
+    dependencies=[Depends(exigir_idempotencia("reset_2fa_admin", roles=("ADMINISTRADOR", "PRESIDENTE")))],
+    responses={
+        400: {"description": "Contraseña actual del operador incorrecta"},
+        401: {"description": "No autenticado o código 2FA del operador inválido"},
+        403: {"description": "Permisos insuficientes o intento de resetear 2FA del ADMINISTRADOR"},
+        404: {"description": "Usuario no encontrado"},
+    },
+)
+async def resetear_2fa_usuario(
+    usuario_id: int,
+    datos: AdminReset2faRequest,
+    db: AsyncSession = Depends(get_db),
+    redis_conn: aioredis.Redis = Depends(get_redis_client),
+    usuario_actual: Usuario = Depends(get_current_user),
+) -> MensajeResponse:
+    """Restablece el 2FA TOTP de un residente o miembro de Junta previa reautenticación step-up."""
+    verificar_roles(usuario_actual, ("ADMINISTRADOR", "PRESIDENTE"))
+    return await ejecutar_reset_2fa_administrativo(
+        db,
+        redis_conn,
+        usuario_actual,
+        usuario_id,
+        datos.password_actual,
+        datos.totp_code,
+    )

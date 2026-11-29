@@ -1129,6 +1129,116 @@ function handleSwitchActiveUnit(
   return jsonResp(200, user);
 }
 
+function handleHito30AccountRoute(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  state: CondominioMockState,
+): HttpMockResponse | null {
+  if (path === '/api/auth/keepalive' && method === 'POST') {
+    return withActive(state, (user) => {
+      const isAdmin = [
+        'ADMINISTRADOR',
+        'PRESIDENTE',
+        'VICEPRESIDENTE',
+        'TESORERO',
+        'SECRETARIO',
+        'VOCERO',
+      ].includes(user.rol);
+      const timeoutMin = isAdmin
+        ? state.configuracionFunciones.timeout_inactividad_admin_min
+        : state.configuracionFunciones.timeout_inactividad_residente_min;
+      return jsonResp(200, {
+        activo: true,
+        timeout_inactividad_min: timeoutMin,
+        expira_en_segundos: timeoutMin * 60,
+      });
+    });
+  }
+  if (path === '/api/auth/me/perfil' && method === 'PUT') {
+    return withActive(state, (user) => {
+      user.telefono = String(body.telefono ?? user.telefono);
+      return jsonResp(200, user);
+    });
+  }
+  if (path === '/api/auth/me/password' && method === 'PUT') {
+    return withActive(state, (user) => handleChangePassword(user, body, state));
+  }
+  if (path === '/api/auth/me/correo' && method === 'PUT') {
+    return withActive(state, (user) => {
+      const nuevo = String(body.nuevo_correo ?? '')
+        .trim()
+        .toLowerCase();
+      if (nuevo) {
+        user.correo = nuevo;
+      }
+      return jsonResp(200, {
+        estado: 'ACTUALIZADO',
+        correo: user.correo,
+        mensaje: 'Correo electrónico actualizado y sesión rotada correctamente.',
+      });
+    });
+  }
+  if (path === '/api/auth/me/correo/confirmar' && method === 'POST') {
+    return withActive(state, (user) =>
+      jsonResp(200, {
+        estado: 'ACTUALIZADO',
+        correo: user.correo,
+        mensaje: 'Nuevo correo verificado y actualizado correctamente.',
+      }),
+    );
+  }
+  return handleHito30TotpRoute(method, path, state);
+}
+
+function handleHito30TotpRoute(
+  method: string,
+  path: string,
+  state: CondominioMockState,
+): HttpMockResponse | null {
+  if (path === '/api/auth/2fa/iniciar' && method === 'POST') {
+    return withActive(state, (user) =>
+      jsonResp(200, {
+        secret_manual: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+        otpauth_uri: `otpauth://totp/Condominio%20App:${encodeURIComponent(user.correo)}?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Condominio%20App&algorithm=SHA1&digits=6&period=30`,
+        expira_en_segundos: 600,
+      }),
+    );
+  }
+  if (path === '/api/auth/2fa/confirmar' && method === 'POST') {
+    return withActive(state, () =>
+      jsonResp(200, {
+        totp_enabled: true,
+        codigos_recuperacion: [
+          'AAAA-1111',
+          'BBBB-2222',
+          'CCCC-3333',
+          'DDDD-4444',
+          'EEEE-5555',
+          'FFFF-6666',
+          'GGGG-7777',
+          'HHHH-8888',
+        ],
+        mensaje: 'Autenticación 2FA activada correctamente.',
+      }),
+    );
+  }
+  if (path === '/api/auth/2fa/desactivar' && method === 'POST') {
+    return withActive(state, () =>
+      jsonResp(200, { mensaje: 'Autenticación 2FA desactivada correctamente.' }),
+    );
+  }
+  if (path === '/api/auth/login/2fa' && method === 'POST') {
+    state.currentUser = cloneUserProfile(PROFILES.PROPIETARIO);
+    return jsonResp(200, {
+      message: 'Login 2FA exitoso',
+      rol: 'PROPIETARIO',
+      csrf_token: 'csrf-e2e-token',
+    });
+  }
+  return null;
+}
+
 function handlePhase8AuthRoute(
   method: string,
   path: string,
@@ -1147,7 +1257,7 @@ function handlePhase8AuthRoute(
   if (path === '/api/auth/unidad-activa' && method === 'PUT') {
     return withActive(state, (user) => handleSwitchActiveUnit(user, body, state));
   }
-  return null;
+  return handleHito30AccountRoute(method, path, body, state);
 }
 
 function handleAuthRoute(
@@ -2033,6 +2143,12 @@ function handleAdminRoute(
       jsonResp(200, state.usuariosPendientes.map(toPublicUserResponse)),
     );
   }
+  const reset2faMatch = /^\/api\/usuarios\/(\d+)\/reset-2fa$/.exec(path);
+  if (reset2faMatch && method === 'POST') {
+    return withRoles(state, ['ADMINISTRADOR', 'PRESIDENTE'], () =>
+      jsonResp(200, { mensaje: 'Autenticación 2FA restablecida y sesiones activas revocadas.' }),
+    );
+  }
   const tempResetMatch = /^\/api\/usuarios\/(\d+)\/reset-password-temporal$/.exec(path);
   if (tempResetMatch && method === 'POST') {
     return withRoles(state, ROLES_DIRECTIVA, (user) =>
@@ -2100,7 +2216,7 @@ function handleDiagnosticsRoute(
       const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
       return jsonResp(200, {
         estado_general: 'HEALTHY',
-        version: '1.2.0',
+        version: '1.3.0',
         entorno: 'e2e_mock',
         condominio_id: 1,
         generado_en: '2026-11-28T15:00:00Z',
@@ -2112,7 +2228,7 @@ function handleDiagnosticsRoute(
             estado: 'healthy',
             detectado: true,
             latencia_ms: 0.3,
-            detalle: 'v1.2.0 · Python 3.13 · e2e_mock',
+            detalle: 'v1.3.0 · Python 3.13 · e2e_mock',
             lineas_disponibles: 18,
           },
           {

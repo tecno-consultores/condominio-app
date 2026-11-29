@@ -20,7 +20,7 @@ import {
 
 const MOCK_RESUMEN: DiagnosticoResumenDTO = {
   estado_general: 'HEALTHY',
-  version: '1.2.0',
+  version: '1.3.0',
   entorno: 'production',
   condominio_id: 1,
   generado_en: '2026-11-28T14:00:00Z',
@@ -81,7 +81,7 @@ describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
     const data = await store.fetchResumen(500);
     expect(loadingDuringGet).toBe(true);
     expect(store.isLoading).toBe(false);
-    expect(data.version).toBe('1.2.0');
+    expect(data.version).toBe('1.3.0');
     expect(getSpy).toHaveBeenCalledWith('/api/sistema/diagnostico/resumen?lineas=500');
     expect(store.resumen?.conteo_lineas_api).toBe(42);
     expect(store.isStale).toBe(false);
@@ -101,7 +101,7 @@ describe('useDiagnosticsStore (diagnosticsStore.ts)', () => {
     await expect(store.fetchResumen()).rejects.toThrow();
     expect(store.isLoading).toBe(false);
     expect(store.isStale).toBe(true);
-    expect(store.resumen?.version).toBe('1.2.0');
+    expect(store.resumen?.version).toBe('1.3.0');
     expect(store.errorMessage).toBe('Servicio temporalmente no disponible');
 
     // Reset limpia completamente el estado y el buffer local de diagnóstico UI

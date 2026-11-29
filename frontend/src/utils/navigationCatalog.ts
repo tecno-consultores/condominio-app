@@ -41,6 +41,13 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     section: 'FINANZAS',
   },
   {
+    id: 'side-mi-cuenta',
+    label: 'Mi Cuenta y 2FA',
+    to: '/mi-cuenta',
+    icon: 'user-check',
+    section: 'FINANZAS',
+  },
+  {
     id: 'side-revision-pagos',
     label: 'Aprobación de Pagos',
     to: '/tesoreria/pagos',

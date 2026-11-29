@@ -22,6 +22,7 @@ from src.routers import (
     auth,
     configuracion,
     consultas,
+    cuenta,
     diagnostico,
     finanzas,
     incidencias,
@@ -47,6 +48,7 @@ _CSRF_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _CSRF_PUBLIC_PREAUTH_PATHS = frozenset(
     {
         "/api/auth/login",
+        "/api/auth/login/2fa",
         "/api/auth/register",
         "/api/auth/forgot-password",
         "/api/auth/reset-password",
@@ -88,7 +90,7 @@ _IS_PROD = _es_produccion()
 
 app = FastAPI(
     title="Condominio App API",
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
     docs_url=None if _IS_PROD else "/docs",
     redoc_url=None if _IS_PROD else "/redoc",
@@ -370,6 +372,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 
 # Registro de Routers
 app.include_router(auth.router)
+app.include_router(cuenta.router)
 app.include_router(pagos.router)
 app.include_router(finanzas.router)
 app.include_router(administracion.router)

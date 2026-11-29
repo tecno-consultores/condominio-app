@@ -21,6 +21,7 @@ from src.redis_client import (
 )
 from src.schemas import AuthMeResponse, UnidadOcupadaResumen
 from src.security import get_password_hash_async, verify_password_async
+from src.totp_service import count_remaining_recovery_codes
 from src.worker_scheduler import encolar_notificacion_correo
 
 
@@ -98,6 +99,10 @@ async def construir_auth_me_response(db: AsyncSession, user: Usuario) -> AuthMeR
         debe_cambiar_password=bool(getattr(user, "debe_cambiar_password", False)),
         unidad_activa_id=unidad_activa_id,
         unidades_ocupadas=ocupadas,
+        totp_enabled=bool(getattr(user, "totp_enabled", False)),
+        codigos_recuperacion_restantes=count_remaining_recovery_codes(
+            getattr(user, "totp_recovery_codes_hashes", "[]")
+        ),
     )
 
 

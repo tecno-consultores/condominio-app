@@ -444,16 +444,32 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
       return {
         title: 'Bandeja de Activación de Usuarios Fantasma',
         purpose:
-          'Aprobación de residentes pendientes, creación directa de cuentas activas, carga masiva por CSV y asignación de claves provisionales.',
+          'Aprobación de residentes pendientes, creación directa de cuentas activas, carga masiva por CSV, claves provisionales y restablecimiento asistido de 2FA.',
         steps: [
           'Use la pestaña "Pendientes" para aprobar solicitudes de auto-registro asignando unidad y rol.',
           'Use "Crear Usuario" para dar de alta directa a un residente o conserje con clave temporal obligatoria.',
           'Use "Importar CSV" para cargar hasta 500 usuarios por lote y descargar el archivo de credenciales temporales de un solo uso.',
-          'Use "Usuarios Activos" para asignar claves de acceso provisionales cuando un residente pierda acceso.',
+          'Use "Usuarios Activos" para asignar claves provisionales o restablecer el 2FA de un residente/directivo (con verificación de contraseña actual).',
         ],
         tips: [
           'Las contraseñas temporales generadas se muestran una única vez y exigen cambio obligatorio en el primer inicio de sesión.',
-          'Los cargos de Junta de Condominio requieren unidad asignada en condición de PROPIETARIO conforme a la LPH.',
+          'El restablecimiento 2FA del rol técnico ADMINISTRADOR solo puede realizarse desde consola en servidor (--reset-2fa).',
+        ],
+      };
+
+    case '/mi-cuenta':
+      return {
+        title: 'Mi Cuenta y Seguridad 2FA',
+        purpose:
+          'Autogestión segura de teléfono de contacto, cambio de correo electrónico, contraseña voluntaria y autenticación de dos factores (2FA TOTP).',
+        steps: [
+          'En "Datos y Correo", actualice su teléfono o solicite cambio de correo confirmando su contraseña actual (y código 2FA si está activo).',
+          'En "Contraseña", cambie su clave en cualquier momento; al hacerlo se cierran sesiones en otros dispositivos.',
+          'En "Autenticación 2FA", genere su código QR local para Google Authenticator, FreeOTP o Aegis, confirme con un código de 6 dígitos y guarde sus 8 códigos de recuperación.',
+        ],
+        tips: [
+          'Nombre completo y cédula permanecen en modo solo lectura para preservar la integridad legal LPH.',
+          'Guarde los 8 códigos de recuperación en un lugar seguro: cada código sirve una sola vez si pierde acceso a su teléfono.',
         ],
       };
 

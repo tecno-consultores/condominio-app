@@ -28,6 +28,30 @@ from src.redis_idempotency import (
     store_idempotency_response,
     store_local_ttl,
 )
+from src.redis_mfa_session import (
+    EMAIL_CHANGE_MAX_ATTEMPTS,
+    EMAIL_CHANGE_TTL_SECONDS,
+    MFA_CHALLENGE_MAX_ATTEMPTS,
+    MFA_CHALLENGE_TTL_SECONDS,
+    SESSION_IDLE_THROTTLE_SECONDS,
+    TOTP_ENROLL_TTL_SECONDS,
+    build_email_change_key,
+    build_mfa_challenge_key,
+    build_session_idle_key,
+    build_totp_enroll_key,
+    clear_session_idle,
+    consume_email_change_challenge,
+    consume_mfa_challenge,
+    consume_totp_enroll_secret,
+    create_mfa_challenge,
+    initialize_session_idle,
+    requeue_email_change_attempt,
+    requeue_mfa_challenge_attempt,
+    reset_local_mfa_session_state,
+    store_email_change_challenge,
+    store_totp_enroll_secret,
+    touch_or_check_session_idle,
+)
 from src.redis_reset_tokens import (
     PWD_RESET_COOLDOWN_SECONDS,
     PWD_RESET_TTL_SECONDS,
@@ -44,11 +68,17 @@ from src.redis_reset_tokens import (
 )
 
 __all__ = [
+    "EMAIL_CHANGE_MAX_ATTEMPTS",
+    "EMAIL_CHANGE_TTL_SECONDS",
     "GRACE_PERIOD_SECONDS",
     "IDEMPOTENCY_TTL_SECONDS",
     "MAX_LOCAL_SECURITY_ENTRIES",
+    "MFA_CHALLENGE_MAX_ATTEMPTS",
+    "MFA_CHALLENGE_TTL_SECONDS",
     "PWD_RESET_COOLDOWN_SECONDS",
     "PWD_RESET_TTL_SECONDS",
+    "SESSION_IDLE_THROTTLE_SECONDS",
+    "TOTP_ENROLL_TTL_SECONDS",
     "IdempotencyResponsePayload",
     "IdempotencySlotResult",
     "_local_grace_tokens",
@@ -56,24 +86,34 @@ __all__ = [
     "_local_idempotency_records",
     "acquire_idempotency_slot",
     "acquire_password_reset_cooldown",
+    "build_email_change_key",
     "build_idempotency_key",
+    "build_mfa_challenge_key",
     "build_password_reset_cooldown_key",
     "build_password_reset_key",
     "build_qr_nonce_key",
     "build_scoped_idempotency_key",
+    "build_session_idle_key",
+    "build_totp_enroll_key",
     "build_user_session_epoch_key",
     "bump_user_session_epoch",
     "burn_qr_nonce",
     "check_and_set_idempotency_key",
     "clear_account_login_failures",
     "clear_login_failures",
+    "clear_session_idle",
     "clear_user_session_revocation",
+    "consume_email_change_challenge",
+    "consume_mfa_challenge",
     "consume_password_reset_token",
+    "consume_totp_enroll_secret",
+    "create_mfa_challenge",
     "create_password_reset_token",
     "get_redis_client",
     "get_refresh_token_from_grace_period",
     "get_user_session_epoch",
     "hash_password_reset_token",
+    "initialize_session_idle",
     "is_login_locked_out",
     "is_qr_nonce_burned",
     "is_session_id_revoked",
@@ -81,11 +121,17 @@ __all__ = [
     "mark_refresh_jti_used",
     "record_login_failure",
     "release_idempotency_slot",
+    "requeue_email_change_attempt",
+    "requeue_mfa_challenge_attempt",
+    "reset_local_mfa_session_state",
     "reset_local_security_state",
     "revoke_session_id",
     "revoke_user_session",
     "rotate_refresh_token_with_grace_period",
+    "store_email_change_challenge",
     "store_idempotency_response",
+    "store_totp_enroll_secret",
+    "touch_or_check_session_idle",
 ]
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -122,6 +168,7 @@ def reset_local_security_state() -> None:
     _local_used_refresh_jtis.clear()
     reset_local_reset_token_state()
     reset_local_idempotency_state()
+    reset_local_mfa_session_state()
 
 
 def get_redis_client() -> redis.Redis:

@@ -1487,7 +1487,7 @@ async def test_listar_usuarios_activos_filtrado_orden_paginacion_y_schema() -> N
             assert ctx.presidente_id in returned_ids
             assert excluded_ids.isdisjoint(set(returned_ids))
 
-            expected_keys = {"id", "nombre", "cedula", "correo", "telefono", "es_activo", "rol"}
+            expected_keys = {"id", "nombre", "cedula", "correo", "telefono", "es_activo", "rol", "totp_enabled"}
             for item in items:
                 assert set(item.keys()) == expected_keys
                 assert item["es_activo"] is True

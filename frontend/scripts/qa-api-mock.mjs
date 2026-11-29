@@ -973,6 +973,92 @@ function handleAuthAndHealth({ method, pathname, body, user, state }) {
   if (pathname === '/api/auth/unidad-activa' && method === 'PUT') {
     return handleSwitchActiveUnit(body, user, state);
   }
+  if (pathname === '/api/auth/keepalive' && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const isAdmin = ['ADMINISTRADOR', 'PRESIDENTE', 'VICEPRESIDENTE', 'TESORERO', 'SECRETARIO', 'VOCERO'].includes(user.rol);
+    const timeoutMin = isAdmin
+      ? state.configuracionFunciones.timeout_inactividad_admin_min
+      : state.configuracionFunciones.timeout_inactividad_residente_min;
+    return jsonResp(200, {
+      activo: true,
+      timeout_inactividad_min: timeoutMin,
+      expira_en_segundos: timeoutMin * 60,
+    });
+  }
+  if (pathname === '/api/auth/me/perfil' && method === 'PUT') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const updated = { ...user, telefono: String(body.telefono ?? user.telefono) };
+    PROFILES[user.rol].telefono = updated.telefono;
+    return jsonResp(200, updated);
+  }
+  if (pathname === '/api/auth/me/password' && method === 'PUT') {
+    return handleChangePassword(body, user, state);
+  }
+  if (pathname === '/api/auth/me/correo' && method === 'PUT') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    const nuevo = String(body.nuevo_correo ?? '').trim().toLowerCase();
+    return jsonResp(200, {
+      estado: 'ACTUALIZADO',
+      correo: nuevo || user.correo,
+      mensaje: 'Correo electrónico actualizado y sesión rotada correctamente.',
+    });
+  }
+  if (pathname === '/api/auth/me/correo/confirmar' && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    return jsonResp(200, {
+      estado: 'ACTUALIZADO',
+      correo: user.correo,
+      mensaje: 'Nuevo correo verificado y actualizado correctamente.',
+    });
+  }
+  if (pathname === '/api/auth/2fa/iniciar' && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    return jsonResp(200, {
+      secret_manual: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+      otpauth_uri: `otpauth://totp/Condominio%20App:${encodeURIComponent(user.correo)}?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Condominio%20App&algorithm=SHA1&digits=6&period=30`,
+      expira_en_segundos: 600,
+    });
+  }
+  if (pathname === '/api/auth/2fa/confirmar' && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    PROFILES[user.rol].totp_enabled = true;
+    return jsonResp(200, {
+      totp_enabled: true,
+      codigos_recuperacion: [
+        'AAAA-1111',
+        'BBBB-2222',
+        'CCCC-3333',
+        'DDDD-4444',
+        'EEEE-5555',
+        'FFFF-6666',
+        'GGGG-7777',
+        'HHHH-8888',
+      ],
+      mensaje: 'Autenticación 2FA activada correctamente.',
+    });
+  }
+  if (pathname === '/api/auth/2fa/desactivar' && method === 'POST') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    PROFILES[user.rol].totp_enabled = false;
+    return jsonResp(200, { mensaje: 'Autenticación 2FA desactivada correctamente.' });
+  }
+  if (pathname === '/api/auth/login/2fa' && method === 'POST') {
+    return jsonResp(
+      200,
+      { message: 'Login 2FA exitoso', rol: 'PROPIETARIO', csrf_token: CSRF_TOKEN },
+      {
+        'Set-Cookie': `${SESSION_COOKIE_NAME}=PROPIETARIO; Path=/; HttpOnly; SameSite=Lax`,
+        'X-CSRF-Token': CSRF_TOKEN,
+      },
+    );
+  }
   if (pathname === '/api/auth/register' && method === 'POST') {
     return handleRegister(body, state);
   }
@@ -2099,6 +2185,21 @@ function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
   if (pathname === '/api/usuarios/pendientes' && method === 'GET') {
     return requireRole(user, BOARD_ADMIN_ROLES) ?? jsonResp(200, state.usuariosPendientes);
   }
+  const reset2faMatch = /^\/api\/usuarios\/(\d+)\/reset-2fa$/.exec(pathname);
+  if (reset2faMatch && method === 'POST') {
+    const err = requireRole(user, new Set(['ADMINISTRADOR', 'PRESIDENTE']));
+    if (err) return err;
+    const targetId = Number(reset2faMatch[1]);
+    const target = Object.values(PROFILES).find((u) => u.id === targetId);
+    if (!target) return jsonResp(404, { detail: 'Usuario no encontrado.' });
+    if (target.rol === 'ADMINISTRADOR') {
+      return jsonResp(403, { detail: 'El 2FA de un ADMINISTRADOR solo puede restablecerse por CLI.' });
+    }
+    target.totp_enabled = false;
+    return jsonResp(200, {
+      mensaje: 'Autenticación 2FA restablecida y sesiones activas revocadas.',
+    });
+  }
   const tempResetMatch = /^\/api\/usuarios\/(\d+)\/reset-password-temporal$/.exec(pathname);
   if (tempResetMatch && method === 'POST') {
     const err = requireRole(user, BOARD_ADMIN_ROLES);
@@ -2198,7 +2299,7 @@ function handleDiagnosticsRoutes(ctx) {
     const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
     return jsonResp(200, {
       estado_general: 'HEALTHY',
-      version: '1.2.0',
+      version: '1.3.0',
       entorno: 'qa_mock',
       condominio_id: 1,
       generado_en: new Date().toISOString(),
@@ -2210,7 +2311,7 @@ function handleDiagnosticsRoutes(ctx) {
           estado: 'healthy',
           detectado: true,
           latencia_ms: 0.4,
-          detalle: 'v1.2.0 · Python 3.13 · qa_mock',
+          detalle: 'v1.3.0 · Python 3.13 · qa_mock',
           lineas_disponibles: 14,
         },
         {

@@ -90,6 +90,7 @@ _EXPECTED_PARSER_HELPS: dict[str, str] = {
     "--estructura-tipo": "Tipo de estructura inicial (TORRE, EDIFICIO, etc.).",
     "--unidad-inicial": "Identificador de unidad inicial opcional.",
     "--allow-update-existing": "Permite actualizar nombre, teléfono y contraseña si el usuario ya existe.",
+    "--reset-2fa": "Restablece 2FA TOTP de --correo desde CLI.",
 }
 
 
@@ -1430,3 +1431,86 @@ async def test_bootstrap_rol_administrador_sin_inmueble_ni_contrato_voto() -> No
             assert contratos == []
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_cli_reset_2fa_administrador(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verifica recuperación CLI --reset-2fa para cuenta ADMINISTRADOR sin requerir contraseña."""
+    from src.bootstrap import main as bootstrap_main
+    from src.bootstrap import reset_admin_totp_2fa
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        res_adm = await bootstrap_initial_admin(
+            BootstrapConfig(
+                condominio_id=1,
+                nombre="Admin Reset 2FA",
+                cedula="V-00003099",
+                correo="admin.reset2fa@condominio.test",
+                telefono="+584120003099",
+                password="ClaveSeguraAdminReset2FA!",
+                rol="ADMINISTRADOR",
+            ),
+            session_factory=factory,
+            target_engine=engine,
+        )
+        async with factory() as s:
+            u = await s.get(Usuario, res_adm.usuario_id)
+            assert u is not None
+            u.totp_enabled = True
+            u.totp_secret_ciphertext = b"cipher"
+            u.totp_secret_iv = b"123456789012"
+            u.totp_secret_tag = b"1234567890123456"
+            u.totp_recovery_codes_hashes = '["h1"]'
+            await s.commit()
+
+        reset_res = await reset_admin_totp_2fa(
+            "admin.reset2fa@condominio.test",
+            condominio_id=1,
+            session_factory=factory,
+            target_engine=engine,
+        )
+        assert reset_res.status == "totp_reset"
+        assert reset_res.rol == "ADMINISTRADOR"
+
+        async with factory() as s_chk:
+            u_chk = await s_chk.get(Usuario, res_adm.usuario_id)
+            assert u_chk is not None
+            assert u_chk.totp_enabled is False
+            assert u_chk.totp_secret_ciphertext is None
+            assert u_chk.totp_recovery_codes_hashes == "[]"
+
+        with pytest.raises(ValueError, match="condominio_id"):
+            await reset_admin_totp_2fa("admin.reset2fa@condominio.test", condominio_id=0)
+        with pytest.raises(ValueError, match="No se encontró"):
+            await reset_admin_totp_2fa(
+                "noexiste@condominio.test", condominio_id=1, session_factory=factory, target_engine=engine
+            )
+    finally:
+        await engine.dispose()
+
+
+def test_bootstrap_cli_reset_2fa_main_invocation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verifica ejecución CLI síncrona de --reset-2fa sin requerir BOOTSTRAP_ADMIN_PASSWORD."""
+    from src.bootstrap import main as bootstrap_main
+
+    async def _fake_cli_reset(correo: str, condo_id: int) -> Any:
+        return BootstrapResult(
+            status="totp_reset",
+            usuario_id=99,
+            correo=correo,
+            rol="ADMINISTRADOR",
+            condominio_id=condo_id,
+        )
+
+    monkeypatch.setattr("src.bootstrap._execute_cli_reset_2fa", _fake_cli_reset)
+    rc = bootstrap_main(["--reset-2fa", "--correo", "admin.reset2fa@condominio.test", "--condominio-id", "1"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "totp_reset"
+    assert out["correo"] == "admin.reset2fa@condominio.test"

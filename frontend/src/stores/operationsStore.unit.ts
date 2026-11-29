@@ -1662,4 +1662,44 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('resetUsuario2fa envía step-up opcional, actualiza totp_enabled local y maneja fallos (Hito 30)', async () => {
+    const store = useOperationsStore();
+    const postSpy = vi.spyOn(apiClient, 'post');
+    store.data.usuariosActivos = [
+      buildUsuario({ id: 51, es_activo: true, rol: 'PROPIETARIO', totp_enabled: true }),
+      buildUsuario({ id: 52, es_activo: true, rol: 'TESORERO', totp_enabled: true }),
+    ];
+    store.isStale = true;
+
+    postSpy.mockImplementationOnce(
+      resolveCheckingLoading(store, { mensaje: '2FA restablecido correctamente.' }),
+    );
+    const res1 = await store.resetUsuario2fa(51, 'AdminPwd123!', ' 123456 ', 'idemp-r2fa-1');
+    expect(res1.mensaje).toBe('2FA restablecido correctamente.');
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/usuarios/51/reset-2fa',
+      { password_actual: 'AdminPwd123!', totp_code: '123456' },
+      { idempotencyKey: 'idemp-r2fa-1' },
+    );
+    expect(store.data.usuariosActivos[0]?.totp_enabled).toBe(false);
+    expect(store.data.usuariosActivos[1]?.totp_enabled).toBe(true);
+    expect(store.isStale).toBe(false);
+    expect(store.isLoading).toBe(false);
+
+    // Sin totp_code
+    postSpy.mockResolvedValueOnce({ mensaje: 'OK sin totp' });
+    await store.resetUsuario2fa(52, 'AdminPwd123!');
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/usuarios/52/reset-2fa',
+      { password_actual: 'AdminPwd123!' },
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+    expect(store.data.usuariosActivos[1]?.totp_enabled).toBe(false);
+
+    postSpy.mockImplementationOnce(rejectCheckingLoading(store, new Error('Err 2fa')));
+    await expect(store.resetUsuario2fa(51, 'AdminPwd123!')).rejects.toThrow('Err 2fa');
+    expect(store.errorMessage).toBe('No se pudo restablecer la autenticación 2FA del usuario.');
+    expect(store.isLoading).toBe(false);
+  });
 });

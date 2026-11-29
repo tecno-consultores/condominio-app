@@ -6,6 +6,7 @@ describe('Catálogo compartido de navegación RBAC (navigationCatalog.ts)', () =
     const propSections = getVisibleNavigationSections('PROPIETARIO');
     const propIds = propSections.flatMap((s) => s.links.map((l) => l.id));
     expect(propIds).toContain('side-dashboard');
+    expect(propIds).toContain('side-mi-cuenta');
     expect(propIds).toContain('side-consultas');
     expect(propIds).toContain('side-reservas');
     expect(propIds).toContain('side-pases-qr');

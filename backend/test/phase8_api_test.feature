@@ -5224,3 +5224,121 @@ Feature: Validación BDD de Caja Negra Fase 8 — PropTech v1.2.0 (Hitos 24, 25 
     And request { nombre: 'No Permitido', cedula: 'V-77112233', correo: 'noperm@condominio.test', telefono: '+584147711223', rol: 'CONSERJE' }
     When method post
     Then status 403
+
+  # ==============================================================================
+  # HITO 30: Mi Cuenta (/mi-cuenta), 2FA TOTP (SEC-16), Timeout y Reset Asistido
+  # ==============================================================================
+
+  @tier1 @hito30
+  Scenario: 84. Usuario activo actualiza teléfono, cambia contraseña/correo, renueva keepalive e inicia enrolamiento 2FA
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def admCsrf = response.csrf_token
+
+    * def uid30 = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    * def uMail = 'h30.' + uid30 + '@condominio.test'
+    * def uMail2 = 'h30.upd.' + uid30 + '@condominio.test'
+    * def uPwd1 = 'ClaveInicialH30!'
+    * def uPwd2 = 'ClaveNuevaH30!2026'
+
+    Given path '/api/usuarios'
+    And header X-CSRF-Token = admCsrf
+    And header Idempotency-Key = 'h30-create-' + java.util.UUID.randomUUID()
+    And request { nombre: "#('Cuenta H30 ' + uid30)", cedula: "#('V-30' + uid30)", correo: "#(uMail)", telefono: '+584143000001', rol: 'CONSERJE', password_temporal: "#(uPwd1)" }
+    When method post
+    Then status 201
+    * def createdUid = response.id
+
+    Given path '/api/auth/login'
+    And request { correo: "#(uMail)", password: "#(uPwd1)" }
+    When method post
+    Then status 200
+    * def uCsrf = response.csrf_token
+
+    Given path '/api/auth/change-password'
+    And header X-CSRF-Token = uCsrf
+    And header Idempotency-Key = 'h30-chpwd-' + java.util.UUID.randomUUID()
+    And request { password_actual: "#(uPwd1)", nueva_password: "#(uPwd2)" }
+    When method post
+    Then status 200
+    * def uCsrf2 = responseHeaders['X-CSRF-Token'] ? responseHeaders['X-CSRF-Token'][0] : uCsrf
+
+    Given path '/api/auth/keepalive'
+    And header X-CSRF-Token = uCsrf2
+    When method post
+    Then status 200
+    And match response.activo == true
+
+    Given path '/api/auth/me/perfil'
+    And header X-CSRF-Token = uCsrf2
+    And header Idempotency-Key = 'h30-perf-' + java.util.UUID.randomUUID()
+    And request { telefono: '+584143009999' }
+    When method put
+    Then status 200
+    And match response.telefono == '+584143009999'
+    And match response.totp_enabled == false
+
+    Given path '/api/auth/me/correo'
+    And header X-CSRF-Token = uCsrf2
+    And header Idempotency-Key = 'h30-mail-' + java.util.UUID.randomUUID()
+    And request { nuevo_correo: "#(uMail2)", password_actual: "#(uPwd2)" }
+    When method put
+    Then status 200
+    And match response.estado == 'ACTUALIZADO'
+    And match response.correo == uMail2
+    * def uCsrf3 = responseHeaders['X-CSRF-Token'] ? responseHeaders['X-CSRF-Token'][0] : uCsrf2
+
+    Given path '/api/auth/2fa/iniciar'
+    And header X-CSRF-Token = uCsrf3
+    And header Idempotency-Key = 'h30-2fa-init-' + java.util.UUID.randomUUID()
+    And request { password_actual: "#(uPwd2)" }
+    When method post
+    Then status 200
+    And match response.secret_manual == '#string'
+    And match response.otpauth_uri contains 'otpauth://totp/'
+
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def admCsrf2 = response.csrf_token
+
+    Given path '/api/usuarios/' + createdUid + '/reset-2fa'
+    And header X-CSRF-Token = admCsrf2
+    And header Idempotency-Key = 'h30-reset2fa-' + java.util.UUID.randomUUID()
+    And request { password_actual: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    And match response.mensaje contains 'restablecida'
+
+  @tier2 @hito30
+  Scenario: 85. Reto 2FA inválido devuelve 401 y PRESIDENTE recibe 403 al intentar resetear 2FA de cuenta ADMINISTRADOR
+    Given path '/api/auth/login/2fa'
+    And request { challenge_id: 'challenge-inexistente-1234567890', codigo: '123456' }
+    When method post
+    Then status 401
+
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+
+    Given path '/api/auth/me'
+    When method get
+    Then status 200
+    * def adminId = response.id
+
+    Given path '/api/auth/login'
+    And request { correo: 'presidente.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def presCsrf = response.csrf_token
+
+    Given path '/api/usuarios/' + adminId + '/reset-2fa'
+    And header X-CSRF-Token = presCsrf
+    And header Idempotency-Key = 'h30-deny-adm-' + java.util.UUID.randomUUID()
+    And request { password_actual: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 403

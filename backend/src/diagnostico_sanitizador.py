@@ -59,6 +59,15 @@ _SENSITIVE_DICT_KEYS: frozenset[str] = frozenset(
         "backup_passphrase",
         "bootstrap_admin_password",
         "token",
+        "totp_secret",
+        "totp_code",
+        "totp_secret_ciphertext",
+        "secret_manual",
+        "otpauth_uri",
+        "recovery_code",
+        "recovery_codes",
+        "codigos_recuperacion",
+        "challenge_id",
     }
 )
 
@@ -68,6 +77,7 @@ _MIN_LITERAL_SECRET_LEN = 6
 _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(Bearer\s+)(?!\[REDACTED(?:_JWT)?\])[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"(?i)otpauth://(?!\[REDACTED\])[^\s\"'|<>]+"), "otpauth://[REDACTED]"),
     (
         re.compile(
             r"(?i)((?:Set-)?Cookie\s*:\s*)(?!\s*\[REDACTED\](?:\s*[|\r\n]|$))[^\s|\r\n][^|\r\n]*?(?=\s*(?:[|\r\n]|$))"
@@ -77,7 +87,7 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/@\s]*:)(?!\[REDACTED\]@)([^@\s]+)(@)"), r"\1[REDACTED]\3"),
     (
         re.compile(
-            r"(?i)([?&](?:token|access_token|refresh_token|auth_token|api_key|apikey|password|secret)=)"
+            r"(?i)([?&](?:token|access_token|refresh_token|auth_token|api_key|apikey|password|secret|totp_secret|totp_code|recovery_code)=)"
             r"(?!\[REDACTED\](?:[&#\s\"'|]|$))[^&#\s\"'|]+"
         ),
         r"\1[REDACTED]",
@@ -88,7 +98,8 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"password_actual|secret|secret_key|api_key|apikey|auth_token|access_token|refresh_token|"
             r"csrf_token|x-csrf-token|metrics_auth_token|private_key|minio_root_password|"
             r"keydb_password|postgres_password|postgres_app_password|smtp_password|"
-            r'backup_passphrase|bootstrap_admin_password|token)"\s*:\s*")(?!\[REDACTED\]")[^"]+(")'
+            r"backup_passphrase|bootstrap_admin_password|token|totp_secret|totp_code|secret_manual|"
+            r'recovery_code|challenge_id)"\s*:\s*")(?!\[REDACTED\]")[^"]+(")'
         ),
         r"\1[REDACTED]\2",
     ),
@@ -98,7 +109,8 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"password_actual|secret|secret_key|api_key|apikey|auth_token|access_token|refresh_token|"
             r"csrf_token|x-csrf-token|metrics_auth_token|private_key|minio_root_password|"
             r"keydb_password|postgres_password|postgres_app_password|smtp_password|"
-            r"backup_passphrase|bootstrap_admin_password)\s*[=:]\s*)"
+            r"backup_passphrase|bootstrap_admin_password|totp_secret|totp_code|secret_manual|"
+            r"recovery_code|challenge_id)\s*[=:]\s*)"
             r"(?!\[REDACTED\](?:[\s,;\"'|&#]|$))[^\s,;\"'|&#]+"
         ),
         r"\1[REDACTED]",
@@ -185,16 +197,36 @@ def _redactar_lista_diagnostico(
     return limpios, total
 
 
+def _redactar_lista_sensible(items: list[Any]) -> tuple[list[Any], int]:
+    limpios: list[Any] = []
+    total = 0
+    for item in items:
+        if isinstance(item, str) and item and item not in _REDACTED_SENTINELS:
+            limpios.append("[REDACTED]")
+            total += 1
+        else:
+            limpios.append(item)
+    return limpios, total
+
+
+def _redactar_valor_sensible(valor: Any) -> tuple[Any, int] | None:
+    if isinstance(valor, str):
+        return ("[REDACTED]", 1) if (valor and valor not in _REDACTED_SENTINELS) else (valor, 0)
+    if isinstance(valor, list):
+        return _redactar_lista_sensible(valor)
+    return None
+
+
 def _redactar_valor_dict(
     clave: str,
     valor: Any,
     *,
     secretos_extra: tuple[str, ...],
 ) -> tuple[Any, int]:
-    if clave.lower() in _SENSITIVE_DICT_KEYS and isinstance(valor, str):
-        if valor and valor not in _REDACTED_SENTINELS:
-            return "[REDACTED]", 1
-        return valor, 0
+    if clave.lower() in _SENSITIVE_DICT_KEYS:
+        redacted = _redactar_valor_sensible(valor)
+        if redacted is not None:
+            return redacted
     return redactar_estructura_diagnostico(valor, secretos_extra=secretos_extra)
 
 

@@ -368,6 +368,82 @@ describe('AdminGhostUsersView.vue — Bandeja de Usuarios Fantasma Pendientes', 
     await flushPromises();
     expect(wrapper.find('#csv-usuarios-error').text()).toContain('No se pudo procesar');
 
+    // Hito 30: Reset asistido de 2FA desde Usuarios Activos (oculto para ADMINISTRADOR objetivo)
+    const { useAuthStore } = await import('../../stores/authStore');
+    const authStore = useAuthStore();
+    authStore.setProfileForTesting({
+      id: 1,
+      nombre: 'Admin',
+      cedula: 'V-1',
+      correo: 'admin@test.com',
+      telefono: '+58414',
+      es_activo: true,
+      rol: 'ADMINISTRADOR',
+      totp_enabled: true,
+    });
+    store.data.usuariosActivos = [
+      {
+        id: 20,
+        nombre: 'Residente 2FA',
+        cedula: 'V-20',
+        correo: 'res2fa@test.com',
+        telefono: '+58412',
+        es_activo: true,
+        rol: 'PROPIETARIO',
+        totp_enabled: true,
+      },
+      {
+        id: 1,
+        nombre: 'Admin',
+        cedula: 'V-1',
+        correo: 'admin@test.com',
+        telefono: '+58414',
+        es_activo: true,
+        rol: 'ADMINISTRADOR',
+        totp_enabled: true,
+      },
+    ];
+    const reset2faSpy = vi
+      .spyOn(store, 'resetUsuario2fa')
+      .mockResolvedValueOnce({ mensaje: '2FA restablecida.' });
+
+    await wrapper.find('#tab-usuarios-activos').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#badge-user-2fa-20').text()).toBe('2FA activo');
+    expect(wrapper.find('#btn-reset-2fa-20').exists()).toBe(true);
+    expect(wrapper.find('#btn-reset-2fa-1').exists()).toBe(false);
+
+    await wrapper.find('#btn-reset-2fa-20').trigger('click');
+    await wrapper.find('#input-reset2fa-password-20').setValue('123');
+    await wrapper.find('#btn-confirm-reset-2fa-20').trigger('click');
+    expect(wrapper.find('#temp-reset-error-banner').text()).toContain('mínimo 8 caracteres');
+
+    await wrapper.find('#input-reset2fa-password-20').setValue('AdminClave123!');
+    await wrapper.find('#input-reset2fa-totp-20').setValue('123456');
+    await wrapper.find('#btn-confirm-reset-2fa-20').trigger('click');
+    await flushPromises();
+    expect(reset2faSpy).toHaveBeenCalledWith(20, 'AdminClave123!', '123456', expect.any(String));
+    expect(wrapper.find('#temp-reset-success-banner').text()).toContain('2FA restablecida');
+
+    // Error al restablecer 2FA (con y sin store.errorMessage) y toggle de apertura/cierre
+    await wrapper.find('#btn-reset-2fa-20').trigger('click');
+    await wrapper.find('#btn-reset-2fa-20').trigger('click');
+    expect(wrapper.find('#input-reset2fa-password-20').exists()).toBe(false);
+
+    await wrapper.find('#btn-reset-2fa-20').trigger('click');
+    reset2faSpy.mockRejectedValueOnce(new Error('err r2fa'));
+    store.errorMessage = 'Sin permisos 2FA';
+    await wrapper.find('#input-reset2fa-password-20').setValue('AdminClave123!');
+    await wrapper.find('#btn-confirm-reset-2fa-20').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#temp-reset-error-banner').text()).toContain('Sin permisos 2FA');
+
+    reset2faSpy.mockRejectedValueOnce(new Error('err r2fa 2'));
+    store.errorMessage = null;
+    await wrapper.find('#btn-confirm-reset-2fa-20').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#temp-reset-error-banner').text()).toContain('No se pudo restablecer');
+
     wrapper.unmount();
   });
 });

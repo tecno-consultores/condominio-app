@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)
+
+import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import type { RolUsuario } from '../stores/authStore';
+
+export const IDLE_WARNING_SECONDS = 60;
+export const IDLE_ACTIVITY_THROTTLE_MS = 10_000;
+export const IDLE_BROADCAST_CHANNEL = 'condominio-idle-session';
+export const IDLE_STORAGE_SYNC_KEY = 'condominio:idle-session-sync';
+
+const PRIVILEGED_IDLE_ROLES = new Set<RolUsuario>([
+  'ADMINISTRADOR',
+  'PRESIDENTE',
+  'VICEPRESIDENTE',
+  'TESORERO',
+  'SECRETARIO',
+  'VOCERO',
+]);
+
+export type IdleSyncEventType = 'activity' | 'keepalive' | 'logout';
+
+export interface IdleSyncMessage {
+  type: IdleSyncEventType;
+  ts: number;
+}
+
+export interface UseIdleSessionGuardOptions {
+  enabled: () => boolean;
+  timeoutMinutes: () => number;
+  warningSeconds?: number;
+  onKeepalive: () => Promise<unknown>;
+  onTimeout: () => Promise<void> | void;
+}
+
+export interface UseIdleSessionGuardReturn {
+  showWarning: Ref<boolean>;
+  remainingSeconds: Ref<number>;
+  isExtending: Ref<boolean>;
+  extendSession: () => Promise<void>;
+  notifyLogoutAcrossTabs: () => void;
+  recordActivity: (now?: number) => void;
+}
+
+export function resolveIdleTimeoutMinutes(
+  role: RolUsuario | null,
+  adminMinutes: number,
+  residentMinutes: number,
+): number {
+  const isPrivileged = role !== null && PRIVILEGED_IDLE_ROLES.has(role);
+  const raw = isPrivileged ? adminMinutes : residentMinutes;
+  const parsed = Number.isFinite(raw) ? Math.floor(raw) : isPrivileged ? 15 : 30;
+  return Math.min(120, Math.max(5, parsed));
+}
+
+function parseIdleSyncMessage(raw: unknown): IdleSyncMessage | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const candidate = raw as { type?: unknown; ts?: unknown };
+  if (
+    (candidate.type === 'activity' ||
+      candidate.type === 'keepalive' ||
+      candidate.type === 'logout') &&
+    typeof candidate.ts === 'number'
+  ) {
+    return { type: candidate.type, ts: candidate.ts };
+  }
+  return null;
+}
+
+const ACTIVITY_EVENTS: readonly (keyof WindowEventMap)[] = [
+  'pointerdown',
+  'keydown',
+  'mousemove',
+  'scroll',
+  'touchstart',
+];
+
+export function useIdleSessionGuard(
+  options: UseIdleSessionGuardOptions,
+): UseIdleSessionGuardReturn {
+  const warningWindowSec = Math.max(5, Math.floor(options.warningSeconds ?? IDLE_WARNING_SECONDS));
+  const showWarning = ref<boolean>(false);
+  const remainingSeconds = ref<number>(warningWindowSec);
+  const isExtending = ref<boolean>(false);
+
+  let warningTimer: ReturnType<typeof setTimeout> | null = null;
+  let countdownInterval: ReturnType<typeof setInterval> | null = null;
+  let deadlineMs = 0;
+  let lastActivityBroadcastMs = 0;
+  let timeoutTriggered = false;
+  let channel: BroadcastChannel | null = null;
+  let listenersAttached = false;
+
+  function clearTimers(): void {
+    if (warningTimer !== null) {
+      clearTimeout(warningTimer);
+      warningTimer = null;
+    }
+    if (countdownInterval !== null) {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+    }
+  }
+
+  function broadcastSync(type: IdleSyncEventType): void {
+    const payload: IdleSyncMessage = { type, ts: Date.now() };
+    if (channel) {
+      try {
+        channel.postMessage(payload);
+      } catch {
+        // Ignorar si el canal fue cerrado
+      }
+    }
+    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+      try {
+        localStorage.setItem(IDLE_STORAGE_SYNC_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignorar en modos privados sin cuota de storage
+      }
+    }
+  }
+
+  async function triggerTimeout(shouldBroadcast: boolean): Promise<void> {
+    if (timeoutTriggered) {
+      return;
+    }
+    timeoutTriggered = true;
+    clearTimers();
+    showWarning.value = false;
+    remainingSeconds.value = 0;
+    if (shouldBroadcast) {
+      broadcastSync('logout');
+    }
+    await options.onTimeout();
+  }
+
+  function startCountdown(): void {
+    showWarning.value = true;
+    const syncRemaining = (): void => {
+      const secs = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      remainingSeconds.value = secs;
+      if (secs <= 0) {
+        void triggerTimeout(true);
+      }
+    };
+    syncRemaining();
+    countdownInterval = setInterval(syncRemaining, 1000);
+  }
+
+  function scheduleFromNow(now: number = Date.now()): void {
+    clearTimers();
+    timeoutTriggered = false;
+    showWarning.value = false;
+    remainingSeconds.value = warningWindowSec;
+    const totalMs = Math.max(60, Math.floor(options.timeoutMinutes() * 60)) * 1000;
+    const warningMs = Math.min(totalMs - 1000, warningWindowSec * 1000);
+    deadlineMs = now + totalMs;
+    const delayToWarningMs = Math.max(0, totalMs - warningMs);
+    warningTimer = setTimeout(() => {
+      startCountdown();
+    }, delayToWarningMs);
+  }
+
+  function recordActivity(now: number = Date.now()): void {
+    if (!options.enabled() || showWarning.value) {
+      return;
+    }
+    if (now - lastActivityBroadcastMs < IDLE_ACTIVITY_THROTTLE_MS) {
+      return;
+    }
+    lastActivityBroadcastMs = now;
+    scheduleFromNow(now);
+    broadcastSync('activity');
+  }
+
+  function handleWindowActivity(): void {
+    recordActivity(Date.now());
+  }
+
+  function handleRemoteMessage(msg: IdleSyncMessage | null): void {
+    if (!msg || !options.enabled()) {
+      return;
+    }
+    if (msg.type === 'logout') {
+      void triggerTimeout(false);
+      return;
+    }
+    lastActivityBroadcastMs = Math.max(lastActivityBroadcastMs, msg.ts);
+    scheduleFromNow(msg.ts);
+  }
+
+  function handleStorageEvent(event: StorageEvent): void {
+    if (event.key !== IDLE_STORAGE_SYNC_KEY || !event.newValue) {
+      return;
+    }
+    try {
+      handleRemoteMessage(parseIdleSyncMessage(JSON.parse(event.newValue)));
+    } catch {
+      // Ignorar payload malformado
+    }
+  }
+
+  async function extendSession(): Promise<void> {
+    if (isExtending.value) {
+      return;
+    }
+    isExtending.value = true;
+    try {
+      await options.onKeepalive();
+      const now = Date.now();
+      lastActivityBroadcastMs = now;
+      scheduleFromNow(now);
+      broadcastSync('keepalive');
+    } catch {
+      await triggerTimeout(true);
+    } finally {
+      isExtending.value = false;
+    }
+  }
+
+  function notifyLogoutAcrossTabs(): void {
+    clearTimers();
+    showWarning.value = false;
+    broadcastSync('logout');
+  }
+
+  function attachListeners(): void {
+    if (listenersAttached || typeof window === 'undefined') {
+      return;
+    }
+    listenersAttached = true;
+    for (const evName of ACTIVITY_EVENTS) {
+      window.addEventListener(evName, handleWindowActivity, { passive: true });
+    }
+    window.addEventListener('storage', handleStorageEvent);
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(IDLE_BROADCAST_CHANNEL);
+        channel.onmessage = (event: MessageEvent) => {
+          handleRemoteMessage(parseIdleSyncMessage(event.data));
+        };
+      } catch {
+        channel = null;
+      }
+    }
+  }
+
+  function detachListeners(): void {
+    clearTimers();
+    if (listenersAttached && typeof window !== 'undefined') {
+      for (const evName of ACTIVITY_EVENTS) {
+        window.removeEventListener(evName, handleWindowActivity);
+      }
+      window.removeEventListener('storage', handleStorageEvent);
+      listenersAttached = false;
+    }
+    if (channel) {
+      try {
+        channel.close();
+      } catch {
+        // Ignorar al cerrar canal
+      }
+      channel = null;
+    }
+  }
+
+  watch(
+    () => [options.enabled(), options.timeoutMinutes()] as const,
+    ([active]) => {
+      if (active) {
+        attachListeners();
+        scheduleFromNow(Date.now());
+      } else {
+        showWarning.value = false;
+        clearTimers();
+      }
+    },
+    { immediate: true },
+  );
+
+  onBeforeUnmount(() => {
+    detachListeners();
+  });
+
+  return {
+    showWarning,
+    remainingSeconds,
+    isExtending,
+    extendSession,
+    notifyLogoutAcrossTabs,
+    recordActivity,
+  };
+}

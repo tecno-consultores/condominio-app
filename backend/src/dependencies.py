@@ -30,6 +30,7 @@ from src.redis_client import (
     store_idempotency_response,
 )
 from src.security import decode_access_token
+from src.session_idle_guard import validar_inactividad_sesion
 
 ROLES_ACTIVOS_VALIDOS: frozenset[str] = frozenset(
     {
@@ -184,6 +185,7 @@ async def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido para el condominio activo")
     await bind_rls_tenant(db, user_condo)
     await _confirmar_revocacion_usuario(redis_conn, user, claim_uid, sid, session_epoch)
+    await validar_inactividad_sesion(db, redis_conn, user, payload)
     return user
 
 

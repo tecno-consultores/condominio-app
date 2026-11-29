@@ -115,6 +115,12 @@ describe('screenHelpCatalog.ts (Ayuda Contextual Responsiva por Ruta y Rol)', ()
     const diagnostico = getScreenHelp('/admin/diagnostico', 'ADMINISTRADOR');
     expect(diagnostico.title).toBe('Diagnóstico del Sistema y Paquete de Soporte');
     expect(diagnostico.purpose).toContain('ADMINISTRADOR');
+
+    const funciones = getScreenHelp('/admin/funciones', 'ADMINISTRADOR');
+    expect(funciones.title).toContain('Módulos Opcionales');
+
+    const miCuenta = getScreenHelp('/mi-cuenta', 'PROPIETARIO');
+    expect(miCuenta.title).toBe('Mi Cuenta y Seguridad 2FA');
   });
 
   it('retorna la ayuda fallback ante rutas desconocidas o vacías', () => {

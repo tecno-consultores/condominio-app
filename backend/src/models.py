@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -43,6 +44,11 @@ class Usuario(Base):
     unidad_activa_id: Mapped[int | None] = mapped_column(
         ForeignKey("unidades.id", ondelete="SET NULL"), nullable=True, default=None, index=True
     )
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    totp_secret_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    totp_secret_iv: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    totp_secret_tag: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    totp_recovery_codes_hashes: Mapped[str] = mapped_column(Text, default="[]", server_default="[]", nullable=False)
 
 
 class Estructura(Base):

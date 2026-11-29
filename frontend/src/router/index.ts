@@ -67,6 +67,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { requiresActive: true },
       },
       {
+        path: 'mi-cuenta',
+        name: 'mi-cuenta',
+        component: () => import('../views/account/AccountSecurityView.vue'),
+        meta: { requiresActive: true },
+      },
+      {
         path: 'finanzas/reportar-pago',
         alias: ['/pagar'],
         name: 'reportar-pago',

@@ -22,6 +22,7 @@ from src.database import AsyncSessionLocal, Base, engine
 from src.models import ContratoOcupacion, Estructura, Unidad, Usuario
 from src.schemas import _validar_correo
 from src.security import get_password_hash, validate_production_security_settings, verify_password
+from src.session_idle_guard import limpiar_totp_usuario_por_correo
 
 ROLES_BOOTSTRAP_PERMITIDOS: tuple[str, ...] = (
     "ADMINISTRADOR",
@@ -101,7 +102,7 @@ class BootstrapConfig:
 class BootstrapResult:
     """Resultado estructurado de la operación idempotente de bootstrap."""
 
-    status: Literal["created", "updated", "unchanged", "skipped"]
+    status: Literal["created", "updated", "unchanged", "skipped", "totp_reset"]
     usuario_id: int | None
     correo: str
     rol: str
@@ -407,6 +408,47 @@ async def bootstrap_initial_admin(
         return await _persistir_bootstrap(session, clean_cfg)
 
 
+async def reset_admin_totp_2fa(
+    correo: str,
+    *,
+    condominio_id: int = 1,
+    session_factory: Callable[[], AsyncSession] | None = None,
+    target_engine: AsyncEngine | None = None,
+) -> BootstrapResult:
+    """Desactiva el 2FA TOTP de una cuenta (incl. ADMINISTRADOR) exclusivamente desde CLI en servidor."""
+    if condominio_id < 1:
+        raise ValueError("condominio_id debe ser mayor o igual a 1.")
+    correo_norm = _validar_correo(correo.strip().lower()).lower()
+    active_engine = target_engine or engine
+    active_factory = session_factory or cast(Callable[[], AsyncSession], AsyncSessionLocal)
+    await _asegurar_esquema_sqlite(active_engine)
+
+    async with active_factory() as session:
+        session.sync_session.info["tenant_id"] = str(condominio_id)
+        session.sync_session.info["is_superadmin"] = False
+        user = await limpiar_totp_usuario_por_correo(session, correo_norm)
+        return BootstrapResult(
+            status="totp_reset",
+            usuario_id=user.id,
+            correo=user.correo,
+            rol=user.rol,
+            condominio_id=condominio_id,
+            unidad_id=user.unidad_activa_id,
+        )
+
+
+_CLI_STR_ARGS: tuple[tuple[str, str], ...] = (
+    ("--nombre", "Nombre completo del administrador inicial."),
+    ("--cedula", "Cédula o documento único."),
+    ("--correo", "Correo electrónico del administrador inicial."),
+    ("--telefono", "Teléfono de contacto."),
+    ("--rol", "Rol inicial Día 0 (ADMINISTRADOR/PRESIDENTE/TESORERO)."),
+    ("--estructura-nombre", "Nombre de estructura inicial opcional."),
+    ("--estructura-tipo", "Tipo de estructura inicial (TORRE, EDIFICIO, etc.)."),
+    ("--unidad-inicial", "Identificador de unidad inicial opcional."),
+)
+
+
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m src.bootstrap",
@@ -414,23 +456,14 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--from-env", action="store_true", help="Lee la configuración desde BOOTSTRAP_*.")
     parser.add_argument("--condominio-id", type=int, default=None, help="Identificador entero del tenant/condominio.")
-    parser.add_argument("--nombre", default=None, help="Nombre completo del administrador inicial.")
-    parser.add_argument("--cedula", default=None, help="Cédula o documento único.")
-    parser.add_argument("--correo", default=None, help="Correo electrónico del administrador inicial.")
-    parser.add_argument("--telefono", default=None, help="Teléfono de contacto.")
-    parser.add_argument(
-        "--rol",
-        default=None,
-        help="Rol inicial Día 0 (ADMINISTRADOR/PRESIDENTE/TESORERO).",
-    )
-    parser.add_argument("--estructura-nombre", default=None, help="Nombre de estructura inicial opcional.")
-    parser.add_argument("--estructura-tipo", default=None, help="Tipo de estructura inicial (TORRE, EDIFICIO, etc.).")
-    parser.add_argument("--unidad-inicial", default=None, help="Identificador de unidad inicial opcional.")
+    for flag, help_text in _CLI_STR_ARGS:
+        parser.add_argument(flag, default=None, help=help_text)
     parser.add_argument(
         "--allow-update-existing",
         action="store_true",
         help="Permite actualizar nombre, teléfono y contraseña si el usuario ya existe.",
     )
+    parser.add_argument("--reset-2fa", action="store_true", help="Restablece 2FA TOTP de --correo desde CLI.")
     return parser
 
 
@@ -457,6 +490,13 @@ async def _execute_cli_bootstrap(cfg: BootstrapConfig) -> BootstrapResult:
         await engine.dispose()
 
 
+async def _execute_cli_reset_2fa(correo: str, condominio_id: int) -> BootstrapResult:
+    try:
+        return await reset_admin_totp_2fa(correo, condominio_id=condominio_id)
+    finally:
+        await engine.dispose()
+
+
 def _resolver_argv_efectivo(argv: Sequence[str] | None) -> list[str]:
     """Devuelve los argumentos CLI efectivos sin mutar sys.argv."""
     return list(sys.argv[1:] if argv is None else argv)
@@ -464,10 +504,19 @@ def _resolver_argv_efectivo(argv: Sequence[str] | None) -> list[str]:
 
 def _debe_omitir_bootstrap(args: argparse.Namespace) -> bool:
     """Determina si --from-env debe omitirse por ausencia de BOOTSTRAP_ADMIN_CORREO."""
-    if not args.from_env:
+    if not args.from_env or getattr(args, "reset_2fa", False):
         return False
     correo = args.correo or os.getenv("BOOTSTRAP_ADMIN_CORREO", "").strip()
     return not correo
+
+
+def _ejecutar_accion_cli(args: argparse.Namespace) -> BootstrapResult:
+    if args.reset_2fa:
+        correo = (args.correo or os.getenv("BOOTSTRAP_ADMIN_CORREO", "")).strip()
+        condo_id = args.condominio_id if args.condominio_id is not None else _env_int_pos("BOOTSTRAP_CONDOMINIO_ID", 1)
+        return asyncio.run(_execute_cli_reset_2fa(correo, condo_id))
+    cfg = _resolve_cli_config(args)
+    return asyncio.run(_execute_cli_bootstrap(cfg))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -484,8 +533,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     try:
-        cfg = _resolve_cli_config(args)
-        result = asyncio.run(_execute_cli_bootstrap(cfg))
+        result = _ejecutar_accion_cli(args)
     except (ValueError, RuntimeError) as exc:
         print(f"Error de bootstrap Día 0: {exc}", file=sys.stderr)
         return 1

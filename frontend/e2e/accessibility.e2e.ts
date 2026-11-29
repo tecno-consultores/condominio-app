@@ -450,4 +450,30 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
     await assertViewA11yAndOverflow(admin, '/admin/estructura');
     await expect(page.locator('#estructura-csv-section')).toBeVisible();
   });
+
+  test('Hito 30 — Vista /mi-cuenta (3 pestañas y QR 2FA local) y aviso /login?reason=idle_timeout cumplen WCAG 2.1 AA', async ({
+    page,
+  }) => {
+    await installCondominioApiMock(page, { initialProfile: null });
+    const anon = Actor.named('H30IdleNotice').whoCan(BrowseTheWeb.using(page));
+    await anon.attemptsTo(NavigateTo.path('/login?reason=idle_timeout'));
+    await expect(page.locator('#login-idle-timeout-banner')).toBeVisible();
+    await assertThemeAxeAndOverflow(anon, '/login?reason=idle_timeout');
+
+    await installCondominioApiMock(page, { initialProfile: 'PROPIETARIO' });
+    const prop = Actor.named('H30Account2FA').whoCan(BrowseTheWeb.using(page));
+    await assertViewA11yAndOverflow(prop, '/mi-cuenta');
+    await expect(page.locator('#account-readonly-nombre')).toBeVisible();
+
+    await page.click('#tab-cuenta-password');
+    await expect(page.locator('#form-account-password')).toBeVisible();
+    await assertThemeAxeAndOverflow(prop, '/mi-cuenta#password');
+
+    await page.click('#tab-cuenta-2fa');
+    await expect(page.locator('#form-2fa-start')).toBeVisible();
+    await page.fill('#input-2fa-start-password', 'Propietario123!');
+    await page.click('#btn-start-2fa');
+    await expect(page.locator('#totp-setup-qr-svg')).toBeVisible();
+    await assertThemeAxeAndOverflow(prop, '/mi-cuenta#2fa-qr');
+  });
 });

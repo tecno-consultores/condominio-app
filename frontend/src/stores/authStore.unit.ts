@@ -673,4 +673,274 @@ describe('Store useAuthStore (Aislamiento SPA 11X, No Destructivo & Trimodal)', 
     expect(await authStore.fetchProfile()).toBeNull();
     expect(uiDiagnosticBuffer.value).toHaveLength(0);
   });
+
+  it('cubre flujos Hito 30: login 2FA (verify y enroll), Mi Cuenta, 2FA setup/disable, keepalive y 401 por inactividad', async () => {
+    const store = useAuthStore();
+    const apiSpy = vi.spyOn(apiClient, 'apiRequest');
+
+    // 1) Login con reto 2FA (verify)
+    apiSpy.mockResolvedValueOnce({
+      message: 'Verificación 2FA requerida',
+      rol: 'PROPIETARIO',
+      csrf_token: '',
+      requires_2fa: true,
+      mfa_mode: 'verify',
+      challenge_id: 'ch-verify-001',
+    });
+    const loginRes = await store.login('ana@test.com', 'Clave1234!');
+    expect(loginRes).toBeNull();
+    expect(store.pendingMfaChallenge).toEqual({
+      mode: 'verify',
+      challengeId: 'ch-verify-001',
+      totpSecret: null,
+      otpauthUri: null,
+      rol: 'PROPIETARIO',
+      message: 'Verificación 2FA requerida',
+    });
+
+    // verifyLogin2fa falla -> preserva errorMessage
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(401, 'Código inválido'));
+    await expect(store.verifyLogin2fa('ch-verify-001', '000000')).rejects.toThrow(
+      'Código inválido',
+    );
+    expect(store.errorMessage).toBe('Código inválido');
+
+    // verifyLogin2fa error genérico
+    apiSpy.mockRejectedValueOnce(new Error('red'));
+    await expect(store.verifyLogin2fa('ch-verify-001', '000000')).rejects.toThrow(
+      'Código de verificación 2FA inválido.',
+    );
+
+    // Login con reto 2FA enroll obligatorio y resolución con 8 códigos de recuperación
+    apiSpy.mockResolvedValueOnce({
+      message: 'Activar 2FA',
+      rol: 'PRESIDENTE',
+      csrf_token: '',
+      requires_2fa: true,
+      mfa_mode: 'enroll',
+      challenge_id: 'ch-enroll-001',
+      totp_secret: 'FAKEBASE32MOCK77',
+      otpauth_uri: 'otpauth://totp/Condominio:p@t.com?secret=FAKEBASE32MOCK77',
+    });
+    await store.login('pres@test.com', 'Clave1234!');
+    expect(store.pendingMfaChallenge?.mode).toBe('enroll');
+    expect(store.pendingMfaChallenge?.totpSecret).toBe('FAKEBASE32MOCK77');
+
+    apiSpy
+      .mockResolvedValueOnce({
+        message: 'Login 2FA exitoso',
+        rol: 'PRESIDENTE',
+        csrf_token: 'csrf-2fa',
+        codigos_recuperacion: ['AAAA-1111', 'BBBB-2222'],
+      })
+      .mockResolvedValueOnce({ ...PERFIL_ACTIVO, rol: 'PRESIDENTE', totp_enabled: true });
+    const prof2fa = await store.verifyLogin2fa('ch-enroll-001', ' 123456 ');
+    expect(prof2fa?.totp_enabled).toBe(true);
+    expect(store.pendingMfaChallenge).toBeNull();
+    expect(store.lastIssuedRecoveryCodes).toEqual(['AAAA-1111', 'BBBB-2222']);
+    expect(apiSpy).toHaveBeenNthCalledWith(5, '/api/auth/login/2fa', {
+      method: 'POST',
+      body: { challenge_id: 'ch-enroll-001', codigo: '123456' },
+    });
+
+    store.clearIssuedRecoveryCodes();
+    expect(store.lastIssuedRecoveryCodes).toBeNull();
+    store.clearMfaChallenge();
+    expect(store.pendingMfaChallenge).toBeNull();
+
+    // 2) Keepalive
+    apiSpy.mockResolvedValueOnce({
+      activo: true,
+      timeout_inactividad_min: 15,
+      expira_en_segundos: 900,
+    });
+    await expect(store.keepaliveSession()).resolves.toEqual({
+      activo: true,
+      timeout_inactividad_min: 15,
+      expira_en_segundos: 900,
+    });
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/keepalive', { method: 'POST' });
+
+    // 3) updateMyProfile (éxito, payload inválido y error genérico)
+    store.isStale = true;
+    apiSpy.mockResolvedValueOnce({ ...PERFIL_ACTIVO, telefono: '+584129998877' });
+    const updP = await store.updateMyProfile(' +584129998877 ', 'idemp-prof-1');
+    expect(updP.telefono).toBe('+584129998877');
+    expect(store.isStale).toBe(false);
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/me/perfil', {
+      method: 'PUT',
+      idempotencyKey: 'idemp-prof-1',
+      body: { telefono: '+584129998877' },
+    });
+
+    apiSpy.mockResolvedValueOnce({ bad: true });
+    await expect(store.updateMyProfile('+584129998877', 'idemp-prof-bad')).rejects.toThrow(
+      'Respuesta inválida al actualizar el perfil.',
+    );
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.updateMyProfile('+584129998877')).rejects.toThrow(
+      'No se pudo actualizar el perfil.',
+    );
+
+    // 4) changeMyPassword (con y sin totp_code, error genérico)
+    store.isStale = true;
+    apiSpy.mockResolvedValueOnce({ mensaje: 'OK', debe_cambiar_password: false });
+    await store.changeMyPassword('Actual123!', 'Nueva1234!', ' 123456 ', 'idemp-pwd-1');
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/me/password', {
+      method: 'PUT',
+      idempotencyKey: 'idemp-pwd-1',
+      body: { password_actual: 'Actual123!', nueva_password: 'Nueva1234!', totp_code: '123456' },
+    });
+    expect(store.isStale).toBe(false);
+
+    apiSpy.mockResolvedValueOnce({ mensaje: 'OK', debe_cambiar_password: false });
+    await store.changeMyPassword('Actual123!', 'Nueva1234!');
+    expect(apiSpy).toHaveBeenLastCalledWith(
+      '/api/auth/me/password',
+      expect.objectContaining({
+        method: 'PUT',
+        body: { password_actual: 'Actual123!', nueva_password: 'Nueva1234!' },
+      }),
+    );
+
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.changeMyPassword('Actual123!', 'Nueva1234!')).rejects.toThrow(
+      'No se pudo cambiar la contraseña.',
+    );
+
+    // 5) requestEmailChange & confirmEmailChange
+    apiSpy.mockResolvedValueOnce({
+      estado: 'ACTUALIZADO',
+      correo: 'nuevo@condo.test',
+      mensaje: 'Actualizado',
+    });
+    await store.requestEmailChange(' nuevo@condo.test ', 'Nueva1234!', '654321', 'idemp-em-1');
+    expect(store.data?.correo).toBe('nuevo@condo.test');
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/me/correo', {
+      method: 'PUT',
+      idempotencyKey: 'idemp-em-1',
+      body: {
+        nuevo_correo: 'nuevo@condo.test',
+        password_actual: 'Nueva1234!',
+        totp_code: '654321',
+      },
+    });
+
+    apiSpy.mockResolvedValueOnce({
+      estado: 'PENDIENTE_VERIFICACION',
+      correo: 'smtp@condo.test',
+      mensaje: 'Código enviado',
+    });
+    await store.requestEmailChange('smtp@condo.test', 'Nueva1234!');
+    expect(store.data?.correo).toBe('nuevo@condo.test');
+
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.requestEmailChange('err@condo.test', 'Nueva1234!')).rejects.toThrow(
+      'No se pudo solicitar el cambio de correo.',
+    );
+
+    apiSpy.mockResolvedValueOnce({
+      estado: 'ACTUALIZADO',
+      correo: 'smtp@condo.test',
+      mensaje: 'Confirmado',
+    });
+    await store.confirmEmailChange(' 777888 ', 'idemp-em-conf');
+    expect(store.data?.correo).toBe('smtp@condo.test');
+    expect(apiSpy).toHaveBeenLastCalledWith('/api/auth/me/correo/confirmar', {
+      method: 'POST',
+      idempotencyKey: 'idemp-em-conf',
+      body: { codigo: '777888' },
+    });
+
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.confirmEmailChange('000000')).rejects.toThrow(
+      'No se pudo verificar el nuevo correo.',
+    );
+
+    // 6) start2faSetup, confirm2faSetup, disable2fa
+    apiSpy.mockResolvedValueOnce({
+      secret_manual: 'SECRET32',
+      otpauth_uri: 'otpauth://totp/x',
+      expira_en_segundos: 600,
+    });
+    await expect(store.start2faSetup('Nueva1234!', 'idemp-2fa-i')).resolves.toMatchObject({
+      secret_manual: 'SECRET32',
+    });
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.start2faSetup('Nueva1234!')).rejects.toThrow(
+      'No se pudo iniciar la configuración 2FA.',
+    );
+
+    store.isStale = true;
+    apiSpy.mockResolvedValueOnce({
+      totp_enabled: true,
+      codigos_recuperacion: ['A1-B2', 'C3-D4'],
+      mensaje: '2FA activo',
+    });
+    await store.confirm2faSetup(' 112233 ', 'idemp-2fa-c');
+    expect(store.data?.totp_enabled).toBe(true);
+    expect(store.data?.codigos_recuperacion_restantes).toBe(2);
+    expect(store.isStale).toBe(false);
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.confirm2faSetup('112233')).rejects.toThrow(
+      'No se pudo confirmar la activación 2FA.',
+    );
+
+    store.isStale = true;
+    apiSpy.mockResolvedValueOnce({ mensaje: '2FA desactivado' });
+    await store.disable2fa('Nueva1234!', ' 112233 ', 'idemp-2fa-d');
+    expect(store.data?.totp_enabled).toBe(false);
+    expect(store.data?.codigos_recuperacion_restantes).toBe(0);
+    expect(store.isStale).toBe(false);
+    apiSpy.mockRejectedValueOnce(new Error('net'));
+    await expect(store.disable2fa('Nueva1234!', '112233')).rejects.toThrow(
+      'No se pudo desactivar el 2FA.',
+    );
+
+    // Errores ApiError explícitos y llamadas cuando data.value === null
+    store.setProfileForTesting(null);
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Tel bad'));
+    await expect(store.updateMyProfile('12345')).rejects.toThrow('Tel bad');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Pwd bad'));
+    await expect(store.changeMyPassword('a', 'b')).rejects.toThrow('Pwd bad');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(409, 'Email dup'));
+    await expect(store.requestEmailChange('a@b.c', 'p')).rejects.toThrow('Email dup');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'Code bad'));
+    await expect(store.confirmEmailChange('123456')).rejects.toThrow('Code bad');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(409, '2FA ya activo'));
+    await expect(store.start2faSetup('p')).rejects.toThrow('2FA ya activo');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(400, 'TOTP bad'));
+    await expect(store.confirm2faSetup('123456')).rejects.toThrow('TOTP bad');
+    apiSpy.mockRejectedValueOnce(new apiClient.ApiError(403, 'Política 2FA'));
+    await expect(store.disable2fa('p', '123456')).rejects.toThrow('Política 2FA');
+
+    apiSpy.mockResolvedValueOnce({ mensaje: 'OK', debe_cambiar_password: false });
+    await store.changeMyPassword('a', 'b');
+    apiSpy.mockResolvedValueOnce({ estado: 'ACTUALIZADO', correo: 'x@y.z', mensaje: 'OK' });
+    await store.requestEmailChange('x@y.z', 'p');
+    apiSpy.mockResolvedValueOnce({ estado: 'ACTUALIZADO', correo: 'x@y.z', mensaje: 'OK' });
+    await store.confirmEmailChange('123456');
+    apiSpy.mockResolvedValueOnce({ totp_enabled: true, codigos_recuperacion: [], mensaje: 'OK' });
+    await store.confirm2faSetup('123456');
+    apiSpy.mockResolvedValueOnce({ mensaje: 'OK' });
+    await store.disable2fa('p', '123456');
+
+    // 7) 401 por inactividad redirige a /login?reason=idle_timeout
+    const { registerAuthRouter } = await import('./authStore');
+    const mockPush = vi.fn().mockResolvedValue(undefined);
+    registerAuthRouter({
+      currentRoute: { value: { path: '/mi-cuenta', fullPath: '/mi-cuenta' } },
+      push: mockPush,
+    } as unknown as Parameters<typeof registerAuthRouter>[0]);
+    try {
+      store.setProfileForTesting(PERFIL_ACTIVO);
+      await store.handleUnauthorizedError(
+        new apiClient.ApiError(401, 'Sesión cerrada por inactividad'),
+      );
+      expect(store.errorMessage).toContain('inactividad');
+      expect(mockPush).toHaveBeenCalledWith({ path: '/login', query: { reason: 'idle_timeout' } });
+    } finally {
+      registerAuthRouter(null as unknown as Parameters<typeof registerAuthRouter>[0]);
+    }
+  });
 });

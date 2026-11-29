@@ -190,7 +190,7 @@ def _aislar_estado_redis() -> Generator[None]:
 
 async def test_exports_y_singleton_get_redis_client() -> None:
     """Valida __all__, inicialización perezosa singleton y reinicio limpio del cliente."""
-    assert len(redis_exports) == 42
+    assert len(redis_exports) == 64
     for symbol in redis_exports:
         assert hasattr(redis_client, symbol)
 

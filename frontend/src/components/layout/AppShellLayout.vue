@@ -6,6 +6,10 @@ import { computed, ref, watch } from 'vue';
 import { RouterView, useRoute, useRouter } from 'vue-router';
 import { useDiagnosticsCollector } from '../../composables/useDiagnosticsCollector';
 import {
+  resolveIdleTimeoutMinutes,
+  useIdleSessionGuard,
+} from '../../composables/useIdleSessionGuard';
+import {
   getEventTypeLabel,
   useRealtimeNotifications,
   type RealtimeConnectionState,
@@ -41,6 +45,7 @@ const isHelpOpen = ref(false);
 const isMobileMenuOpen = ref(false);
 const isSwitchingUnit = ref(false);
 const unitSwitchError = ref<string | null>(null);
+const idleDialogRef = ref<HTMLDialogElement | null>(null);
 
 const WS_BADGE_META: Record<RealtimeConnectionState, { glyph: string; label: string }> = {
   connected: { glyph: '●', label: 'En vivo' },
@@ -149,12 +154,56 @@ const staleBannerMessage = computed(
     authStore.errorMessage,
 );
 
+const idleTimeoutMinutes = computed<number>(() =>
+  resolveIdleTimeoutMinutes(
+    authStore.userRole,
+    featureFlagsStore.timeoutInactividadAdminMin,
+    featureFlagsStore.timeoutInactividadResidenteMin,
+  ),
+);
+
+async function handleIdleTimeout(): Promise<void> {
+  isMobileMenuOpen.value = false;
+  dismissWsEvent();
+  disconnectWs();
+  await authStore.logout();
+  await router.push({ path: '/login', query: { reason: 'idle_timeout' } });
+}
+
+const {
+  showWarning: isIdleWarningOpen,
+  remainingSeconds: idleRemainingSeconds,
+  isExtending: isIdleExtending,
+  extendSession: handleExtendSession,
+  notifyLogoutAcrossTabs,
+} = useIdleSessionGuard({
+  enabled: () => authStore.isActiveUser,
+  timeoutMinutes: () => idleTimeoutMinutes.value,
+  onKeepalive: () => authStore.keepaliveSession(),
+  onTimeout: handleIdleTimeout,
+});
+
+watch(isIdleWarningOpen, (open) => {
+  const dlg = idleDialogRef.value;
+  if (!dlg) {
+    return;
+  }
+  if (open) {
+    if (!dlg.open && typeof dlg.showModal === 'function') {
+      dlg.showModal();
+    }
+  } else if (dlg.open && typeof dlg.close === 'function') {
+    dlg.close();
+  }
+});
+
 async function handleNavigate(to: string): Promise<void> {
   authStore.setRbacNotice(null);
   await router.push(to);
 }
 
 async function handleLogout(): Promise<void> {
+  notifyLogoutAcrossTabs();
   isMobileMenuOpen.value = false;
   dismissWsEvent();
   disconnectWs();
@@ -355,6 +404,48 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
       :role="authStore.userRole"
       @close="isHelpOpen = false"
     />
+
+    <dialog
+      id="dialog-idle-session-warning"
+      ref="idleDialogRef"
+      class="idle-dialog"
+      closedby="none"
+      aria-labelledby="idle-dialog-title"
+      aria-describedby="idle-dialog-desc"
+      @cancel.prevent
+    >
+      <div class="idle-dialog__card">
+        <h2 id="idle-dialog-title" class="idle-dialog__title">
+          Su sesión está por expirar por inactividad
+        </h2>
+        <p id="idle-dialog-desc" class="idle-dialog__desc">
+          Por su seguridad, cerraremos la sesión automáticamente en
+          <strong id="idle-countdown-seconds" class="tabular-num" aria-live="polite"
+            >{{ idleRemainingSeconds }}s</strong
+          >.
+        </p>
+        <div class="idle-dialog__actions">
+          <button
+            id="btn-idle-keepalive"
+            type="button"
+            class="idle-dialog__btn idle-dialog__btn--primary"
+            autofocus
+            :disabled="isIdleExtending"
+            @click="handleExtendSession"
+          >
+            {{ isIdleExtending ? 'Renovando...' : 'Continuar sesión' }}
+          </button>
+          <button
+            id="btn-idle-logout"
+            type="button"
+            class="idle-dialog__btn idle-dialog__btn--secondary"
+            @click="handleLogout"
+          >
+            Cerrar sesión ahora
+          </button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </template>
 
@@ -615,6 +706,81 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
   color: var(--brand-accent);
   font-size: 0.75rem;
   font-weight: 800;
+}
+
+.idle-dialog {
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-inline-size: min(28rem, calc(100vw - 2rem));
+  inline-size: 100%;
+  margin: auto;
+}
+
+.idle-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.idle-dialog::backdrop {
+  background-color: oklch(15% 0.02 255 / 0.65);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.idle-dialog[open] {
+  display: block;
+}
+
+.idle-dialog__card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-block-start: 4px solid var(--status-warn-border);
+  border-radius: var(--radius-lg);
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  color: var(--text-primary);
+}
+
+.idle-dialog__title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+
+.idle-dialog__desc {
+  margin: 0;
+  font-size: 0.925rem;
+  color: var(--text-secondary);
+}
+
+.idle-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: flex-end;
+}
+
+.idle-dialog__btn {
+  min-block-size: 2.75rem;
+  padding: 0.55rem 1rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.idle-dialog__btn--primary {
+  border: none;
+  background-color: var(--brand-600);
+  color: var(--text-on-accent);
+}
+
+.idle-dialog__btn--secondary {
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
 }
 
 @media (min-width: 768px) {

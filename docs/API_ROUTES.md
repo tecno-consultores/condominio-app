@@ -1,7 +1,7 @@
 # Mapa de Vistas (GUI) y Rutas API
 **Proyecto:** Condominio App
-**Versión:** 1.2.0+ (Fase 10 — Hitos 28 y 29: Feature Flags, Mapa Leaflet/OSM, Pie Global, Alta Directa y Carga Masiva CSV)
-**Inventario Verificado:** `27` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `90` endpoints HTTP REST (`89` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `12` routers FastAPI
+**Versión:** 1.3.0 (Fase 10 Completa — Hitos 28, 29 y 30: Feature Flags, Mapa Leaflet/OSM, Pie Global, Alta Directa/CSV, Mi Cuenta, 2FA TOTP `AES-256-GCM` y Timeout Dual)
+**Inventario Verificado:** `28` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `100` endpoints HTTP REST (`99` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `13` routers FastAPI
 
 Este documento integra la navegación del Frontend (Vue 3), el diseño de la Interfaz Gráfica (UI/UX) y los Endpoints del Backend (FastAPI) requeridos para cada pantalla.
 
@@ -11,15 +11,26 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 
 ## 1. Módulo de Autenticación y Registro
 
-### 🖥️ Vista: Pantalla de Inicio de Sesión, Registro y Recuperación de Contraseña
-* **Ruta Vue:** `/login` | `/register` | `/recuperar-clave` (`ForgotResetPasswordView.vue`) | `/cambiar-clave-obligatorio` (`ForceChangePasswordView.vue`)
-* **Diseño GUI (Registro y Recuperación):** 
+### 🖥️ Vista: Pantalla de Inicio de Sesión, Registro, Recuperación y Autogestión de Cuenta (`/mi-cuenta`)
+* **Ruta Vue:** `/login` | `/register` | `/recuperar-clave` (`ForgotResetPasswordView.vue`) | `/cambiar-clave-obligatorio` (`ForceChangePasswordView.vue`) | `/mi-cuenta` (`AccountSecurityView.vue`)
+* **Diseño GUI (Registro, Recuperación, 2FA y Autogestión):** 
   * Formulario público: Nombre, Cédula, Correo, Teléfono.
   * Selectores: Buscador de Unidad (Ej. "A-42") y un selector de estatus inicial ("Soy Propietario" / "Soy Inquilino").
-  * **Recuperación Autoservicio y Cambio Obligatorio:** Enlace `#link-forgot-password` hacia `/recuperar-clave` (solicitud anti-enumeración y restablecimiento con token de 15 min) y redirección forzosa a `/cambiar-clave-obligatorio` cuando `debe_cambiar_password = true` tras un reset temporal asignado por Junta.
+  * **Recuperación Autoservicio, 2FA en Login y Cambio Obligatorio:** Enlace `#link-forgot-password` hacia `/recuperar-clave`, paso interactivo 2FA (`verify` / `enroll` con QR SVG local y códigos de respaldo) en `/login`, banner `#login-idle-timeout-banner` tras cierre por inactividad (`?reason=idle_timeout`), y redirección forzosa a `/cambiar-clave-obligatorio` cuando `debe_cambiar_password = true`.
+  * **Mi Cuenta (`/mi-cuenta`):** `3` pestañas accesibles (*Datos y Correo*, *Contraseña*, *Autenticación 2FA*) con actualización de perfil, cambio de correo en dos pasos con código temporal, cambio de contraseña voluntario, activación/desactivación de 2FA TOTP (QR SVG local + entrega única/descarga `.txt` de `8` códigos de respaldo) y aviso de política cuando `exigir_2fa_privilegiados` está activo.
+  * **Guardia de Inactividad Multi-Pestaña:** Diálogo nativo `<dialog id="dialog-idle-session-warning" closedby="none">` con cuenta regresiva de `60s`, botón **"Continuar sesión"** (`POST /api/auth/keepalive`) y sincronización entre pestañas (`BroadcastChannel` + `localStorage`).
   * **Pantalla de Bloqueo:** Al completar el registro, el usuario es redirigido a `/espera-aprobacion` con un mensaje fijo: *"Registro completado. Esperando validación de la Junta"*.
 * **Endpoints FastAPI:**
-  * `POST /api/auth/login`: Autentica con lockout Lua atómico (`5` fallos / IP y `10` globales / cuenta en `15m` -> `429`), preservación de revocaciones administrativas activas (`403`), mitigación anti-timing (`DUMMY_PASSWORD_HASH`) y entrega JWT (`access_token` + `refresh_token` con claims `typ`/`iat`/`iss`/`aud`/`condominio_id`/`sv`) en cookies `HttpOnly` junto con `csrf_token` (`X-CSRF-Token`) y bandera `debe_cambiar_password`.
+  * `POST /api/auth/login`: Autentica con lockout Lua atómico (`5` fallos / IP y `10` globales / cuenta en `15m` -> `429`), preservación de revocaciones administrativas activas (`403`), mitigación anti-timing (`DUMMY_PASSWORD_HASH`), desafío `SEC-16` (`requiere_2fa`, `modo_2fa`: `verify`/`enroll`, `challenge_id`) cuando el usuario tiene 2FA activo o aplica `exigir_2fa_privilegiados`, y entrega JWT (`access_token` + `refresh_token` con `idle: true` y ventana `session_idle:{sid}` en KeyDB) en cookies `HttpOnly` junto con `csrf_token` (`X-CSRF-Token`) y `debe_cambiar_password`.
+  * `POST /api/auth/login/2fa`: Completa el desafío `SEC-16` (`mfa_challenge:{id}`, TTL `300s`, máx. `5` intentos, consumo atómico `GETDEL` en KeyDB) validando código TOTP de `6` dígitos o código de recuperación de un solo uso (o confirmando enrolamiento obligatorio) y emite la sesión completa.
+  * `POST /api/auth/keepalive`: Renueva explícitamente la ventana deslizante de inactividad `session_idle:{sid}` en KeyDB y retorna los segundos restantes.
+  * `PUT /api/auth/me/perfil`: Actualiza nombre y teléfono del usuario autenticado. *[Header: `Idempotency-Key`]*
+  * `PUT /api/auth/me/password`: Cambio voluntario de contraseña verificando clave actual, incrementando `session_epoch` y revocando otras sesiones. *[Header: `Idempotency-Key`]*
+  * `PUT /api/auth/me/correo`: Solicita cambio de correo con verificación de contraseña actual, emitiendo código de `6` dígitos (`email_change:{uid}`, TTL `900s`) por SMTP al nuevo correo. *[Header: `Idempotency-Key`]*
+  * `POST /api/auth/me/correo/confirmar`: Confirma el código temporal de cambio de correo y actualiza la dirección verificando unicidad. *[Header: `Idempotency-Key`]*
+  * `POST /api/auth/2fa/iniciar`: Inicia el enrolamiento TOTP (`totp_enroll:{uid}`, TTL `600s`) verificando contraseña actual y devolviendo `otpauth_uri` + secreto manual. *[Header: `Idempotency-Key`]*
+  * `POST /api/auth/2fa/confirmar`: Verifica el código TOTP de `6` dígitos, cifra el secreto con `AES-256-GCM` en BD y entrega una única vez `8` códigos de recuperación (`HMAC-SHA256`). *[Header: `Idempotency-Key`]*
+  * `POST /api/auth/2fa/desactivar`: Desactiva 2FA verificando contraseña + TOTP (bloqueado `403` si `exigir_2fa_privilegiados` aplica al rol) e incrementa `session_epoch`. *[Header: `Idempotency-Key`]*
   * `POST /api/auth/register`: Crea usuario "Fantasma" verificando existencia de la unidad solicitada (`404 Not Found`). *[Header: `Idempotency-Key` `8..128` caracteres, TTL `86400s`]* -> Dispara notificación por correo.
   * `POST /api/auth/refresh`: Rota el par `access_token` / `refresh_token` con periodo de gracia concurrente de `5s`, revoca el `sid` completo ante reuso tardío (`401`), preserva `debe_cambiar_password`, `unidad_activa_id` y `unidades_ocupadas` en la respuesta y rota `X-CSRF-Token`.
   * `POST /api/auth/logout`: Revoca individualmente la sesión activa del dispositivo (`sid` y `jti`) en KeyDB (cerrando también cualquier `WS /ws/notificaciones` activo con `4401`), purga cookies y emite `Clear-Site-Data: "cookies", "storage", "cache"`.
@@ -352,4 +363,14 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 88 | `POST` | `/api/usuarios/importar-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key` (`hash_body=False`); carga masiva `<= 2 MB` / `500` filas con `SAVEPOINT` y Anti-CSV-Injection |
 | 89 | `GET` | `/api/estructura/unidades/plantilla-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`; descarga plantilla CSV oficial de unidades y complementos |
 | 90 | `POST` | `/api/estructura/unidades/importar-csv` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key` (`hash_body=False`); carga masiva `<= 2 MB` / `1.000` filas (`?actualizar_existentes=false\|true`, `E-01\|E-02`, `Decimal`) |
-| 91 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub, incl. `CONFIGURACION_ACTUALIZADA`) |
+| 91 | `POST` | `/api/auth/login/2fa` | `auth.py` | Pre-auth `SEC-16` (`mfa_challenge:{id}` consumo atómico `GETDEL` en KeyDB, `verify`/`enroll`, código TOTP o recuperación) |
+| 92 | `POST` | `/api/auth/keepalive` | `cuenta.py` | Activo autenticado; renueva ventana deslizante `session_idle:{sid}` en KeyDB |
+| 93 | `PUT` | `/api/auth/me/perfil` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; actualiza nombre y teléfono propios |
+| 94 | `PUT` | `/api/auth/me/password` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; rotación voluntaria de contraseña + incremento `session_epoch` |
+| 95 | `PUT` | `/api/auth/me/correo` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; inicia cambio de correo con código temporal `900s` |
+| 96 | `POST` | `/api/auth/me/correo/confirmar` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; confirma código de cambio de correo |
+| 97 | `POST` | `/api/auth/2fa/iniciar` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; genera enrolamiento TOTP (`totp_enroll:{uid}`, `600s`) |
+| 98 | `POST` | `/api/auth/2fa/confirmar` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; cifra secreto `AES-256-GCM` y emite `8` códigos de recuperación |
+| 99 | `POST` | `/api/auth/2fa/desactivar` | `cuenta.py` | Activo autenticado + `Idempotency-Key`; desactiva 2FA (bloqueado `403` bajo política obligatoria) |
+| 100 | `POST` | `/api/usuarios/{usuario_id}/reset-2fa` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE` + `Idempotency-Key` + verificación step-up; bloqueado `403` si el objetivo es `ADMINISTRADOR` (solo CLI `--reset-2fa`) |
+| 101 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub, incl. `CONFIGURACION_ACTUALIZADA`) |

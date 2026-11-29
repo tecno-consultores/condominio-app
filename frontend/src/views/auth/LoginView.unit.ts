@@ -152,4 +152,112 @@ describe('LoginView.vue', () => {
     await flushPromises();
     expect(pushMock).toHaveBeenCalledWith('/cambiar-clave-obligatorio');
   });
+
+  it('muestra aviso ?reason=idle_timeout y completa flujos 2FA verify y enroll con códigos de respaldo (Hito 30)', async () => {
+    currentQuery = { reason: 'idle_timeout' };
+    const wrapper = mount(LoginView, {
+      global: {
+        stubs: { 'router-link': true },
+      },
+    });
+    expect(wrapper.find('#login-idle-timeout-banner').exists()).toBe(true);
+    expect(wrapper.find('#login-idle-timeout-banner').text()).toContain('inactividad');
+
+    const store = useAuthStore();
+    vi.spyOn(store, 'login').mockImplementationOnce(async () => {
+      store.pendingMfaChallenge = {
+        mode: 'enroll',
+        challengeId: 'ch-enroll-view',
+        totpSecret: 'FAKEBASE32MOCK77',
+        otpauthUri: 'otpauth://totp/Condominio:p@test.com?secret=FAKEBASE32MOCK77',
+        rol: 'PRESIDENTE',
+        message: 'Debe activar 2FA',
+      };
+      return null;
+    });
+
+    await wrapper.find('#login-correo').setValue('pres@test.com');
+    await wrapper.find('#login-password').setValue('ClaveSegura123!');
+    await wrapper.find('#login-form').trigger('submit.prevent');
+    await flushPromises();
+
+    expect(wrapper.find('#form-login-2fa').exists()).toBe(true);
+    expect(wrapper.find('#login-2fa-qr-svg').exists()).toBe(true);
+    expect(wrapper.find('#login-2fa-manual-secret').text()).toBe('FAKEBASE32MOCK77');
+
+    // Validación código corto
+    await wrapper.find('#login-2fa-code').setValue('123');
+    await wrapper.find('#form-login-2fa').trigger('submit.prevent');
+    expect(wrapper.find('#login-error-banner').text()).toContain('6 dígitos');
+
+    // Completar enrolamiento 2FA -> muestra códigos de recuperación antes de navegar
+    vi.spyOn(store, 'verifyLogin2fa').mockImplementationOnce(async () => {
+      store.pendingMfaChallenge = null;
+      store.lastIssuedRecoveryCodes = ['AAAA-1111', 'BBBB-2222'];
+      return {
+        id: 5,
+        nombre: 'Presidente',
+        cedula: 'V-5',
+        correo: 'pres@test.com',
+        telefono: '+58414',
+        es_activo: true,
+        rol: 'PRESIDENTE',
+        totp_enabled: true,
+      };
+    });
+    await wrapper.find('#login-2fa-code').setValue('123456');
+    await wrapper.find('#form-login-2fa').trigger('submit.prevent');
+    await flushPromises();
+    expect(wrapper.find('#login-recovery-codes-panel').exists()).toBe(true);
+
+    await wrapper.find('#btn-login-recovery-continue').trigger('click');
+    await flushPromises();
+    expect(pushMock).toHaveBeenCalledWith('/dashboard');
+
+    // Modo verify (sin QR) + error en verifyLogin2fa + volver al inicio de sesión
+    store.pendingMfaChallenge = {
+      mode: 'verify',
+      challengeId: 'ch-verify-view',
+      totpSecret: null,
+      otpauthUri: null,
+      rol: 'PROPIETARIO',
+      message: 'Ingrese código 2FA',
+    };
+    await flushPromises();
+    expect(wrapper.find('#login-2fa-enroll-box').exists()).toBe(false);
+
+    store.errorMessage = 'Código incorrecto';
+    vi.spyOn(store, 'verifyLogin2fa').mockRejectedValueOnce(new Error('Código incorrecto'));
+    await wrapper.find('#login-2fa-code').setValue('000000');
+    await wrapper.find('#form-login-2fa').trigger('submit.prevent');
+    await flushPromises();
+    expect(wrapper.find('#login-error-banner').text()).toContain('Código incorrecto');
+
+    vi.spyOn(store, 'verifyLogin2fa').mockResolvedValueOnce({
+      id: 7,
+      nombre: 'Residente',
+      cedula: 'V-7',
+      correo: 'res@test.com',
+      telefono: '+58412',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+    });
+    await wrapper.find('#login-2fa-code').setValue('654321');
+    await wrapper.find('#form-login-2fa').trigger('submit.prevent');
+    await flushPromises();
+    expect(pushMock).toHaveBeenCalledWith('/dashboard');
+
+    store.pendingMfaChallenge = {
+      mode: 'verify',
+      challengeId: 'ch-back',
+      totpSecret: null,
+      otpauthUri: null,
+      rol: 'PROPIETARIO',
+      message: 'Volver',
+    };
+    await flushPromises();
+    await wrapper.find('#btn-login-2fa-back').trigger('click');
+    expect(store.pendingMfaChallenge).toBeNull();
+    expect(wrapper.find('#login-form').exists()).toBe(true);
+  });
 });

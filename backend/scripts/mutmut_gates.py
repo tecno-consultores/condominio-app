@@ -68,6 +68,7 @@ TARGETS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
     ("src/bootstrap.py", ("tests/test_bootstrap_cli.unit.py",), True),
     ("src/complementos_service.py", ("tests/test_administracion.unit.py",), False),
     ("src/configuracion_service.py", ("tests/test_configuracion_flags.unit.py",), False),
+    ("src/cuenta_seguridad_service.py", ("tests/test_cuenta_seguridad_2fa.unit.py",), False),
     ("src/database.py", ("tests/test_database.unit.py",), True),
     ("src/dependencies.py", ("tests/test_dependencies.unit.py",), False),
     ("src/diagnostico_sanitizador.py", ("tests/test_diagnostico.unit.py",), True),
@@ -85,10 +86,17 @@ TARGETS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
     ("src/realtime_pubsub.py", ("tests/test_realtime_ws.unit.py",), False),
     ("src/redis_client.py", ("tests/test_redis_client.unit.py",), True),
     ("src/redis_idempotency.py", ("tests/test_redis_client.unit.py",), True),
+    ("src/redis_mfa_session.py", ("tests/test_cuenta_seguridad_2fa.unit.py",), True),
     ("src/redis_reset_tokens.py", ("tests/test_redis_client.unit.py",), True),
     ("src/auth_recovery_service.py", ("tests/test_auth.unit.py",), False),
     ("src/schemas_validators.py", ("tests/test_schemas.unit.py",), True),
     ("src/security.py", ("tests/test_security_11x.unit.py",), False),
+    (
+        "src/session_idle_guard.py",
+        ("tests/test_cuenta_seguridad_2fa.unit.py", "tests/test_bootstrap_cli.unit.py"),
+        False,
+    ),
+    ("src/totp_service.py", ("tests/test_cuenta_seguridad_2fa.unit.py",), True),
     (
         "src/worker.py",
         (
@@ -118,6 +126,7 @@ EXCLUDED_DECLARATIVE_AND_TRANSPORT: frozenset[str] = frozenset(
         "src/routers/auth.py",
         "src/routers/configuracion.py",
         "src/routers/consultas.py",
+        "src/routers/cuenta.py",
         "src/routers/diagnostico.py",
         "src/routers/finanzas.py",
         "src/routers/incidencias.py",

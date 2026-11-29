@@ -74,6 +74,8 @@ export interface UsuarioPerfil {
   debe_cambiar_password?: boolean;
   unidad_activa_id?: number | null;
   unidades_ocupadas?: UnidadOcupadaResumen[];
+  totp_enabled?: boolean;
+  codigos_recuperacion_restantes?: number;
 }
 
 export interface AuthSessionResponse {
@@ -83,6 +85,46 @@ export interface AuthSessionResponse {
   debe_cambiar_password?: boolean;
   unidad_activa_id?: number | null;
   unidades_ocupadas?: UnidadOcupadaResumen[];
+  requires_2fa?: boolean;
+  mfa_mode?: 'verify' | 'enroll' | null;
+  challenge_id?: string | null;
+  totp_secret?: string | null;
+  otpauth_uri?: string | null;
+  codigos_recuperacion?: string[] | null;
+  idle_timeout_minutes?: number | null;
+}
+
+export interface PendingMfaChallenge {
+  mode: 'verify' | 'enroll';
+  challengeId: string;
+  totpSecret: string | null;
+  otpauthUri: string | null;
+  rol: RolUsuario;
+  message: string;
+}
+
+export interface CambioCorreoResponse {
+  estado: 'ACTUALIZADO' | 'PENDIENTE_VERIFICACION';
+  correo: string;
+  mensaje: string;
+}
+
+export interface TotpSetupStartResponse {
+  secret_manual: string;
+  otpauth_uri: string;
+  expira_en_segundos: number;
+}
+
+export interface TotpSetupConfirmResponse {
+  totp_enabled: boolean;
+  codigos_recuperacion: string[];
+  mensaje: string;
+}
+
+export interface KeepaliveResponse {
+  activo: boolean;
+  timeout_inactividad_min: number;
+  expira_en_segundos: number;
 }
 
 export interface MensajeAuthResponse {
@@ -129,6 +171,8 @@ export const useAuthStore = defineStore('auth', () => {
   const lastUpdatedAt = ref<number | null>(null);
   const sessionHydrated = ref<boolean>(false);
   const rbacNotice = ref<string | null>(null);
+  const pendingMfaChallenge = ref<PendingMfaChallenge | null>(null);
+  const lastIssuedRecoveryCodes = ref<string[] | null>(null);
 
   const isAuthenticated = computed<boolean>(() => data.value !== null);
   const isGhostUser = computed<boolean>(
@@ -155,6 +199,8 @@ export const useAuthStore = defineStore('auth', () => {
     errorMessage.value = null;
     lastUpdatedAt.value = null;
     rbacNotice.value = null;
+    pendingMfaChallenge.value = null;
+    lastIssuedRecoveryCodes.value = null;
     sessionHydrated.value = true;
     resetCsrfToken();
   }
@@ -206,11 +252,24 @@ export const useAuthStore = defineStore('auth', () => {
   async function login(correo: string, password: string): Promise<UsuarioPerfil | null> {
     isLoading.value = true;
     errorMessage.value = null;
+    pendingMfaChallenge.value = null;
+    lastIssuedRecoveryCodes.value = null;
     try {
-      await apiRequest<AuthSessionResponse>('/api/auth/login', {
+      const session = await apiRequest<AuthSessionResponse>('/api/auth/login', {
         method: 'POST',
         body: { correo, password },
       });
+      if (session?.requires_2fa && session.challenge_id) {
+        pendingMfaChallenge.value = {
+          mode: session.mfa_mode === 'enroll' ? 'enroll' : 'verify',
+          challengeId: session.challenge_id,
+          totpSecret: session.totp_secret ?? null,
+          otpauthUri: session.otpauth_uri ?? null,
+          rol: session.rol,
+          message: session.message,
+        };
+        return null;
+      }
       const profile = await fetchProfile();
       sessionHydrated.value = true;
       return profile;
@@ -221,6 +280,44 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       isLoading.value = false;
     }
+  }
+
+  async function verifyLogin2fa(
+    challengeId: string,
+    codigo: string,
+  ): Promise<UsuarioPerfil | null> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const session = await apiRequest<AuthSessionResponse>('/api/auth/login/2fa', {
+        method: 'POST',
+        body: { challenge_id: challengeId, codigo: codigo.trim() },
+      });
+      pendingMfaChallenge.value = null;
+      lastIssuedRecoveryCodes.value =
+        Array.isArray(session?.codigos_recuperacion) && session.codigos_recuperacion.length > 0
+          ? session.codigos_recuperacion
+          : null;
+      const profile = await fetchProfile();
+      sessionHydrated.value = true;
+      return profile;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'Código de verificación 2FA inválido.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  function clearMfaChallenge(): void {
+    pendingMfaChallenge.value = null;
+    errorMessage.value = null;
+  }
+
+  function clearIssuedRecoveryCodes(): void {
+    lastIssuedRecoveryCodes.value = null;
   }
 
   async function register(
@@ -350,6 +447,230 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function keepaliveSession(): Promise<KeepaliveResponse> {
+    return apiRequest<KeepaliveResponse>('/api/auth/keepalive', { method: 'POST' });
+  }
+
+  async function updateMyProfile(
+    telefono: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<UsuarioPerfil> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const updated = await apiRequest<UsuarioPerfil>('/api/auth/me/perfil', {
+        method: 'PUT',
+        idempotencyKey,
+        body: { telefono: telefono.trim() },
+      });
+      if (!isValidProfilePayload(updated)) {
+        throw new ApiError(500, 'Respuesta inválida al actualizar el perfil.');
+      }
+      data.value = updated;
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return updated;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo actualizar el perfil.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function changeMyPassword(
+    passwordActual: string,
+    nuevaPassword: string,
+    totpCode?: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<ChangePasswordResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const body: { password_actual: string; nueva_password: string; totp_code?: string } = {
+        password_actual: passwordActual,
+        nueva_password: nuevaPassword,
+      };
+      if (totpCode && totpCode.trim()) {
+        body.totp_code = totpCode.trim();
+      }
+      const res = await apiRequest<ChangePasswordResponse>('/api/auth/me/password', {
+        method: 'PUT',
+        idempotencyKey,
+        body,
+      });
+      if (data.value) {
+        data.value = { ...data.value, debe_cambiar_password: false };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo cambiar la contraseña.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function requestEmailChange(
+    nuevoCorreo: string,
+    passwordActual: string,
+    totpCode?: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<CambioCorreoResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const body: { nuevo_correo: string; password_actual: string; totp_code?: string } = {
+        nuevo_correo: nuevoCorreo.trim(),
+        password_actual: passwordActual,
+      };
+      if (totpCode && totpCode.trim()) {
+        body.totp_code = totpCode.trim();
+      }
+      const res = await apiRequest<CambioCorreoResponse>('/api/auth/me/correo', {
+        method: 'PUT',
+        idempotencyKey,
+        body,
+      });
+      if (res.estado === 'ACTUALIZADO' && data.value) {
+        data.value = { ...data.value, correo: res.correo };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError
+          ? err
+          : new ApiError(0, 'No se pudo solicitar el cambio de correo.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function confirmEmailChange(
+    codigo: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<CambioCorreoResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<CambioCorreoResponse>('/api/auth/me/correo/confirmar', {
+        method: 'POST',
+        idempotencyKey,
+        body: { codigo: codigo.trim() },
+      });
+      if (data.value) {
+        data.value = { ...data.value, correo: res.correo };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo verificar el nuevo correo.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function start2faSetup(
+    passwordActual: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<TotpSetupStartResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      return await apiRequest<TotpSetupStartResponse>('/api/auth/2fa/iniciar', {
+        method: 'POST',
+        idempotencyKey,
+        body: { password_actual: passwordActual },
+      });
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo iniciar la configuración 2FA.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function confirm2faSetup(
+    codigo: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<TotpSetupConfirmResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<TotpSetupConfirmResponse>('/api/auth/2fa/confirmar', {
+        method: 'POST',
+        idempotencyKey,
+        body: { codigo: codigo.trim() },
+      });
+      if (data.value) {
+        data.value = {
+          ...data.value,
+          totp_enabled: true,
+          codigos_recuperacion_restantes: res.codigos_recuperacion.length,
+        };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo confirmar la activación 2FA.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function disable2fa(
+    passwordActual: string,
+    codigo: string,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<MensajeAuthResponse> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const res = await apiRequest<MensajeAuthResponse>('/api/auth/2fa/desactivar', {
+        method: 'POST',
+        idempotencyKey,
+        body: { password_actual: passwordActual, codigo: codigo.trim() },
+      });
+      if (data.value) {
+        data.value = {
+          ...data.value,
+          totp_enabled: false,
+          codigos_recuperacion_restantes: 0,
+        };
+      }
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return res;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiError ? err : new ApiError(0, 'No se pudo desactivar el 2FA.');
+      errorMessage.value = apiErr.detail;
+      throw apiErr;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   function setRbacNotice(message: string | null): void {
     rbacNotice.value = message;
   }
@@ -370,8 +691,11 @@ export const useAuthStore = defineStore('auth', () => {
       return false;
     }
     const wasAuthenticated = data.value !== null;
+    const isIdleTimeout = err.detail.toLowerCase().includes('inactividad');
     clearSession();
-    errorMessage.value = 'Su sesión ha expirado. Inicie sesión nuevamente.';
+    errorMessage.value = isIdleTimeout
+      ? 'Su sesión se cerró automáticamente por inactividad.'
+      : 'Su sesión ha expirado. Inicie sesión nuevamente.';
     if (boundRouter) {
       const currentRoute = boundRouter.currentRoute.value;
       const currentPath = currentRoute.path;
@@ -381,7 +705,9 @@ export const useAuthStore = defineStore('auth', () => {
         currentPath !== '/register' &&
         currentPath !== '/recuperar-clave'
       ) {
-        if (
+        if (isIdleTimeout) {
+          await boundRouter.push({ path: '/login', query: { reason: 'idle_timeout' } });
+        } else if (
           wasAuthenticated &&
           currentPath !== '/dashboard' &&
           currentPath !== '/espera-aprobacion' &&
@@ -420,6 +746,8 @@ export const useAuthStore = defineStore('auth', () => {
     lastUpdatedAt,
     sessionHydrated,
     rbacNotice,
+    pendingMfaChallenge,
+    lastIssuedRecoveryCodes,
     isAuthenticated,
     isGhostUser,
     isActiveUser,
@@ -430,11 +758,22 @@ export const useAuthStore = defineStore('auth', () => {
     activeUnitSummary,
     fetchProfile,
     login,
+    verifyLogin2fa,
+    clearMfaChallenge,
+    clearIssuedRecoveryCodes,
     register,
     forgotPassword,
     resetPassword,
     changePassword,
     switchActiveUnit,
+    keepaliveSession,
+    updateMyProfile,
+    changeMyPassword,
+    requestEmailChange,
+    confirmEmailChange,
+    start2faSetup,
+    confirm2faSetup,
+    disable2fa,
     setRbacNotice,
     clearSession,
     logout,

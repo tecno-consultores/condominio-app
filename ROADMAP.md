@@ -39,7 +39,7 @@
 | **Hito 27** | Rol Técnico `ADMINISTRADOR` Día 0 y Diagnóstico Multi-Componente sin SIEM (Fase 9) | `14_ROL_ADMINISTRADOR...` | ✅ Completado | `100%` |
 | **Hito 28** | Feature Flags (9 módulos), Estructura Unificada (4 tipos), Mapa Leaflet/OSM y Pie Global (Fase 10) | `plan_v1_3_0_hitos_28_30` | ✅ Completado | `100%` |
 | **Hito 29** | Alta Directa de Usuarios e Importación Masiva CSV (Usuarios y Unidades/Complementos) (Fase 10) | `plan_v1_3_0_hitos_28_30` | ✅ Completado | `100%` |
-| **Hito 30** | Mi Cuenta (`/mi-cuenta`), 2FA TOTP AES-256-GCM (`SEC-16`), Timeout Dual y Cierre `v1.3.0` (Fase 10) | `plan_v1_3_0_hitos_28_30` | ⏳ Pendiente | `0%` |
+| **Hito 30** | Mi Cuenta (`/mi-cuenta`), 2FA TOTP AES-256-GCM (`SEC-16`), Timeout Dual y Cierre `v1.3.0` (Fase 10) | `plan_v1_3_0_hitos_28_30` | ✅ Completado | `100%` |
 
 - **Leyenda:**
   - `✅ Completado` = Hito certificado bajo el estándar QA Nivel 11X en contenedores Docker efímeros (`>= 95%` cobertura, 0 errores SAST/lint/complejidad, paridad Alembic↔ORM en PostgreSQL 17 y escenarios BDD Karate Labs).
@@ -311,7 +311,7 @@
 
 ---
 
-> **🚀 FASE 10: Plataforma Modular, Carga Masiva CSV, Seguridad 2FA TOTP y Cierre `v1.3.0` (Hitos 28 al 30) — `[67% EN PROGRESO]`**
+> **🚀 FASE 10: Plataforma Modular, Carga Masiva CSV, Seguridad 2FA TOTP y Cierre `v1.3.0` (Hitos 28 al 30) — `[100% COMPLETADA]`**
 
 ## ✅ Hito 28: Feature Flags (9 Módulos), Estructura Unificada (4 Tipos), Mapa Leaflet/OSM y Pie Global
 - **Plan de Ingeniería:** `v1.3.0` (Ola 1 — Plataforma Modular, Georreferenciación y Branding Global)
@@ -327,9 +327,9 @@
   - [x] **Sub-tarea 29.2 (UI Vue 3 de Alta Directa e Importación Masiva CSV):** Creada utilidad `src/utils/csvExport.ts` (Anti-CSV-Injection + preview UTF-8/BOM + descarga única Blob), ampliados `operationsStore.ts`, `AdminGhostUsersView.vue` (4 pestañas con navegación por teclado + descarga única de credenciales) y `AdminStructureView.vue` (sección Importar Unidades CSV con switch *Actualizar existentes* y aviso de flag de complementos).
   - [x] **Sub-tarea 29.3 (Certificación QA 11X Hito 29 `Rule Zero`):** Certificados backend (`578` Pytest `99.31%`, Radon Grado A en `44` archivos, Mutmut `83.17%` MSI en los `3` módulos CSV, `116/116` Karate API BDD), frontend (`49/49` `.vue` `0` huérfanos, `74/74` suites / `313/313` Vitest `98.65%` Stmts / `95.24%` Branch, Stryker `97.95%` MSI en `operationsStore.ts` + `csvExport.ts`, `336/336` Playwright E2E + Axe WCAG 2.1 AA, Lighthouse CI `6/6` y `60/60` Karate UI BDD), 3 grafos AST Graphify y compuerta `10/10`.
 
-## ⏳ Hito 30: Mi Cuenta (`/mi-cuenta`), Seguridad 2FA TOTP (`SEC-16`), Timeout Dual y Cierre `v1.3.0`
+## ✅ Hito 30: Mi Cuenta (`/mi-cuenta`), Seguridad 2FA TOTP (`SEC-16`), Timeout Dual y Cierre `v1.3.0`
 - **Plan de Ingeniería:** `v1.3.0` (Ola 3 — Autogestión de Cuenta, 2FA AES-256-GCM, Inactividad y Release `v1.3.0`)
 - **Sub-tareas de Implementación:**
-  - [ ] **Sub-tarea 30.1 (Backend `totp_service.py` AES-256-GCM, Migración `0013`, Endpoints Mi Cuenta/2FA y Timeout KeyDB):** `cryptography` HKDF-SHA256 AES-256-GCM, TOTP RFC 6238, migración `0013_seguridad_cuenta_totp_2fa`, `/api/auth/me/{perfil,password,correo}`, `/api/auth/2fa/*`, `/api/auth/login/2fa` (`SEC-16` KeyDB `GETDEL` atómico), `/api/usuarios/{id}/reset-2fa`, `bootstrap.py --reset-2fa`, redacción en `diagnostico_sanitizador.py` y ventana deslizante `session_idle:{sid}` + `/api/auth/keepalive`.
-  - [ ] **Sub-tarea 30.2 (Frontend `/mi-cuenta`, Flujo 2FA en Login, Reset Step-Up y `useIdleSessionGuard`):** `AccountSecurityView.vue` (QR SVG local + 8 códigos respaldo), 2FA + aviso `?reason=idle_timeout` en `LoginView.vue`, reset 2FA step-up en `AdminGhostUsersView.vue` y diálogo `<dialog>` regresivo `60s` sincronizado entre pestañas en `AppShellLayout.vue`.
-  - [ ] **Sub-tarea 30.3 (Bump Oficial `v1.3.0`, Documentación Integral y Certificación 10/10):** Bump `v1.3.0` en manifiestos y backend, prueba unmocked `SEC-16` en KeyDB, suites completas, `3` grafos AST Graphify, manuales/docs y `certify_task_completion.sh --strict` (`10/10`).
+  - [x] **Sub-tarea 30.1 (Backend `totp_service.py` AES-256-GCM, Migración `0013`, Endpoints Mi Cuenta/2FA y Timeout KeyDB):** Incorporada `cryptography` (`50.0.2`, HKDF-SHA256 AES-256-GCM con AAD y limpieza `bytearray`), TOTP RFC 6238 en stdlib + `8` códigos de respaldo `HMAC-SHA256`, migración reversible `0013_seguridad_cuenta_totp_2fa` (`30` tablas), `routers/cuenta.py`, `cuenta_seguridad_service.py`, `redis_mfa_session.py`, `session_idle_guard.py`, endpoints `/api/auth/keepalive`, `/api/auth/me/{perfil,password,correo,correo/confirmar}`, `/api/auth/2fa/{iniciar,confirmar,desactivar}`, `/api/auth/login/2fa` (`SEC-16` KeyDB `GETDEL` atómico), `POST /api/usuarios/{id}/reset-2fa` (step-up + bloqueo `403` para `ADMINISTRADOR`), CLI `bootstrap.py --reset-2fa` y redacción en `diagnostico_sanitizador.py`.
+  - [x] **Sub-tarea 30.2 (Frontend `/mi-cuenta`, Flujo 2FA en Login, Reset Step-Up y `useIdleSessionGuard`):** Creadas `AccountSecurityView.vue` (`/mi-cuenta`, QR SVG local vía `qrGenerator.ts` + `8` códigos con descarga `.txt`), flujo 2FA `verify`/`enroll` + aviso `?reason=idle_timeout` en `LoginView.vue`, botón *"Restablecer 2FA"* step-up en `AdminGhostUsersView.vue` y `useIdleSessionGuard.ts` sincronizado entre pestañas (`BroadcastChannel` + `localStorage`) con diálogo nativo `<dialog id="dialog-idle-session-warning" closedby="none">` de `60s` en `AppShellLayout.vue`.
+  - [x] **Sub-tarea 30.3 (Bump Oficial `v1.3.0`, Documentación Integral y Certificación 10/10):** Bump `v1.3.0` en manifiestos, backend, frontend y `docker-compose*.yml`; certificados backend (`598` Pytest `99.28%`, `49/49` Radon Grado A, `28/28` PG17 + KeyDB `qa-parity` con prueba unmocked `SEC-16` `GETDEL` `[200, 401]` y `session_idle:{sid}`, Mutmut `85.37%` MSI en los `6` módulos Hito 30 / `80.44%` en los `4` nuevos, `118/118` Karate API BDD), frontend (`50/50` `.vue` `0` huérfanos, paridad API `100 ↔ 101`, `76/76` suites / `326/326` Vitest `98.66%` Stmts / `95.21%` Branch, Stryker `>= 84.02%` y `86.34%` en `useIdleSessionGuard.ts`, `340/340` Playwright E2E + Axe WCAG 2.1 AA, Lighthouse CI `6/6`, `61/61` Karate UI BDD), `3` grafos AST Graphify, documentación/manuales `v1.3.0` y compuerta `10/10` (`QA-GIT-GATE-01`: commit local listo).

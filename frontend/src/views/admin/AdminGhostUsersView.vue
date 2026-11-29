@@ -7,7 +7,7 @@ import EmptyStateCard from '../../components/common/EmptyStateCard.vue';
 import SkeletonCard from '../../components/common/SkeletonCard.vue';
 import { useDualRefresh } from '../../composables/useDualRefresh';
 import { useIdempotency } from '../../composables/useIdempotency';
-import type { UsuarioPerfil } from '../../stores/authStore';
+import { useAuthStore, type UsuarioPerfil } from '../../stores/authStore';
 import {
   useOperationsStore,
   type ImportacionUsuariosCsvResponseDTO,
@@ -28,10 +28,12 @@ type DirectCreateRole = Exclude<RolResidente, 'ADMINISTRADOR'>;
 const MAX_CSV_BYTES = 2 * 1024 * 1024;
 const TAB_ORDER: UsersAdminTab[] = ['pendientes', 'crear', 'csv', 'activos'];
 
+const authStore = useAuthStore();
 const operationsStore = useOperationsStore();
 const { currentKey, rotateKey } = useIdempotency();
 const { currentKey: directCreateKey, rotateKey: rotateDirectCreateKey } = useIdempotency();
 const { currentKey: csvImportKey, rotateKey: rotateCsvImportKey } = useIdempotency();
+const { currentKey: reset2faKey, rotateKey: rotateReset2faKey } = useIdempotency();
 
 interface PendingRowConfig {
   unidad_id: number;
@@ -60,6 +62,13 @@ const activeResetUserId = ref<number | null>(null);
 const tempPasswordInputs = reactive<Record<number, string>>({});
 const tempResetSuccess = ref<string | null>(null);
 const tempResetError = ref<string | null>(null);
+const activeReset2faUserId = ref<number | null>(null);
+const reset2faPasswordInputs = reactive<Record<number, string>>({});
+const reset2faTotpInputs = reactive<Record<number, string>>({});
+
+const canResetUser2fa = computed<boolean>(
+  () => authStore.userRole === 'ADMINISTRADOR' || authStore.userRole === 'PRESIDENTE',
+);
 
 // Alta directa (Hito 29)
 const directNombre = ref('');
@@ -200,9 +209,52 @@ onBeforeUnmount(() => {
 function openTempReset(userId: number): void {
   tempResetError.value = null;
   tempResetSuccess.value = null;
+  activeReset2faUserId.value = null;
   activeResetUserId.value = activeResetUserId.value === userId ? null : userId;
   if (tempPasswordInputs[userId] === undefined) {
     tempPasswordInputs[userId] = '';
+  }
+}
+
+function openReset2fa(userId: number): void {
+  tempResetError.value = null;
+  tempResetSuccess.value = null;
+  activeResetUserId.value = null;
+  activeReset2faUserId.value = activeReset2faUserId.value === userId ? null : userId;
+  if (reset2faPasswordInputs[userId] === undefined) {
+    reset2faPasswordInputs[userId] = '';
+  }
+  if (reset2faTotpInputs[userId] === undefined) {
+    reset2faTotpInputs[userId] = '';
+  }
+}
+
+async function handleConfirmReset2fa(user: UsuarioPerfil): Promise<void> {
+  tempResetError.value = null;
+  tempResetSuccess.value = null;
+  const adminPassword = String(reset2faPasswordInputs[user.id] ?? '');
+  if (adminPassword.length < 8) {
+    tempResetError.value =
+      'Confirme su contraseña actual (mínimo 8 caracteres) para restablecer el 2FA.';
+    return;
+  }
+  const totpCode = String(reset2faTotpInputs[user.id] ?? '').trim();
+  try {
+    const res = await operationsStore.resetUsuario2fa(
+      user.id,
+      adminPassword,
+      totpCode || undefined,
+      reset2faKey.value,
+    );
+    rotateReset2faKey();
+    reset2faPasswordInputs[user.id] = '';
+    reset2faTotpInputs[user.id] = '';
+    activeReset2faUserId.value = null;
+    tempResetSuccess.value =
+      res.mensaje || `Autenticación 2FA de ${user.nombre} restablecida correctamente.`;
+  } catch {
+    tempResetError.value =
+      operationsStore.errorMessage || 'No se pudo restablecer el 2FA del usuario.';
   }
 }
 
@@ -1003,19 +1055,41 @@ function handleDownloadBatchCredentials(): void {
                 <h3 class="ghost-users__name">{{ user.nombre }}</h3>
                 <p class="ghost-users__meta">
                   Rol: <strong>{{ user.rol }}</strong> · Cédula: {{ user.cedula }} · Correo:
-                  {{ user.correo }}
+                  {{ user.correo }} ·
+                  <span
+                    :id="`badge-user-2fa-${user.id}`"
+                    class="ghost-users__badge"
+                    :class="
+                      user.totp_enabled ? 'ghost-users__badge--ok' : 'ghost-users__badge--muted'
+                    "
+                  >
+                    {{ user.totp_enabled ? '2FA activo' : 'Sin 2FA' }}
+                  </span>
                 </p>
               </div>
 
-              <button
-                :id="`btn-temp-reset-${user.id}`"
-                :data-testid="`btn-temp-reset-${user.id}`"
-                type="button"
-                class="ghost-users__btn ghost-users__btn--secondary"
-                @click="openTempReset(user.id)"
-              >
-                Clave de acceso provisional
-              </button>
+              <div class="active-users__actions">
+                <button
+                  :id="`btn-temp-reset-${user.id}`"
+                  :data-testid="`btn-temp-reset-${user.id}`"
+                  type="button"
+                  class="ghost-users__btn ghost-users__btn--secondary"
+                  @click="openTempReset(user.id)"
+                >
+                  Clave de acceso provisional
+                </button>
+
+                <button
+                  v-if="canResetUser2fa && user.rol !== 'ADMINISTRADOR'"
+                  :id="`btn-reset-2fa-${user.id}`"
+                  :data-testid="`btn-reset-2fa-${user.id}`"
+                  type="button"
+                  class="ghost-users__btn ghost-users__btn--secondary"
+                  @click="openReset2fa(user.id)"
+                >
+                  Restablecer 2FA
+                </button>
+              </div>
             </div>
 
             <div v-if="activeResetUserId === user.id" class="active-users__temp-form">
@@ -1040,6 +1114,48 @@ function handleDownloadBatchCredentials(): void {
                 @click="handleConfirmTempReset(user)"
               >
                 Confirmar clave temporal
+              </button>
+            </div>
+
+            <div v-if="activeReset2faUserId === user.id" class="active-users__temp-form">
+              <label :for="`input-reset2fa-password-${user.id}`" class="ghost-users__label">
+                Su contraseña actual (verificación step-up)
+                <input
+                  :id="`input-reset2fa-password-${user.id}`"
+                  v-model="reset2faPasswordInputs[user.id]"
+                  type="password"
+                  autocomplete="current-password"
+                  minlength="8"
+                  maxlength="128"
+                  class="ghost-users__input"
+                />
+              </label>
+
+              <label
+                v-if="authStore.data?.totp_enabled"
+                :for="`input-reset2fa-totp-${user.id}`"
+                class="ghost-users__label"
+              >
+                Su código 2FA (6 dígitos)
+                <input
+                  :id="`input-reset2fa-totp-${user.id}`"
+                  v-model="reset2faTotpInputs[user.id]"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  maxlength="12"
+                  class="ghost-users__input"
+                />
+              </label>
+
+              <button
+                :id="`btn-confirm-reset-2fa-${user.id}`"
+                type="button"
+                class="ghost-users__btn"
+                :disabled="operationsStore.isLoading"
+                @click="handleConfirmReset2fa(user)"
+              >
+                Confirmar restablecimiento 2FA
               </button>
             </div>
           </article>
@@ -1310,6 +1426,17 @@ function handleDownloadBatchCredentials(): void {
 .ghost-users__badge--danger {
   background-color: var(--status-danger-bg);
   color: var(--status-danger-text);
+}
+
+.ghost-users__badge--muted {
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.active-users__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .active-users {

@@ -9,9 +9,9 @@
 [![QA 11X](https://img.shields.io/badge/Certificaci%C3%B3n-QA%2011X%20Rule%20Zero-16A34A)](./docs/qa/README.md)
 [![Docker Hub Multi-Arch](https://img.shields.io/badge/Docker%20Hub-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](./docker-compose.prod.yml)
 
-**Versión Oficial:** `v1.2.0` (Fase 8 completada) · **Licencia:** MIT · **Gobernanza:** `@sinfallas/mcp-qa-11x` `v3.1.0`
+**Versión Oficial:** `v1.3.0` (Fase 10 completada — Hitos 1 al 30) · **Licencia:** MIT · **Gobernanza:** `@sinfallas/mcp-qa-11x` `v3.1.0`
 
-**Condominio App** es una plataforma de código abierto diseñada para administrar condominios, edificios y urbanizaciones bajo el estándar corporativo **QA Nivel 11X**. Resuelve en una arquitectura modular **Mobile-First** la cobranza multimoneda (`USD`/`VES` con tasa BCV), facturación trimodal LPH por alícuotas (Método de Hamilton), motor **PDF 1.4 determinista** (`PRELIMINAR`/`OFICIAL`/solvencias) con distribución **SMTP**, certificados digitales de solvencia e inmutabilidad del **Candado Contable**, Cartas Consulta (Art. 23 LPH) y Asambleas con voto ponderado firmado con `HMAC-SHA256`, pases de visita con **código QR gráfico local** y **escáner de cámara en garita** con anti-replay en KeyDB, trazabilidad de paquetería, reserva de áreas sociales sujeta a solvencia, gestión **multi-inmueble** con puestos de estacionamiento y maleteros, recuperación de contraseña autoservicio y administrativa, notificaciones en vivo por **WebSocket (`/ws/notificaciones`) + KeyDB Pub/Sub**, activación controlada de residentes (**Usuarios Fantasma**), embudo vecinal de incidencias ("¡Me sumo!") y checklist diario de conserjería.
+**Condominio App** es una plataforma de código abierto diseñada para administrar condominios, edificios y urbanizaciones bajo el estándar corporativo **QA Nivel 11X**. Resuelve en una arquitectura modular **Mobile-First** con **9 feature flags configurables** (`/admin/funciones`) la cobranza multimoneda (`USD`/`VES` con tasa BCV), facturación trimodal LPH por alícuotas (Método de Hamilton), motor **PDF 1.4 determinista** (`PRELIMINAR`/`OFICIAL`/solvencias) con distribución **SMTP**, certificados digitales de solvencia e inmutabilidad del **Candado Contable**, Cartas Consulta (Art. 23 LPH) y Asambleas con voto ponderado firmado con `HMAC-SHA256`, pases de visita con **código QR gráfico local** y **escáner de cámara en garita** con anti-replay en KeyDB, trazabilidad de paquetería, reserva de áreas sociales sujeta a solvencia, gestión **multi-inmueble** con puestos de estacionamiento, maleteros y **mapa interactivo Leaflet/OpenStreetMap**, **alta directa de usuarios e importación masiva CSV con `SAVEPOINT` y Anti-CSV-Injection**, autogestión de cuenta (`/mi-cuenta`) con **2FA TOTP cifrado `AES-256-GCM` (`SEC-16`) y timeout de inactividad dual** sincronizado entre pestañas, rol técnico `ADMINISTRADOR` Día 0 con **diagnóstico multi-componente `.zip`/`.tar.gz` sin SIEM**, notificaciones en vivo por **WebSocket (`/ws/notificaciones`) + KeyDB Pub/Sub**, activación controlada de residentes (**Usuarios Fantasma**), embudo vecinal de incidencias ("¡Me sumo!") y checklist diario de conserjería.
 
 ---
 
@@ -28,7 +28,7 @@ cp .env.example .env && chmod 600 .env
 # 2. Descargar imágenes multi-arch firmadas y levantar la topología completa
 docker compose -f docker-compose.prod.yml up -d
 
-# 3. Aplicar migraciones PostgreSQL 17 (incluyendo RLS 0010..0011) e inicializar Día 0 (sin exponer clave en CLI)
+# 3. Aplicar migraciones PostgreSQL 17 (incluyendo RLS 0010..0013) e inicializar Día 0 (sin exponer clave en CLI)
 docker compose -f docker-compose.prod.yml exec api alembic upgrade head
 docker compose -f docker-compose.prod.yml exec -e BOOTSTRAP_ADMIN_PASSWORD="CHANGE_ME_CONTRASENA_SEGURA_MIN_12" api \
   python -m src.bootstrap --from-env
@@ -43,9 +43,9 @@ docker compose -f docker-compose.prod.yml exec -e BOOTSTRAP_ADMIN_PASSWORD="CHAN
 
 | Capa | Tecnología | Documentación del Componente |
 | :--- | :--- | :--- |
-| **Backend API & Worker** | FastAPI (Python `3.13`), SQLAlchemy `2.0` Async, Alembic (`0001..0011`), Motor PDF 1.4 puro, `WS /ws/notificaciones`, Radon Grado A, Worker AVIF/SMTP (`BLMOVE` + DLQ) | [`backend/README.md`](./backend/README.md) · [`backend/TESTING.md`](./backend/TESTING.md) |
-| **Frontend GUI** | Vue `3.5` (`<script setup lang="ts">`), TypeScript Strict, Pinia `2`, Vue Router `4`, Tokens `OKLCH` + `light-dark()`, QR gráfico + cámara, WebSocket en vivo, Nginx `1.30` no-root | [`frontend/README.md`](./frontend/README.md) · [`frontend/TESTING.md`](./frontend/TESTING.md) |
-| **Persistencia & Estado** | PostgreSQL `17` con `ENABLE`/`FORCE ROW LEVEL SECURITY` en `29` tablas, KeyDB Multi-Hilo (`--server-threads 2`, Pub/Sub & Colas), MinIO S3 | [`docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md`](./docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md) |
+| **Backend API & Worker** | FastAPI (Python `3.13`), SQLAlchemy `2.0` Async, Alembic (`0001..0013`), 2FA TOTP `AES-256-GCM`, Importación CSV `SAVEPOINT`, Motor PDF 1.4 puro, `WS /ws/notificaciones`, Radon Grado A (`49/49`), Worker AVIF/SMTP (`BLMOVE` + DLQ) | [`backend/README.md`](./backend/README.md) · [`backend/TESTING.md`](./backend/TESTING.md) |
+| **Frontend GUI** | Vue `3.5` (`<script setup lang="ts">`), TypeScript Strict, Pinia `2`, Vue Router `4` (`28` rutas), Tokens `OKLCH` + `light-dark()`, Leaflet/OSM lazy, QR gráfico + cámara + 2FA TOTP local, WebSocket en vivo, Nginx `1.30` no-root | [`frontend/README.md`](./frontend/README.md) · [`frontend/TESTING.md`](./frontend/TESTING.md) |
+| **Persistencia & Estado** | PostgreSQL `17` con `ENABLE`/`FORCE ROW LEVEL SECURITY` en `30` tablas, KeyDB Multi-Hilo (`--server-threads 2`, Pub/Sub, `SEC-16` `GETDEL`, `session_idle` & Colas), MinIO S3 | [`docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md`](./docs/specs/11_ENDURECIMIENTO_BACKEND_CONCURRENCIA_Y_SEGURIDAD_REAL.md) |
 | **Seguridad & Gobernanza** | Thin-Repo `.agents/` + `@sinfallas/mcp-qa-11x` `v3.1.0`, FINOS CALM `1.2`, Graphify AST `--code-only`, **22 vectores** mitigados | [`SECURITY.md`](./SECURITY.md) · [`docs/qa/README.md`](./docs/qa/README.md) |
 
 ---
@@ -58,8 +58,8 @@ condominio-app/
 ├── .github/workflows/      # Pipelines CI/CD con pinning SHA-40 y publicación Docker Hub Multi-Arch
 ├── architecture/           # Modelo FINOS CALM 1.2 (qa-11x.calm.json, 7 controles obligatorios 11X)
 ├── artifacts/sbom/         # Inventario CycloneDX generado por scripts/generar-sbom-cyclonedx.sh (ignorado en git)
-├── backend/                # API FastAPI (11 routers + WS, 29 tablas ORM) + Worker Unificado + README.md / TESTING.md
-├── frontend/               # GUI Vue 3 Mobile-First (47 componentes .vue, Screenplay E2E) + README.md / TESTING.md
+├── backend/                # API FastAPI (13 routers + WS, 30 tablas ORM) + Worker Unificado + README.md / TESTING.md
+├── frontend/               # GUI Vue 3 Mobile-First (50 componentes .vue, Screenplay E2E) + README.md / TESTING.md
 ├── docs/
 │   ├── qa/                 # Guía Thin-Repo de la pirámide de 13 capas QA 11X (README.md)
 │   ├── specs/              # Especificaciones técnicas de Dominio, Seguridad, UX/UI y Diagnóstico (01..14)
@@ -75,7 +75,7 @@ condominio-app/
 ├── AGENTS.md               # Directivas supremas para agentes de IA y desarrolladores
 ├── SECURITY.md             # Política de seguridad y catálogo de 22 vectores mitigados
 ├── TESTING.md              # Bitácora maestra de certificación QA 11X
-├── ROADMAP.md              # Plan maestro de hitos (Hitos 1..26)
+├── ROADMAP.md              # Plan maestro de hitos (Hitos 1..30 — v1.3.0)
 └── CHANGELOG.md            # Historial semántico de cambios
 ```
 

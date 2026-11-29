@@ -54,7 +54,9 @@ Cada componente `.vue`, store de Pinia, guardia de enrutamiento y utilidad de se
   - Store `featureFlagsStore.ts`, panel exclusivo `ADMINISTRADOR` `/admin/funciones`, ocultamiento de rutas/navegación/acciones rápidas del Dashboard/refrescos WS y cambio de unidad cuando un módulo está deshabilitado, mapa lazy Leaflet + OpenStreetMap con fallback accesible, `4` tipos unificados de estructura y pie de página global in-flow en `App.vue` con `__APP_VERSION__` y `__APP_LICENSE__`.
 - **Fase 10 — Hito 29 (`csvExport.unit.ts` + co-evolución en `operationsStore.unit.ts`, `AdminGhostUsersView.unit.ts`, `AdminStructureView.unit.ts`, `accessibility.e2e.ts`, `phase8_ui_flows.feature`):**
   - Utilidad `csvExport.ts` (Anti-CSV-Injection, preview UTF-8/BOM y descarga única Blob), `4` pestañas con navegación por teclado + alta directa + importación masiva CSV en `AdminGhostUsersView.vue` y carga masiva de unidades/complementos con switch *Actualizar existentes* en `AdminStructureView.vue`.
-- **Total Certificado (`v1.2.0+` — Fase 10 / Hito 29 `Rule Zero`):** **49 componentes `.vue` auditados (`0` huérfanos)**, **74 suites `.unit.ts` (`313/313` tests aprobados)** con cobertura V8 medida en contenedor efímero (**`98.65%` statements, `95.24%` branches, `98.41%` functions, `98.72%` lines**), **mutación Stryker `97.95%` MSI (`667` muertos / `2` timeouts / `0` errores)** en `operationsStore.ts` (`98.22%`) + `csvExport.ts` (`96.72%`; Hito 28 `84.54%`; baseline íntegro `v1.2.0` `89.76%`), `vue-tsc --noEmit` + `tsc -p tsconfig.e2e.json --noEmit`, `prettier --check` y `eslint --max-warnings 0`, build productivo Vite (`204` módulos con chunk lazy Leaflet), **`336/336` pruebas Playwright E2E en corrida única (`3.3m`)** en **4 viewports** (`0` violaciones WCAG 2.1 AA), **Lighthouse CI `6/6` corridas (`qa-perf`)** y **Karate UI BDD `60/60` pass** (`18/18` + `42/42` incluyendo Escenario `42` Hito 29 vía sidecar `chrome-cdp` con `.parallel(1)`).
+- **Fase 10 — Hito 30 (`useIdleSessionGuard.unit.ts`, `AccountSecurityView.unit.ts` + co-evolución en `authStore.unit.ts`, `operationsStore.unit.ts`, `LoginView.unit.ts`, `AppShellLayout.unit.ts`, `AdminGhostUsersView.unit.ts`, `navigationCatalog.unit.ts`, `screenHelpCatalog.unit.ts`, `accessibility.e2e.ts`, `phase8_ui_flows.feature`):**
+  - Vista `/mi-cuenta` (`AccountSecurityView.vue`, 3 pestañas ARIA, QR SVG local vía `qrGenerator.ts` y descarga `.txt` única de los `8` códigos de recuperación), flujo 2FA `verify`/`enroll` y aviso `?reason=idle_timeout` en `LoginView.vue`, botón *"Restablecer 2FA"* step-up en `AdminGhostUsersView.vue` y composable `useIdleSessionGuard.ts` (`86.34%` MSI en Stryker) sincronizado entre pestañas (`BroadcastChannel` + `localStorage`) con diálogo `<dialog id="dialog-idle-session-warning" closedby="none">` de `60s` en `AppShellLayout.vue`.
+- **Total Certificado (`v1.3.0` — Fase 10 / Hito 30 `Rule Zero`):** **50 componentes `.vue` auditados (`0` huérfanos; paridad API `100 ↔ 101`)**, **76 suites `.unit.ts` (`326/326` tests aprobados)** con cobertura V8 medida en contenedor efímero (**`98.66%` statements, `95.21%` branches, `98.38%` functions, `98.72%` lines**), **mutación Stryker `>= 84.02%` MSI** en los `6` módulos Hito 30 (`operationsStore.ts` `98.12%`, `apiClient.ts` `89.82%`, `navigationCatalog.ts` `89.47%`, `router/index.ts` `88.37%`, `useIdleSessionGuard.ts` `86.34%`, `authStore.ts` `79.25%`; Hito 29 `97.95%`; Hito 28 `84.54%`; baseline íntegro `v1.2.0` `89.76%`), `pnpm audit` (`0` HIGH/CRIT), `vue-tsc --noEmit` + `tsc -p tsconfig.e2e.json --noEmit`, `prettier --check` y `eslint --max-warnings 0`, build productivo Vite, **`340/340` pruebas Playwright E2E en corrida única (`2.9m`)** en **4 viewports** (`0` violaciones WCAG 2.1 AA + `24` PNGs `v1.3.0`), **Lighthouse CI `6/6` corridas (`qa-perf`)** y **Karate UI BDD `61/61` pass** (`18/18` + `43/43` incluyendo Escenario `43` Hito 30 vía sidecar `chrome-cdp` con `.parallel(1)`).
 
 ---
 
@@ -62,13 +64,13 @@ Cada componente `.vue`, store de Pinia, guardia de enrutamiento y utilidad de se
 
 ```bash
 # Desde frontend/ (o vía docker compose -f frontend/docker-compose.qa.yml)
-make qa-orphans    # Verifica 0 componentes .vue sin prueba unitaria (46/46)
+make qa-orphans    # Verifica 0 componentes .vue sin prueba unitaria (50/50)
 make qa-lint       # pnpm audit + vue-tsc + tsc -p tsconfig.e2e.json + prettier + eslint src & e2e (SonarJS CC <= 15)
-make qa-unit       # Vitest + cobertura V8 (>= 95% -> 98.86% Stmts, 275 passed) + build Vite (186 módulos)
-make qa-mutation   # Pruebas de mutación Frontend (Stryker vía qa-vue3 + ui-e2e -> MSI 89.76% en 18 archivos)
-make qa-e2e        # Playwright Screenplay + @axe-core/playwright (WCAG 2.1 AA + best-practice) + 24 PNGs (320 tests, 4 viewports)
+make qa-unit       # Vitest + cobertura V8 (>= 95% -> 98.66% Stmts, 326 passed) + build Vite
+make qa-mutation   # Pruebas de mutación Frontend (Stryker vía qa-vue3 + ui-e2e -> >= 84.02% MSI Hito 30)
+make qa-e2e        # Playwright Screenplay + @axe-core/playwright (WCAG 2.1 AA + best-practice) + 24 PNGs (340 tests, 4 viewports)
 make qa-perf       # Lighthouse CI multi-corrida (Performance >= 90%, A11y >= 95%, BP >= 95%, CLS = 0)
-make qa-bdd        # Karate Labs UI en Chrome Headless vía sidecar chrome-cdp (56/56 escenarios)
+make qa-bdd        # Karate Labs UI en Chrome Headless vía sidecar chrome-cdp (61/61 escenarios)
 ```
 
 ---

@@ -1340,3 +1340,49 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     And waitFor('#switch-csv-actualizar-existentes')
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')
+
+  # ==============================================================================
+  # HITO 30: Mi Cuenta (/mi-cuenta), 2FA TOTP QR Local, Aviso Inactividad y Reset 2FA
+  # ==============================================================================
+
+  @tier1 @hito30
+  Scenario: 43. [H30-T1] Aviso /login?reason=idle_timeout, autogestión en /mi-cuenta con QR 2FA local y reset 2FA asistido
+    Given driver baseUrl + '/login?reason=idle_timeout'
+    And waitFor('#login-idle-timeout-banner')
+    And match text('#login-idle-timeout-banner') contains 'inactividad'
+    When input('#login-correo', 'propietario@condominio.test')
+    And input('#login-password', 'Propietario123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    When driver baseUrl + '/mi-cuenta'
+    And waitFor('#form-account-perfil')
+    And input('#input-account-telefono', '+584129991122')
+    And click('#btn-save-account-perfil')
+    Then waitFor('#account-success-banner')
+    When click('#tab-cuenta-2fa')
+    And waitFor('#form-2fa-start')
+    And input('#input-2fa-start-password', 'Propietario123!')
+    And click('#btn-start-2fa')
+    Then waitFor('#totp-setup-qr-svg')
+    And waitFor('#totp-manual-secret')
+    When input('#input-2fa-confirm-code', '123456')
+    And click('#btn-confirm-2fa')
+    Then waitFor('#totp-recovery-codes-box')
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')
+    When input('#login-correo', 'admin@condominio.test')
+    And input('#login-password', 'AdminTecnico123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    When driver baseUrl + '/admin/usuarios'
+    And waitFor('#tab-usuarios-activos')
+    And click('#tab-usuarios-activos')
+    Then waitFor('#btn-reset-2fa-101')
+    When click('#btn-reset-2fa-101')
+    And waitFor('#input-reset2fa-password-101')
+    And input('#input-reset2fa-password-101', 'AdminTecnico123!')
+    And click('#btn-confirm-reset-2fa-101')
+    Then waitFor('#temp-reset-success-banner')
+    And match text('#temp-reset-success-banner') contains '2FA'
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')

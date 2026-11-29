@@ -19,7 +19,7 @@ import { apiClient } from '../../services/apiClient';
 
 const SAMPLE_RESUMEN: DiagnosticoResumenDTO = {
   estado_general: 'DEGRADED',
-  version: '1.2.0',
+  version: '1.3.0',
   entorno: 'production',
   condominio_id: 1,
   generado_en: '2026-11-28T15:00:00Z',
@@ -31,7 +31,7 @@ const SAMPLE_RESUMEN: DiagnosticoResumenDTO = {
       estado: 'healthy',
       detectado: true,
       latencia_ms: 0.2,
-      detalle: 'v1.2.0 · OK',
+      detalle: 'v1.3.0 · OK',
       lineas_disponibles: 120,
     },
     {
