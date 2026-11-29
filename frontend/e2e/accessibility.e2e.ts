@@ -406,4 +406,29 @@ test.describe('Auditoría Integral 23/23 Vistas WCAG 2.1 AA + Best-Practice Clar
     expect(postReloginText).not.toContain('HTTP 500 en /api/auth/login');
     expect(postReloginText).not.toContain('Origen E2E rechazado');
   });
+
+  test('Hito 28 — Pie de página global in-flow en rutas públicas/privadas, /admin/funciones y mapa OSM en /admin/estructura cumplen WCAG 2.1 AA', async ({
+    page,
+  }) => {
+    await installCondominioApiMock(page, { initialProfile: null });
+    const anon = Actor.named('H28FooterPublic').whoCan(BrowseTheWeb.using(page));
+    await anon.attemptsTo(NavigateTo.path('/login'));
+    const publicFooter = page.locator('#app-inflow-footer');
+    await expect(publicFooter).toBeVisible();
+    await expect(publicFooter).toContainText('Elaborado por Tecno Consultores 2023 C.A.');
+    await expect(publicFooter).toContainText('Licencia MIT');
+
+    await installCondominioApiMock(page, { initialProfile: 'ADMINISTRADOR' });
+    const admin = Actor.named('H28AdminFlags').whoCan(BrowseTheWeb.using(page));
+    await assertViewA11yAndOverflow(admin, '/admin/funciones');
+    await expect(page.locator('#app-inflow-footer')).toBeVisible();
+    await expect(page.locator('#flag-paqueteria_garita')).toBeVisible();
+
+    await assertViewA11yAndOverflow(admin, '/admin/estructura');
+    await expect(page.locator('#structure-location-map-card')).toBeVisible();
+    const types = await page
+      .locator('#select-est-tipo option')
+      .evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value));
+    expect(types).toEqual(['TORRE', 'BLOQUE', 'MANZANA', 'CALLE']);
+  });
 });

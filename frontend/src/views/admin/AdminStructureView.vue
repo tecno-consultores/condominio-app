@@ -2,11 +2,14 @@
 <!-- Copyright (C) 2026 Condominio App Contributors -->
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import StructureLocationMap from '../../components/operations/StructureLocationMap.vue';
 import { useIdempotency } from '../../composables/useIdempotency';
+import { useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import {
   useOperationsStore,
   type ComplementoFinancieroDTO,
+  type EstructuraResumenDTO,
   type TipoEstructura,
   type TipoPuestoEstacionamiento,
 } from '../../stores/operationsStore';
@@ -14,15 +17,33 @@ import { compareDecimal, parseDecimal, roundDecimalHalfUp } from '../../utils/de
 
 type ComplementTab = 'estacionamientos' | 'maleteros';
 
+const ESTRUCTURA_TYPE_LABELS: Record<string, string> = {
+  TORRE: 'Torre / Edificio',
+  BLOQUE: 'Bloque',
+  MANZANA: 'Manzana',
+  CALLE: 'Calle',
+};
+
 const operationsStore = useOperationsStore();
+const featureFlagsStore = useFeatureFlagsStore();
 const { currentKey, rotateKey } = useIdempotency();
+const { currentKey: coordsKey, rotateKey: rotateCoordsKey } = useIdempotency();
 const { currentKey: alicuotaKey, rotateKey: rotateAlicuotaKey } = useIdempotency();
 const { currentKey: parkingKey, rotateKey: rotateParkingKey } = useIdempotency();
 const { currentKey: storageKey, rotateKey: rotateStorageKey } = useIdempotency();
 
+const complementsEnabled = computed<boolean>(() =>
+  featureFlagsStore.isEnabled('complementos_estacionamiento_maletero'),
+);
+
 const nombre = ref('');
 const tipo = ref<TipoEstructura>('TORRE');
 const identificadoresRaw = ref('');
+const latitudRaw = ref('');
+const longitudRaw = ref('');
+const editingEstructuraId = ref<number | null>(null);
+const editLatitudRaw = ref('');
+const editLongitudRaw = ref('');
 const selectedUnidadId = ref(1);
 const alicuotaValor = ref('10.0000');
 const cuotaFijaUnidad = ref('');
@@ -51,12 +72,116 @@ const editingStorageId = ref<number | null>(null);
 const editStorageTarifa = ref('');
 
 onMounted(async () => {
-  await Promise.allSettled([operationsStore.fetchAdminData(), operationsStore.fetchComplementos()]);
+  const tasks: Promise<unknown>[] = [
+    operationsStore.fetchAdminData(),
+    operationsStore.fetchEstructuras(),
+  ];
+  if (complementsEnabled.value) {
+    tasks.push(operationsStore.fetchComplementos());
+  }
+  await Promise.allSettled(tasks);
   const firstUnit = operationsStore.data.unidades[0];
   if (firstUnit && !operationsStore.data.unidades.some((u) => u.id === selectedUnidadId.value)) {
     selectedUnidadId.value = firstUnit.id;
   }
 });
+
+watch(complementsEnabled, (enabled) => {
+  if (enabled) {
+    void operationsStore.fetchComplementos();
+  }
+});
+
+function formatEstructuraTipo(rawTipo: string): string {
+  return ESTRUCTURA_TYPE_LABELS[rawTipo] ?? rawTipo;
+}
+
+function validateCoordinatePair(
+  rawLat: unknown,
+  rawLng: unknown,
+): { latitud: string | null; longitud: string | null; error: string | null } {
+  const latStr = String(rawLat ?? '').trim();
+  const lngStr = String(rawLng ?? '').trim();
+  if (!latStr && !lngStr) {
+    return { latitud: null, longitud: null, error: null };
+  }
+  if (!latStr || !lngStr) {
+    return {
+      latitud: null,
+      longitud: null,
+      error: 'Debe indicar tanto latitud como longitud, o dejar ambas vacías.',
+    };
+  }
+  const latNum = Number(latStr);
+  const lngNum = Number(lngStr);
+  if (
+    !Number.isFinite(latNum) ||
+    !Number.isFinite(lngNum) ||
+    latNum < -90 ||
+    latNum > 90 ||
+    lngNum < -180 ||
+    lngNum > 180
+  ) {
+    return {
+      latitud: null,
+      longitud: null,
+      error: 'Las coordenadas deben estar dentro de latitud [-90, 90] y longitud [-180, 180].',
+    };
+  }
+  return {
+    latitud: latNum.toFixed(6),
+    longitud: lngNum.toFixed(6),
+    error: null,
+  };
+}
+
+function handleMapSelectCoordinates(coords: { latitud: string; longitud: string }): void {
+  if (editingEstructuraId.value !== null) {
+    editLatitudRaw.value = coords.latitud;
+    editLongitudRaw.value = coords.longitud;
+    return;
+  }
+  latitudRaw.value = coords.latitud;
+  longitudRaw.value = coords.longitud;
+}
+
+function startEditStructureCoords(est: EstructuraResumenDTO): void {
+  validationError.value = null;
+  successBanner.value = null;
+  editingEstructuraId.value = est.id;
+  editLatitudRaw.value = est.latitud ?? '';
+  editLongitudRaw.value = est.longitud ?? '';
+}
+
+function cancelEditStructureCoords(): void {
+  editingEstructuraId.value = null;
+  editLatitudRaw.value = '';
+  editLongitudRaw.value = '';
+}
+
+async function handleSaveStructureCoords(estructuraId: number): Promise<void> {
+  validationError.value = null;
+  successBanner.value = null;
+  const parsed = validateCoordinatePair(editLatitudRaw.value, editLongitudRaw.value);
+  if (parsed.error) {
+    validationError.value = parsed.error;
+    return;
+  }
+  try {
+    const updated = await operationsStore.actualizarCoordenadasEstructura(
+      estructuraId,
+      { latitud: parsed.latitud, longitud: parsed.longitud },
+      coordsKey.value,
+    );
+    rotateCoordsKey();
+    cancelEditStructureCoords();
+    successBanner.value = updated.latitud
+      ? `Coordenadas actualizadas para "${updated.nombre}" (${updated.latitud}, ${updated.longitud}).`
+      : `Coordenadas limpiadas para "${updated.nombre}".`;
+  } catch {
+    // Error preservado en operationsStore.errorMessage
+  }
+}
 
 async function handleGenerateStructure(): Promise<void> {
   validationError.value = null;
@@ -73,18 +198,33 @@ async function handleGenerateStructure(): Promise<void> {
     return;
   }
 
+  const coords = validateCoordinatePair(latitudRaw.value, longitudRaw.value);
+  if (coords.error) {
+    validationError.value = coords.error;
+    return;
+  }
+
   try {
-    const res = await operationsStore.generarEstructura(
-      {
-        nombre: nombre.value.trim(),
-        tipo: tipo.value,
-        identificadores: cleanIdentificadores,
-      },
-      currentKey.value,
-    );
+    const payload =
+      coords.latitud !== null && coords.longitud !== null
+        ? {
+            nombre: nombre.value.trim(),
+            tipo: tipo.value,
+            identificadores: cleanIdentificadores,
+            latitud: coords.latitud,
+            longitud: coords.longitud,
+          }
+        : {
+            nombre: nombre.value.trim(),
+            tipo: tipo.value,
+            identificadores: cleanIdentificadores,
+          };
+    const res = await operationsStore.generarEstructura(payload, currentKey.value);
     rotateKey();
     nombre.value = '';
     identificadoresRaw.value = '';
+    latitudRaw.value = '';
+    longitudRaw.value = '';
     successBanner.value = `Estructura "${res.nombre}" generada con ${res.unidades_creadas} unidades.`;
   } catch {
     // Error preservado en operationsStore.errorMessage
@@ -425,12 +565,41 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
         <div class="admin-structure__field">
           <label for="select-est-tipo" class="admin-structure__label">Tipo de Agrupación</label>
           <select id="select-est-tipo" v-model="tipo" class="admin-structure__input">
-            <option value="TORRE">TORRE</option>
-            <option value="BLOQUE">BLOQUE</option>
-            <option value="MANZANA">MANZANA</option>
-            <option value="CALLE">CALLE</option>
-            <option value="EDIFICIO">EDIFICIO</option>
+            <option value="TORRE">Torre / Edificio</option>
+            <option value="BLOQUE">Bloque</option>
+            <option value="MANZANA">Manzana</option>
+            <option value="CALLE">Calle</option>
           </select>
+        </div>
+      </div>
+
+      <div class="admin-structure__grid">
+        <div class="admin-structure__field">
+          <label for="input-est-latitud" class="admin-structure__label">
+            Latitud (opcional, clic en mapa)
+          </label>
+          <input
+            id="input-est-latitud"
+            v-model="latitudRaw"
+            type="text"
+            inputmode="decimal"
+            class="admin-structure__input"
+            placeholder="Ej. 10.480600"
+          />
+        </div>
+
+        <div class="admin-structure__field">
+          <label for="input-est-longitud" class="admin-structure__label">
+            Longitud (opcional, clic en mapa)
+          </label>
+          <input
+            id="input-est-longitud"
+            v-model="longitudRaw"
+            type="text"
+            inputmode="decimal"
+            class="admin-structure__input"
+            placeholder="Ej. -66.903600"
+          />
         </div>
       </div>
 
@@ -461,6 +630,90 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
       </button>
     </form>
 
+    <section
+      id="estructuras-mapa-section"
+      class="admin-structure__map-section"
+      aria-label="Mapa geográfico y estructuras registradas"
+    >
+      <StructureLocationMap
+        :estructuras="operationsStore.data.estructuras"
+        :selected-latitud="editingEstructuraId !== null ? editLatitudRaw : latitudRaw"
+        :selected-longitud="editingEstructuraId !== null ? editLongitudRaw : longitudRaw"
+        :active-estructura-id="editingEstructuraId"
+        @select-coordinates="handleMapSelectCoordinates"
+        @select-structure="startEditStructureCoords"
+      />
+
+      <div v-if="operationsStore.data.estructuras.length > 0" class="admin-structure__list-wrap">
+        <h2 class="admin-structure__section-title">
+          Estructuras Registradas ({{ operationsStore.data.estructuras.length }})
+        </h2>
+        <ul id="estructuras-list" class="admin-structure__complement-list">
+          <li
+            v-for="est in operationsStore.data.estructuras"
+            :key="est.id"
+            class="admin-structure__complement-row"
+          >
+            <div class="admin-structure__complement-info">
+              <strong>{{ est.nombre }}</strong> · {{ formatEstructuraTipo(est.tipo) }} ·
+              {{ est.total_unidades }} unidad(es) ·
+              <span v-if="est.latitud && est.longitud" class="tabular-num">
+                GPS: {{ est.latitud }}, {{ est.longitud }}
+              </span>
+              <span v-else>Sin coordenadas</span>
+            </div>
+
+            <div v-if="editingEstructuraId === est.id" class="admin-structure__inline-edit">
+              <label for="input-edit-est-lat" class="sr-only">Latitud estructura</label>
+              <input
+                id="input-edit-est-lat"
+                v-model="editLatitudRaw"
+                type="text"
+                inputmode="decimal"
+                placeholder="Latitud"
+                class="admin-structure__input"
+              />
+              <label for="input-edit-est-lng" class="sr-only">Longitud estructura</label>
+              <input
+                id="input-edit-est-lng"
+                v-model="editLongitudRaw"
+                type="text"
+                inputmode="decimal"
+                placeholder="Longitud"
+                class="admin-structure__input"
+              />
+              <button
+                :id="`btn-save-est-coords-${est.id}`"
+                type="button"
+                class="admin-structure__btn-small"
+                @click="handleSaveStructureCoords(est.id)"
+              >
+                Guardar GPS
+              </button>
+              <button
+                type="button"
+                class="admin-structure__btn-small"
+                @click="cancelEditStructureCoords"
+              >
+                Cancelar
+              </button>
+            </div>
+
+            <div v-else class="admin-structure__inline-actions">
+              <button
+                :id="`btn-edit-est-coords-${est.id}`"
+                type="button"
+                class="admin-structure__btn-small"
+                @click="startEditStructureCoords(est)"
+              >
+                Ubicar en mapa
+              </button>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
     <section class="admin-structure__units" aria-label="Unidades registradas">
       <h2 class="admin-structure__section-title">
         Unidades Registradas ({{ operationsStore.data.unidades.length }})
@@ -477,7 +730,18 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
       </ul>
     </section>
 
+    <div
+      v-if="!complementsEnabled"
+      id="complementos-disabled-banner"
+      class="admin-structure__alert admin-structure__alert--warning"
+      role="status"
+    >
+      El módulo de Estacionamientos y Maleteros está deshabilitado por el administrador del
+      condominio. Los registros históricos se conservan intactos en base de datos.
+    </div>
+
     <section
+      v-if="complementsEnabled"
       class="admin-structure__complements"
       aria-label="Gestión de estacionamientos y maleteros"
     >
@@ -1102,6 +1366,7 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
 }
 
 .admin-structure__btn-secondary,
+.admin-structure__btn-small,
 .admin-structure__btn-danger {
   min-block-size: 2.75rem;
   padding: 0.45rem 0.85rem;
@@ -1111,7 +1376,8 @@ async function handleDeleteStorage(maleteroId: number): Promise<void> {
   cursor: pointer;
 }
 
-.admin-structure__btn-secondary {
+.admin-structure__btn-secondary,
+.admin-structure__btn-small {
   border: 1px solid var(--border-control);
   background-color: var(--surface-subtle);
   color: var(--text-primary);

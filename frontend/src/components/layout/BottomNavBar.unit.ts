@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import BottomNavBar from './BottomNavBar.vue';
 
 describe('BottomNavBar.vue (Ergonomía Mobile-First <= 4 ítems por rol + SVG)', () => {
   it('renderiza máximo 4 ítems adaptados al rol con iconos SVG y emite navigate al hacer clic', async () => {
+    setActivePinia(createPinia());
     const propWrapper = mount(BottomNavBar, {
       props: { role: 'PROPIETARIO', currentPath: '/dashboard' },
     });
@@ -31,10 +34,29 @@ describe('BottomNavBar.vue (Ergonomía Mobile-First <= 4 ítems por rol + SVG)',
     });
     expect(adminWrapper.findAll('button').length).toBe(4);
     expect(adminWrapper.text()).toContain('Diagnóstico');
+    expect(adminWrapper.text()).toContain('Módulos');
 
     const consWrapper = mount(BottomNavBar, {
       props: { role: 'CONSERJE', currentPath: '/operaciones/tareas' },
     });
     expect(consWrapper.findAll('button').length).toBe(2);
+
+    // Feature flag apagado oculta ítem en barra inferior
+    const flagsStore = useFeatureFlagsStore();
+    flagsStore.funciones.incidencias = false;
+    flagsStore.funciones.bitacora_actas = false;
+    const filteredWrapper = mount(BottomNavBar, {
+      props: { role: 'PROPIETARIO', currentPath: '/dashboard' },
+    });
+    expect(filteredWrapper.find('#nav-incidencias').exists()).toBe(false);
+    expect(filteredWrapper.find('#nav-bitacora').exists()).toBe(false);
+    expect(filteredWrapper.findAll('button').length).toBe(2);
+
+    // Si CONSERJE queda sin ítems activos, no se renderiza barra inferior vacía
+    flagsStore.funciones.tareas_conserjeria = false;
+    const emptyConsWrapper = mount(BottomNavBar, {
+      props: { role: 'CONSERJE', currentPath: '/dashboard' },
+    });
+    expect(emptyConsWrapper.find('#mobile-bottom-nav').exists()).toBe(false);
   });
 });

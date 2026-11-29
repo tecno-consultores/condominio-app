@@ -27,6 +27,7 @@ REALTIME_EVENT_TYPES: frozenset[str] = frozenset(
         "CONSULTA",
         "INCIDENCIA",
         "SISTEMA",
+        "CONFIGURACION_ACTUALIZADA",
     }
 )
 MAX_LOCAL_QUEUE_SIZE = 128

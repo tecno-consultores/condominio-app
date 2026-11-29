@@ -7,12 +7,14 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import email_validator
 from pydantic import BaseModel
 
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_COORD_QUANT = Decimal("0.000001")
 _ESQUEMAS_URL_PROHIBIDOS: tuple[str, ...] = ("javascript:", "data:", "vbscript:", "file:")
 _PREFIJOS_URL_RELATIVA_PROHIBIDOS: tuple[str, ...] = ("//", "/\\")
 
@@ -106,3 +108,71 @@ def _validar_nulos_update_complemento(modelo: BaseModel, campos_no_nulos: tuple[
     for campo in campos_no_nulos:
         if campo in modelo.model_fields_set and getattr(modelo, campo) is None:
             raise ValueError(f"El campo {campo} no admite valor nulo.")
+
+
+def _normalizar_tipo_estructura(valor: Any) -> Any:
+    """Unifica el tipo legado EDIFICIO hacia TORRE manteniendo retrocompatibilidad API/CLI."""
+    if isinstance(valor, str):
+        limpio = valor.strip().upper()
+        return "TORRE" if limpio == "EDIFICIO" else limpio
+    return valor
+
+
+def _parsear_texto_coordenada(valor: str) -> Decimal | None:
+    limpio = valor.strip()
+    return Decimal(limpio) if limpio else None
+
+
+def _parsear_decimal_coordenada(valor: Any) -> Decimal | None:
+    """Convierte una entrada escalar finita en Decimal o None si es vacía."""
+    if valor is None:
+        return None
+    if isinstance(valor, bool):
+        raise ValueError("Coordenada geográfica inválida.")
+    if isinstance(valor, str):
+        return _parsear_texto_coordenada(valor)
+    if isinstance(valor, (int, float, Decimal)):
+        return Decimal(str(valor))
+    raise ValueError("Coordenada geográfica inválida.")
+
+
+def _cuantizar_coordenada(dec: Decimal) -> Decimal:
+    try:
+        return dec.quantize(_COORD_QUANT, rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise ValueError("Coordenada geográfica inválida.") from exc
+
+
+def _validar_rango_coordenada(dec: Decimal, limite: Decimal | None) -> None:
+    if limite is None:
+        return
+    if dec.copy_abs() > limite:
+        raise ValueError(f"La coordenada geográfica debe estar entre -{limite} y {limite}.")
+
+
+def _normalizar_coordenada(valor: Any, *, limite: Decimal | None = None) -> Decimal | None:
+    """Normaliza una coordenada geográfica a precisión Decimal(9,6) validando finitud y rango previo al redondeo."""
+    try:
+        dec = _parsear_decimal_coordenada(valor)
+    except InvalidOperation as exc:
+        raise ValueError("Coordenada geográfica inválida.") from exc
+    if dec is None:
+        return None
+    if not dec.is_finite():
+        raise ValueError("La coordenada geográfica debe ser un número finito.")
+    _validar_rango_coordenada(dec, limite)
+    return _cuantizar_coordenada(dec)
+
+
+def _normalizar_latitud(valor: Any) -> Decimal | None:
+    return _normalizar_coordenada(valor, limite=Decimal("90"))
+
+
+def _normalizar_longitud(valor: Any) -> Decimal | None:
+    return _normalizar_coordenada(valor, limite=Decimal("180"))
+
+
+def _validar_pareja_coordenadas(latitud: Decimal | None, longitud: Decimal | None) -> None:
+    """Exige que latitud y longitud se suministren siempre en pareja o ambas nulas."""
+    if (latitud is None) != (longitud is None):
+        raise ValueError("Debe indicar tanto latitud como longitud, o dejar ambas vacías.")

@@ -614,7 +614,7 @@ async def test_administracion_privacidad_historico_contratos_y_lph_hito17_4(tmp_
 
 
 @pytest.mark.asyncio
-async def test_postgresql_17_rls_29_tablas_y_aislamiento_multitenant() -> None:
+async def test_postgresql_17_rls_30_tablas_y_aislamiento_multitenant() -> None:
     pg_url = os.getenv("POSTGRES_TEST_URL", "").strip()
     if not pg_url:
         pytest.skip("Requiere POSTGRES_TEST_URL apuntando a PostgreSQL 17 con Alembic aplicado.")
@@ -626,11 +626,11 @@ async def test_postgresql_17_rls_29_tablas_y_aislamiento_multitenant() -> None:
     est2_id = 0
 
     try:
-        # 1. Auditoría de catálogo pg_class / pg_namespace para las 29 tablas del modelo ORM
+        # 1. Auditoría de catálogo pg_class / pg_namespace para las 30 tablas del modelo ORM
         async with factory() as s:
             s.sync_session.info["is_superadmin"] = True
             expected_tables = set(Base.metadata.tables.keys())
-            assert len(expected_tables) == 29
+            assert len(expected_tables) == 30
 
             rows = (
                 await s.execute(

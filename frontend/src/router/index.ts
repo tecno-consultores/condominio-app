@@ -8,6 +8,11 @@ import {
 } from 'vue-router';
 import { registerAuthRouter, useAuthStore, type RolUsuario } from '../stores/authStore';
 import {
+  useFeatureFlagsStore,
+  type FeatureFlagKey,
+  type FeatureFlagsMap,
+} from '../stores/featureFlagsStore';
+import {
   getActiveConsultationTransition,
   setActiveConsultationTransition,
 } from '../composables/useViewTransition';
@@ -98,44 +103,44 @@ export const routes: RouteRecordRaw[] = [
         path: 'incidencias',
         name: 'incidencias',
         component: () => import('../views/operations/IncidentsFeedView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'incidencias' as FeatureFlagKey },
       },
       {
         path: 'operaciones/tareas',
         alias: ['/conserje/tareas'],
         name: 'operaciones-tareas',
         component: () => import('../views/operations/OperationsTasksView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'tareas_conserjeria' as FeatureFlagKey },
       },
       {
         path: 'voceros/galeria',
         name: 'voceros-galeria',
         component: () => import('../views/operations/SpokespersonGalleryView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'galeria_voceros' as FeatureFlagKey },
       },
       {
         path: 'secretaria/bitacora',
         name: 'secretaria-bitacora',
         component: () => import('../views/operations/SecretaryLogbookView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'bitacora_actas' as FeatureFlagKey },
       },
       {
         path: 'consultas',
         name: 'consultas-list',
         component: () => import('../views/governance/ConsultationsListView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'cartas_consulta' as FeatureFlagKey },
       },
       {
         path: 'consultas/:id',
         name: 'consulta-detail',
         component: () => import('../views/governance/ConsultationDetailView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'cartas_consulta' as FeatureFlagKey },
       },
       {
         path: 'accesos/pases',
         name: 'accesos-pases',
         component: () => import('../views/operations/VisitorPassesView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'pases_visita_qr' as FeatureFlagKey },
       },
       {
         path: 'operaciones/garita-qr',
@@ -144,19 +149,20 @@ export const routes: RouteRecordRaw[] = [
         meta: {
           requiresActive: true,
           roles: ['CONSERJE', 'PRESIDENTE', 'VOCERO'] as RolUsuario[],
+          featureFlag: 'pases_visita_qr' as FeatureFlagKey,
         },
       },
       {
         path: 'operaciones/paqueteria',
         name: 'operaciones-paqueteria',
         component: () => import('../views/operations/ParcelsTrackerView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'paqueteria_garita' as FeatureFlagKey },
       },
       {
         path: 'reservas/areas',
         name: 'reservas-areas',
         component: () => import('../views/operations/AmenitiesReservationView.vue'),
-        meta: { requiresActive: true },
+        meta: { requiresActive: true, featureFlag: 'areas_sociales' as FeatureFlagKey },
       },
       {
         path: 'admin/estructura',
@@ -184,6 +190,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { requiresActive: true, roles: ['ADMINISTRADOR', 'PRESIDENTE'] as RolUsuario[] },
       },
       {
+        path: 'admin/funciones',
+        name: 'admin-funciones',
+        component: () => import('../views/admin/AdminFeatureFlagsView.vue'),
+        meta: { requiresActive: true, roles: ['ADMINISTRADOR'] as RolUsuario[] },
+      },
+      {
         path: 'admin/diagnostico',
         name: 'admin-diagnostico',
         component: () => import('../views/admin/AdminDiagnosticsView.vue'),
@@ -205,6 +217,7 @@ export interface AuthGuardState {
   isActiveUser: boolean;
   userRole: RolUsuario | null;
   mustChangePassword?: boolean;
+  enabledFlags?: Partial<FeatureFlagsMap>;
 }
 
 export type GuardRouteTarget = Pick<RouteLocationNormalizedLoaded, 'meta'> & {
@@ -296,6 +309,10 @@ export function evaluateNavigationGuard(to: GuardRouteTarget, auth: AuthGuardSta
   if (allowedRoles && (!auth.userRole || !allowedRoles.includes(auth.userRole))) {
     return '/dashboard';
   }
+  const requiredFeature = to.meta?.featureFlag as FeatureFlagKey | undefined;
+  if (requiredFeature && auth.enabledFlags && auth.enabledFlags[requiredFeature] === false) {
+    return '/dashboard';
+  }
   return true;
 }
 
@@ -313,21 +330,38 @@ export function buildAppRouter(useMemory = false): Router {
       await authStore.fetchProfile();
     }
 
+    const featureFlagsStore = useFeatureFlagsStore();
+    if (
+      authStore.isActiveUser &&
+      !authStore.mustChangePassword &&
+      !featureFlagsStore.isLoaded &&
+      !to.meta?.publicNotFound
+    ) {
+      await featureFlagsStore.fetchConfig();
+    }
+
     const decision = evaluateNavigationGuard(to, {
       isAuthenticated: authStore.isAuthenticated,
       isGhostUser: authStore.isGhostUser,
       isActiveUser: authStore.isActiveUser,
       userRole: authStore.userRole,
       mustChangePassword: authStore.mustChangePassword,
+      enabledFlags: featureFlagsStore.funciones,
     });
 
     const allowedRoles = to.meta?.roles as RolUsuario[] | undefined;
-    if (
-      decision === '/dashboard' &&
-      Array.isArray(allowedRoles) &&
-      (!authStore.userRole || !allowedRoles.includes(authStore.userRole))
-    ) {
-      authStore.setRbacNotice('No posee permisos para acceder a la sección solicitada.');
+    const requiredFeature = to.meta?.featureFlag as FeatureFlagKey | undefined;
+    if (decision === '/dashboard') {
+      if (
+        Array.isArray(allowedRoles) &&
+        (!authStore.userRole || !allowedRoles.includes(authStore.userRole))
+      ) {
+        authStore.setRbacNotice('No posee permisos para acceder a la sección solicitada.');
+      } else if (requiredFeature && !featureFlagsStore.isEnabled(requiredFeature)) {
+        authStore.setRbacNotice(
+          'El módulo solicitado está deshabilitado por el administrador del condominio.',
+        );
+      }
     }
 
     return decision;

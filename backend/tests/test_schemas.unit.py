@@ -944,6 +944,50 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         },
         {"filename": "x.zip", "formato": "rar"},
     ),
+    "EstructuraCoordenadasUpdateRequest": (
+        {"latitud": "10.480600", "longitud": "-66.903600"},
+        {"latitud": "10.480600", "longitud": None},
+    ),
+    "EstructuraResumenResponse": (
+        {
+            "id": 1,
+            "nombre": "Torre A",
+            "tipo": "TORRE",
+            "latitud": "10.480600",
+            "longitud": "-66.903600",
+            "total_unidades": 12,
+        },
+        {"id": "no-int"},
+    ),
+    "FuncionesActivasSchema": (
+        {"paqueteria_garita": True, "incidencias": False},
+        {"paqueteria_garita": "si"},
+    ),
+    "ConfiguracionCondominioUpdateRequest": (
+        {
+            "funciones": {"paqueteria_garita": True, "areas_sociales": False},
+            "timeout_inactividad_admin_min": 15,
+            "timeout_inactividad_residente_min": 30,
+            "exigir_2fa_privilegiados": False,
+        },
+        {
+            "funciones": {},
+            "timeout_inactividad_admin_min": 2,
+            "timeout_inactividad_residente_min": 30,
+            "exigir_2fa_privilegiados": False,
+        },
+    ),
+    "ConfiguracionCondominioResponse": (
+        {
+            "condominio_id": 1,
+            "funciones": {},
+            "timeout_inactividad_admin_min": 15,
+            "timeout_inactividad_residente_min": 30,
+            "exigir_2fa_privilegiados": False,
+            "actualizado_en": "2026-11-28T12:00:00Z",
+        },
+        {"condominio_id": "x"},
+    ),
 }
 
 
@@ -1145,6 +1189,42 @@ def test_schemas_validators_exhaustivo_anti_mutacion() -> None:
     )
     with pytest.raises(ValueError, match=r"^El campo codigo no admite valor nulo\.$"):
         sv._validar_nulos_update_complemento(m_none, ("codigo",))
+
+    # _normalizar_tipo_estructura, _normalizar_coordenada y _validar_pareja_coordenadas (Hito 28)
+    assert sv._normalizar_tipo_estructura("  edificio ") == "TORRE"
+    assert sv._normalizar_tipo_estructura(" bloque ") == "BLOQUE"
+    assert sv._normalizar_tipo_estructura(123) == 123
+
+    assert sv._normalizar_coordenada(None) is None
+    assert sv._normalizar_coordenada("   ") is None
+    assert sv._normalizar_coordenada(" 10.4806126 ") == Decimal("10.480613")
+    assert sv._normalizar_coordenada(-66.9036) == Decimal("-66.903600")
+    assert sv._normalizar_coordenada(10) == Decimal("10.000000")
+    assert sv._normalizar_coordenada(Decimal("10.1234564")) == Decimal("10.123456")
+    assert sv._normalizar_latitud("90") == Decimal("90.000000")
+    assert sv._normalizar_latitud("-90") == Decimal("-90.000000")
+    assert sv._normalizar_longitud("180") == Decimal("180.000000")
+    assert sv._normalizar_longitud("-180") == Decimal("-180.000000")
+
+    for bad_coord in (True, False, "abc", [1], {"a": 1}, "1e30", 1e30):
+        with pytest.raises(ValueError, match=r"^Coordenada geográfica inválida\.$"):
+            sv._normalizar_coordenada(bad_coord)
+    for non_finite in (float("nan"), float("inf"), Decimal("NaN"), Decimal("-Infinity")):
+        with pytest.raises(ValueError, match=r"^La coordenada geográfica debe ser un número finito\.$"):
+            sv._normalizar_coordenada(non_finite)
+    for bad_lat in ("90.0000004", "-90.0000004", "1e30"):
+        with pytest.raises(ValueError, match=r"^La coordenada geográfica debe estar entre -90 y 90\.$"):
+            sv._normalizar_latitud(bad_lat)
+    for bad_lng in ("180.0000004", "-180.0000004", "1e30"):
+        with pytest.raises(ValueError, match=r"^La coordenada geográfica debe estar entre -180 y 180\.$"):
+            sv._normalizar_longitud(bad_lng)
+
+    sv._validar_pareja_coordenadas(None, None)
+    sv._validar_pareja_coordenadas(Decimal("10.000000"), Decimal("-66.000000"))
+    with pytest.raises(ValueError, match=r"^Debe indicar tanto latitud como longitud, o dejar ambas vacías\.$"):
+        sv._validar_pareja_coordenadas(Decimal("10.000000"), None)
+    with pytest.raises(ValueError, match=r"^Debe indicar tanto latitud como longitud, o dejar ambas vacías\.$"):
+        sv._validar_pareja_coordenadas(None, Decimal("-66.000000"))
 
 
 def test_esquemas_diagnostico_rechazan_booleanos_y_cadenas_numericas() -> None:

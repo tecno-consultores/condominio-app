@@ -216,7 +216,7 @@ async function handleResetSubmit(): Promise<void> {
 
 <style scoped>
 .auth-page {
-  min-height: 100dvh;
+  flex: 1 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;

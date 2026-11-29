@@ -200,7 +200,16 @@ async def _crear_bd_ws(tmp_path: Path) -> tuple[AsyncEngine, async_sessionmaker[
 def test_realtime_pubsub_serialization_filtering_and_helpers() -> None:
     assert MAX_LOCAL_QUEUE_SIZE == 128
     assert REALTIME_EVENT_TYPES == frozenset(
-        {"COMUNICADO", "PAGO", "PAQUETE", "PASE_QR", "CONSULTA", "INCIDENCIA", "SISTEMA"}
+        {
+            "COMUNICADO",
+            "PAGO",
+            "PAQUETE",
+            "PASE_QR",
+            "CONSULTA",
+            "INCIDENCIA",
+            "SISTEMA",
+            "CONFIGURACION_ACTUALIZADA",
+        }
     )
     assert build_ws_channel(1) == "ws:1:events"
     assert build_ws_channel(7) == "ws:7:events"

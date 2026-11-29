@@ -587,6 +587,34 @@ function createInitialState() {
         creado_en: '2026-11-18T09:00:00Z',
       },
     ],
+    estructuras: [
+      {
+        id: 1,
+        nombre: 'Torre A',
+        tipo: 'TORRE',
+        latitud: '10.480600',
+        longitud: '-66.903600',
+        total_unidades: 2,
+      },
+    ],
+    configuracionFunciones: {
+      condominio_id: 1,
+      funciones: {
+        paqueteria_garita: true,
+        pases_visita_qr: true,
+        areas_sociales: true,
+        cartas_consulta: true,
+        galeria_voceros: true,
+        tareas_conserjeria: true,
+        bitacora_actas: true,
+        incidencias: true,
+        complementos_estacionamiento_maletero: true,
+      },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: '2026-11-28T12:00:00Z',
+    },
   };
 }
 
@@ -1928,6 +1956,23 @@ function handleStructureRoutes({ method, pathname, body, user, state, searchPara
     );
     return jsonResp(200, list);
   }
+  if (pathname === '/api/estructura/estructuras' && method === 'GET') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    return jsonResp(200, state.estructuras);
+  }
+  const coordsMatch = /^\/api\/estructura\/(\d+)\/coordenadas$/.exec(pathname);
+  if (coordsMatch && method === 'PUT') {
+    const err = requireRole(user, BOARD_ADMIN_ROLES);
+    if (err) return err;
+    const est = state.estructuras.find((item) => item.id === Number(coordsMatch[1]));
+    if (!est) {
+      return jsonResp(404, { detail: 'Estructura no encontrada.' });
+    }
+    est.latitud = body.latitud === null ? null : String(body.latitud);
+    est.longitud = body.longitud === null ? null : String(body.longitud);
+    return jsonResp(200, est);
+  }
   if (pathname === '/api/estructura/generar' && method === 'POST') {
     const err = requireRole(user, BOARD_ADMIN_ROLES);
     if (err) return err;
@@ -2027,6 +2072,30 @@ function handleUsersAndBoardRoutes({ method, pathname, body, user, state }) {
 
 function handleDiagnosticsRoutes(ctx) {
   const { method, pathname, body, user, state, searchParams } = ctx;
+  if (pathname === '/api/sistema/configuracion/funciones' && method === 'GET') {
+    const err = requireActiveUser(user);
+    if (err) return err;
+    return jsonResp(200, state.configuracionFunciones);
+  }
+  if (pathname === '/api/sistema/configuracion/funciones' && method === 'PUT') {
+    const err = requireRole(user, DIAGNOSTICS_ROLES);
+    if (err) return err;
+    const incoming = body.funciones && typeof body.funciones === 'object' ? body.funciones : {};
+    state.configuracionFunciones = {
+      condominio_id: 1,
+      funciones: { ...state.configuracionFunciones.funciones, ...incoming },
+      timeout_inactividad_admin_min: Number(body.timeout_inactividad_admin_min ?? 15),
+      timeout_inactividad_residente_min: Number(body.timeout_inactividad_residente_min ?? 30),
+      exigir_2fa_privilegiados: Boolean(body.exigir_2fa_privilegiados),
+      actualizado_en: new Date().toISOString(),
+    };
+    broadcastWsEvent({
+      tipo: 'CONFIGURACION_ACTUALIZADA',
+      titulo: 'Configuración del condominio actualizada',
+      detalle: 'Los módulos activos y políticas de sesión fueron actualizados.',
+    });
+    return jsonResp(200, state.configuracionFunciones);
+  }
   if (pathname === '/api/sistema/diagnostico/ui-eventos' && method === 'POST') {
     if (!user || !user.es_activo || user.rol === 'FANTASMA') {
       return jsonResp(user ? 403 : 401, { detail: 'No autorizado para registrar telemetría UI.' });

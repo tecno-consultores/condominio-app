@@ -5024,3 +5024,101 @@ Feature: Validación BDD de Caja Negra Fase 8 — PropTech v1.2.0 (Hitos 24, 25 
     And request { unidad_id: 1, tipo_ocupante: 'PROPIETARIO', rol: 'ADMINISTRADOR' }
     When method put
     Then status 422
+
+  # ==============================================================================
+  # HITO 28: Feature Flags (9 módulos), Estructura Unificada (4 tipos) y Coordenadas GPS
+  # ==============================================================================
+
+  @tier1 @hito28
+  Scenario: 80. ADMINISTRADOR consulta/actualiza configuración y crea/georreferencia estructura unificando EDIFICIO->TORRE
+    Given path '/api/auth/login'
+    And request { correo: 'admin.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def adminCsrf = response.csrf_token
+
+    Given path '/api/sistema/configuracion/funciones'
+    When method get
+    Then status 200
+    And match response.funciones.paqueteria_garita == true
+    And match response.funciones.complementos_estacionamiento_maletero == true
+    And match response.timeout_inactividad_admin_min == '#number'
+
+    * def cfgIdem = 'h28-cfg-' + java.util.UUID.randomUUID()
+    Given path '/api/sistema/configuracion/funciones'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = cfgIdem
+    And request
+      """
+      {
+        "funciones": {
+          "paqueteria_garita": true,
+          "pases_visita_qr": true,
+          "areas_sociales": true,
+          "cartas_consulta": true,
+          "galeria_voceros": true,
+          "tareas_conserjeria": true,
+          "bitacora_actas": true,
+          "incidencias": true,
+          "complementos_estacionamiento_maletero": true
+        },
+        "timeout_inactividad_admin_min": 15,
+        "timeout_inactividad_residente_min": 30,
+        "exigir_2fa_privilegiados": false
+      }
+      """
+    When method put
+    Then status 200
+    And match response.timeout_inactividad_admin_min == 15
+    And match response.timeout_inactividad_residente_min == 30
+
+    * def uid28 = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    Given path '/api/estructura/generar'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h28-est-' + java.util.UUID.randomUUID()
+    And request { nombre: "#('Torre GPS ' + uid28)", tipo: 'EDIFICIO', identificadores: ["#('G28-' + uid28)"], latitud: '10.480600', longitud: '-66.903600' }
+    When method post
+    Then status 201
+    And match response.tipo == 'TORRE'
+    * def estId = response.estructura_id
+
+    Given path '/api/estructura/estructuras'
+    When method get
+    Then status 200
+    And match response[*].id contains estId
+
+    Given path '/api/estructura/' + estId + '/coordenadas'
+    And header X-CSRF-Token = adminCsrf
+    And header Idempotency-Key = 'h28-gps-' + java.util.UUID.randomUUID()
+    And request { latitud: '10.491234', longitud: '-66.912345' }
+    When method put
+    Then status 200
+    And match response.tipo == 'TORRE'
+    And match response.total_unidades == 1
+
+  @tier2 @hito28
+  Scenario: 81. PRESIDENTE recibe 403 al modificar feature flags y 422 ante coordenadas incompletas
+    Given path '/api/auth/login'
+    And request { correo: 'presidente.bootstrap@condominio.test', password: 'fake-qa-bootstrap-123456!' }
+    When method post
+    Then status 200
+    * def presCsrf = response.csrf_token
+
+    Given path '/api/sistema/configuracion/funciones'
+    When method get
+    Then status 200
+
+    Given path '/api/sistema/configuracion/funciones'
+    And header X-CSRF-Token = presCsrf
+    And header Idempotency-Key = 'h28-deny-' + java.util.UUID.randomUUID()
+    And request { funciones: { incidencias: false }, timeout_inactividad_admin_min: 15, timeout_inactividad_residente_min: 30, exigir_2fa_privilegiados: false }
+    When method put
+    Then status 403
+
+    * def uidBad = (java.util.UUID.randomUUID() + '').substring(0, 8)
+    Given path '/api/estructura/generar'
+    And header X-CSRF-Token = presCsrf
+    And header Idempotency-Key = 'h28-badcoord-' + java.util.UUID.randomUUID()
+    And request { nombre: "#('Bad GPS ' + uidBad)", tipo: 'BLOQUE', identificadores: ["#('B28-' + uidBad)"], latitud: '10.480600' }
+    When method post
+    Then status 422

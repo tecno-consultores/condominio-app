@@ -6,6 +6,10 @@ module.exports = {
     es2022: true,
     node: true,
   },
+  globals: {
+    __APP_VERSION__: 'readonly',
+    __APP_LICENSE__: 'readonly',
+  },
   parser: 'vue-eslint-parser',
   parserOptions: {
     parser: '@typescript-eslint/parser',

@@ -5,7 +5,7 @@ import { generateIdempotencyKey } from '../utils/security';
 import { registerSessionResetter, type RolUsuario, type UsuarioPerfil } from './authStore';
 import { resolveStoreError } from './storeErrors';
 
-export type TipoEstructura = 'TORRE' | 'BLOQUE' | 'MANZANA' | 'CALLE' | 'EDIFICIO';
+export type TipoEstructura = 'TORRE' | 'BLOQUE' | 'MANZANA' | 'CALLE';
 export type TipoOcupante = 'PROPIETARIO' | 'INQUILINO';
 export type EstadoIncidencia = 'ABIERTO' | 'EN_PROCESO' | 'CERRADO';
 export type RolResidente = Exclude<RolUsuario, 'FANTASMA'>;
@@ -99,14 +99,32 @@ export interface EstructuraGenerarRequestDTO {
   nombre: string;
   tipo: TipoEstructura;
   identificadores: string[];
+  latitud?: string | null;
+  longitud?: string | null;
 }
 
 export interface EstructuraGenerarResponseDTO {
   estructura_id: number;
   nombre: string;
   tipo: string;
+  latitud?: string | null;
+  longitud?: string | null;
   unidades_creadas: number;
   unidades: UnidadDTO[];
+}
+
+export interface EstructuraResumenDTO {
+  id: number;
+  nombre: string;
+  tipo: string;
+  latitud: string | null;
+  longitud: string | null;
+  total_unidades: number;
+}
+
+export interface EstructuraCoordenadasUpdateDTO {
+  latitud: string | null;
+  longitud: string | null;
 }
 
 export interface UsuarioAsignarRequestDTO {
@@ -209,6 +227,7 @@ export interface BitacoraActaCreateDTO {
 }
 
 export interface OperationsStateData {
+  estructuras: EstructuraResumenDTO[];
   unidades: UnidadDTO[];
   usuariosPendientes: UsuarioPerfil[];
   usuariosActivos: UsuarioPerfil[];
@@ -226,6 +245,7 @@ function getCurrentPeriodIso(): string {
 
 function createInitialOperationsData(): OperationsStateData {
   return {
+    estructuras: [],
     unidades: [],
     usuariosPendientes: [],
     usuariosActivos: [],
@@ -348,6 +368,17 @@ export const useOperationsStore = defineStore('operations', () => {
       );
       data.value = {
         ...data.value,
+        estructuras: [
+          ...data.value.estructuras,
+          {
+            id: created.estructura_id,
+            nombre: created.nombre,
+            tipo: created.tipo,
+            latitud: created.latitud ?? null,
+            longitud: created.longitud ?? null,
+            total_unidades: created.unidades_creadas,
+          },
+        ],
         unidades: [...data.value.unidades, ...created.unidades],
       };
       isStale.value = false;
@@ -355,6 +386,61 @@ export const useOperationsStore = defineStore('operations', () => {
       return created;
     } catch (error) {
       await handleStoreError(error, 'No se pudo generar la estructura física.');
+      throw error;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function fetchEstructuras(): Promise<EstructuraResumenDTO[]> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const list = await apiClient.get<EstructuraResumenDTO[]>('/api/estructura/estructuras');
+      data.value = {
+        ...data.value,
+        estructuras: list,
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return list;
+    } catch (error) {
+      await handleStoreError(
+        error,
+        'No se pudo cargar el listado de estructuras.',
+        true,
+        data.value.estructuras.length > 0 || isStale.value,
+      );
+      return data.value.estructuras;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function actualizarCoordenadasEstructura(
+    estructuraId: number,
+    payload: EstructuraCoordenadasUpdateDTO,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ): Promise<EstructuraResumenDTO> {
+    isLoading.value = true;
+    errorMessage.value = null;
+    try {
+      const updated = await apiClient.put<EstructuraResumenDTO>(
+        `/api/estructura/${estructuraId}/coordenadas`,
+        payload,
+        { idempotencyKey },
+      );
+      data.value = {
+        ...data.value,
+        estructuras: data.value.estructuras.map((item) =>
+          item.id === estructuraId ? updated : item,
+        ),
+      };
+      isStale.value = false;
+      lastUpdatedAt.value = Date.now();
+      return updated;
+    } catch (error) {
+      await handleStoreError(error, 'No se pudieron actualizar las coordenadas de la estructura.');
       throw error;
     } finally {
       isLoading.value = false;
@@ -992,8 +1078,10 @@ export const useOperationsStore = defineStore('operations', () => {
     isPhotoQuotaExhausted,
     resetState,
     fetchUnidades,
+    fetchEstructuras,
     fetchAdminData,
     generarEstructura,
+    actualizarCoordenadasEstructura,
     asignarUsuarioFantasma,
     asignarCargoJunta,
     fetchIncidencias,

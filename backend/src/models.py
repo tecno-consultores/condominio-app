@@ -47,10 +47,23 @@ class Usuario(Base):
 
 class Estructura(Base):
     __tablename__ = "estructuras"
+    __table_args__ = (
+        CheckConstraint("latitud IS NULL OR (latitud >= -90 AND latitud <= 90)", name="ck_estructuras_latitud_rango"),
+        CheckConstraint(
+            "longitud IS NULL OR (longitud >= -180 AND longitud <= 180)", name="ck_estructuras_longitud_rango"
+        ),
+        CheckConstraint(
+            "(latitud IS NULL AND longitud IS NULL) OR (latitud IS NOT NULL AND longitud IS NOT NULL)",
+            name="ck_estructuras_coords_pareja",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     condominio_id: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False, index=True)
     nombre: Mapped[str] = mapped_column(String)
     tipo: Mapped[str] = mapped_column(String)
+    latitud: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True, default=None)
+    longitud: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True, default=None)
 
 
 class Unidad(Base):
@@ -597,3 +610,47 @@ class Maletero(Base):
     tarifa_fija_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True, default=None)
     activo: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+DEFAULT_FUNCIONES_ACTIVAS_JSON = (
+    '{"areas_sociales":true,"bitacora_actas":true,"cartas_consulta":true,'
+    '"complementos_estacionamiento_maletero":true,"galeria_voceros":true,'
+    '"incidencias":true,"paqueteria_garita":true,"pases_visita_qr":true,'
+    '"tareas_conserjeria":true}'
+)
+
+
+class ConfiguracionCondominio(Base):
+    """Configuración de módulos opcionales, timeout de inactividad y política 2FA por condominio (Hito 28)."""
+
+    __tablename__ = "configuracion_condominio"
+    __table_args__ = (
+        UniqueConstraint("condominio_id", name="uq_configuracion_condominio_condominio_id"),
+        CheckConstraint(
+            "timeout_inactividad_admin_min >= 5 AND timeout_inactividad_admin_min <= 120",
+            name="ck_config_timeout_admin_rango",
+        ),
+        CheckConstraint(
+            "timeout_inactividad_residente_min >= 5 AND timeout_inactividad_residente_min <= 120",
+            name="ck_config_timeout_residente_rango",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    condominio_id: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False, index=True)
+    funciones_activas_json: Mapped[str] = mapped_column(
+        Text,
+        default=DEFAULT_FUNCIONES_ACTIVAS_JSON,
+        server_default=DEFAULT_FUNCIONES_ACTIVAS_JSON,
+        nullable=False,
+    )
+    timeout_inactividad_admin_min: Mapped[int] = mapped_column(Integer, default=15, server_default="15", nullable=False)
+    timeout_inactividad_residente_min: Mapped[int] = mapped_column(
+        Integer, default=30, server_default="30", nullable=False
+    )
+    exigir_2fa_privilegiados: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

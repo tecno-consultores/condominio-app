@@ -14,6 +14,7 @@ from src.models import (
     BitacoraActa,
     CertificadoSolvencia,
     Comunicado,
+    ConfiguracionCondominio,
     ConsultaComunitaria,
     ContratoOcupacion,
     Egreso,
@@ -164,7 +165,7 @@ def test_modelo_reporte_mensual_instanciacion() -> None:
     assert reporte.cerrado_en is None
 
 
-MODELOS_ORM_29: tuple[type[Base], ...] = (
+MODELOS_ORM_30: tuple[type[Base], ...] = (
     Usuario,
     Estructura,
     Unidad,
@@ -194,6 +195,7 @@ MODELOS_ORM_29: tuple[type[Base], ...] = (
     ReservaAreaSocial,
     PuestoEstacionamiento,
     Maletero,
+    ConfiguracionCondominio,
 )
 
 
@@ -453,13 +455,19 @@ async def _poblar_gobernanza_y_accesos(
                 tarifa_fija_usd=Decimal("5.00"),
                 activo=True,
             ),
+            ConfiguracionCondominio(
+                condominio_id=1,
+                timeout_inactividad_admin_min=15,
+                timeout_inactividad_residente_min=30,
+                exigir_2fa_privilegiados=False,
+            ),
         ]
     )
 
 
 @pytest.mark.asyncio
-async def test_persistencia_sqlite_fk_todas_las_29_tablas() -> None:
-    """Persiste y consulta filas reales en las 29 tablas ORM sobre SQLite con FK activas."""
+async def test_persistencia_sqlite_fk_todas_las_30_tablas() -> None:
+    """Persiste y consulta filas reales en las 30 tablas ORM sobre SQLite con FK activas."""
     engine, factory = await create_sqlite_fk_factory()
     try:
         ctx = await seed_condo_base(factory)
@@ -470,7 +478,7 @@ async def test_persistencia_sqlite_fk_todas_las_29_tablas() -> None:
 
         tablas_verificadas: set[str] = set()
         async with factory() as verify_session:
-            for modelo in MODELOS_ORM_29:
+            for modelo in MODELOS_ORM_30:
                 conteo = (await verify_session.execute(select(func.count()).select_from(modelo))).scalar_one()
                 assert conteo >= 1, f"La tabla {modelo.__tablename__} no registró filas persistidas"
                 tablas_verificadas.add(modelo.__tablename__)
@@ -479,7 +487,7 @@ async def test_persistencia_sqlite_fk_todas_las_29_tablas() -> None:
             assert len(consulta_db.opciones) == 1
             assert len(consulta_db.votos) == 1
 
-        assert len(tablas_verificadas) == 29
+        assert len(tablas_verificadas) == 30
         assert set(Base.metadata.tables.keys()) == tablas_verificadas
     finally:
         await engine.dispose()

@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -20,6 +21,7 @@ from src.complementos_service import (
     listar_complementos_para_usuario,
     resolver_condominio_id,
 )
+from src.configuracion_service import exigir_funcion_activa
 from src.database import DEFAULT_CONDOMINIO_ID, bind_rls_tenant, get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -40,8 +42,10 @@ from src.schemas import (
     AlicuotaUpdateRequest,
     ComplementoEliminadoResponse,
     ComplementosEstructuraResponse,
+    EstructuraCoordenadasUpdateRequest,
     EstructuraGenerarRequest,
     EstructuraGenerarResponse,
+    EstructuraResumenResponse,
     JuntaCargoRequest,
     MaleteroCreate,
     MaleteroResponse,
@@ -100,10 +104,12 @@ def _preparar_unidades_estructura(
     db: AsyncSession,
     estructura_id: int,
     identificadores: list[str],
+    condominio_id: int = DEFAULT_CONDOMINIO_ID,
 ) -> list[Unidad]:
     unidades_creadas: list[Unidad] = []
     for ident in dict.fromkeys(filter(None, map(str.strip, identificadores))):
         unidad = Unidad(
+            condominio_id=condominio_id,
             identificador=ident,
             estructura_id=estructura_id,
             alicuota=Decimal("0.0000"),
@@ -119,10 +125,11 @@ async def _persistir_estructura_y_unidades(
     db: AsyncSession,
     estructura: Estructura,
     identificadores: list[str],
+    condominio_id: int = DEFAULT_CONDOMINIO_ID,
 ) -> list[Unidad]:
     try:
         await db.flush()
-        unidades_creadas = _preparar_unidades_estructura(db, estructura.id or 1, identificadores)
+        unidades_creadas = _preparar_unidades_estructura(db, estructura.id or 1, identificadores, condominio_id)
         await db.commit()
         await db.refresh(estructura)
         for u in unidades_creadas:
@@ -160,19 +167,115 @@ async def generar_estructura(
     db: AsyncSession = Depends(get_db),
     usuario: Usuario = Depends(get_current_user),
 ) -> EstructuraGenerarResponse:
-    """Crea una estructura (EDIFICIO/CALLE) y autogenera su lote de unidades de forma idempotente."""
+    """Crea una estructura (TORRE/BLOQUE/MANZANA/CALLE) con coordenadas opcionales y autogenera sus unidades."""
     verificar_roles(usuario, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario)
+    await bind_rls_tenant(db, condo_id)
 
-    estructura = Estructura(nombre=datos.nombre, tipo=datos.tipo)
+    estructura = Estructura(
+        condominio_id=condo_id,
+        nombre=datos.nombre,
+        tipo=datos.tipo,
+        latitud=datos.latitud,
+        longitud=datos.longitud,
+    )
     db.add(estructura)
-    unidades_creadas = await _persistir_estructura_y_unidades(db, estructura, datos.identificadores)
+    unidades_creadas = await _persistir_estructura_y_unidades(db, estructura, datos.identificadores, condo_id)
 
     return EstructuraGenerarResponse(
         estructura_id=estructura.id,
         nombre=estructura.nombre,
         tipo=estructura.tipo,
+        latitud=estructura.latitud,
+        longitud=estructura.longitud,
         unidades_creadas=len(unidades_creadas),
         unidades=[UnidadResponse.model_validate(u) for u in unidades_creadas],
+    )
+
+
+@router.get(
+    "/estructura/estructuras",
+    response_model=list[EstructuraResumenResponse],
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+    },
+)
+async def listar_estructuras(
+    limit: int = Query(default=100, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> list[EstructuraResumenResponse]:
+    """Lista las estructuras físicas del condominio con sus coordenadas geográficas y conteo de unidades."""
+    verificar_roles(usuario, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario)
+    await bind_rls_tenant(db, condo_id)
+    stmt = (
+        select(Estructura, func.count(Unidad.id).label("total_unidades"))
+        .outerjoin(Unidad, Unidad.estructura_id == Estructura.id)
+        .where(Estructura.condominio_id == condo_id)
+        .group_by(Estructura.id)
+        .order_by(Estructura.nombre.asc(), Estructura.id.asc())
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = (await db.execute(stmt)).all()
+    return [
+        EstructuraResumenResponse(
+            id=est.id,
+            nombre=est.nombre,
+            tipo="TORRE" if est.tipo == "EDIFICIO" else est.tipo,
+            latitud=est.latitud,
+            longitud=est.longitud,
+            total_unidades=int(total),
+        )
+        for est, total in rows
+    ]
+
+
+@router.put(
+    "/estructura/{estructura_id}/coordenadas",
+    response_model=EstructuraResumenResponse,
+    dependencies=[Depends(exigir_idempotencia("estructura_coords:{estructura_id}", roles=_ROLES_DIRECTIVA))],
+    responses={
+        401: {"description": "No autenticado"},
+        403: {"description": "Permisos insuficientes"},
+        404: {"description": "Estructura no encontrada"},
+        409: {"description": "Petición duplicada (Idempotency-Key ya procesada)"},
+        422: {"description": "Coordenadas fuera de rango o incompletas"},
+    },
+)
+async def actualizar_coordenadas_estructura(
+    estructura_id: int,
+    datos: EstructuraCoordenadasUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
+) -> EstructuraResumenResponse:
+    """Actualiza o limpia las coordenadas geográficas (latitud/longitud) de una estructura física."""
+    verificar_roles(usuario, _ROLES_DIRECTIVA)
+    condo_id = resolver_condominio_id(usuario)
+    await bind_rls_tenant(db, condo_id)
+    res = await db.execute(
+        select(Estructura).where(Estructura.id == estructura_id, Estructura.condominio_id == condo_id).with_for_update()
+    )
+    estructura = res.scalars().first()
+    if estructura is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estructura no encontrada.")
+    estructura.latitud = datos.latitud
+    estructura.longitud = datos.longitud
+    await db.commit()
+    await db.refresh(estructura)
+    total_unidades = (
+        await db.execute(select(func.count(Unidad.id)).where(Unidad.estructura_id == estructura.id))
+    ).scalar_one()
+    return EstructuraResumenResponse(
+        id=estructura.id,
+        nombre=estructura.nombre,
+        tipo="TORRE" if estructura.tipo == "EDIFICIO" else estructura.tipo,
+        latitud=estructura.latitud,
+        longitud=estructura.longitud,
+        total_unidades=int(total_unidades),
     )
 
 
@@ -407,9 +510,10 @@ async def resetear_password_temporal_usuario(
 @router.get(
     "/estructura/complementos",
     response_model=ComplementosEstructuraResponse,
+    dependencies=[Depends(exigir_funcion_activa("complementos_estacionamiento_maletero"))],
     responses={
         401: {"description": "No autenticado"},
-        403: {"description": "Usuario fantasma o sin permisos sobre la unidad solicitada"},
+        403: {"description": "Usuario fantasma, módulo deshabilitado o sin permisos sobre la unidad solicitada"},
     },
 )
 async def listar_complementos_estructura(
@@ -426,11 +530,14 @@ async def listar_complementos_estructura(
     "/estructura/estacionamientos",
     response_model=PuestoEstacionamientoResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("estacionamiento_create", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("complementos_estacionamiento_maletero")),
+        Depends(exigir_idempotencia("estacionamiento_create", roles=_ROLES_DIRECTIVA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Unidad no encontrada en el condominio"},
         409: {"description": "Código de estacionamiento duplicado o Idempotency-Key repetida"},
     },
@@ -451,11 +558,14 @@ async def crear_puesto_estacionamiento(
 @router.put(
     "/estructura/estacionamientos/{puesto_id}",
     response_model=PuestoEstacionamientoResponse,
-    dependencies=[Depends(exigir_idempotencia("estacionamiento_update:{puesto_id}", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("complementos_estacionamiento_maletero")),
+        Depends(exigir_idempotencia("estacionamiento_update:{puesto_id}", roles=_ROLES_DIRECTIVA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Estacionamiento o unidad no encontrada"},
         409: {"description": "Código duplicado o Idempotency-Key repetida"},
     },
@@ -477,9 +587,10 @@ async def actualizar_puesto_estacionamiento(
 @router.delete(
     "/estructura/estacionamientos/{puesto_id}",
     response_model=ComplementoEliminadoResponse,
+    dependencies=[Depends(exigir_funcion_activa("complementos_estacionamiento_maletero"))],
     responses={
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Puesto de estacionamiento no encontrado"},
     },
 )
@@ -504,11 +615,14 @@ async def eliminar_puesto_estacionamiento(
     "/estructura/maleteros",
     response_model=MaleteroResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("maletero_create", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("complementos_estacionamiento_maletero")),
+        Depends(exigir_idempotencia("maletero_create", roles=_ROLES_DIRECTIVA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Unidad no encontrada en el condominio"},
         409: {"description": "Código de maletero duplicado o Idempotency-Key repetida"},
     },
@@ -529,11 +643,14 @@ async def crear_maletero(
 @router.put(
     "/estructura/maleteros/{maletero_id}",
     response_model=MaleteroResponse,
-    dependencies=[Depends(exigir_idempotencia("maletero_update:{maletero_id}", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("complementos_estacionamiento_maletero")),
+        Depends(exigir_idempotencia("maletero_update:{maletero_id}", roles=_ROLES_DIRECTIVA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Maletero o unidad no encontrada"},
         409: {"description": "Código duplicado o Idempotency-Key repetida"},
     },
@@ -555,9 +672,10 @@ async def actualizar_maletero(
 @router.delete(
     "/estructura/maleteros/{maletero_id}",
     response_model=ComplementoEliminadoResponse,
+    dependencies=[Depends(exigir_funcion_activa("complementos_estacionamiento_maletero"))],
     responses={
         401: {"description": "No autenticado"},
-        403: {"description": "Permisos insuficientes"},
+        403: {"description": "Permisos insuficientes o módulo deshabilitado"},
         404: {"description": "Maletero no encontrado"},
     },
 )

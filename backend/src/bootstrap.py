@@ -30,7 +30,7 @@ ROLES_BOOTSTRAP_PERMITIDOS: tuple[str, ...] = (
     "TESORERO",
     "SECRETARIO",
 )
-TIPOS_ESTRUCTURA_PERMITIDOS: tuple[str, ...] = ("EDIFICIO", "TORRE", "BLOQUE", "MANZANA", "CALLE")
+TIPOS_ESTRUCTURA_PERMITIDOS: tuple[str, ...] = ("TORRE", "BLOQUE", "MANZANA", "CALLE")
 _PASSWORDS_PROHIBIDOS: frozenset[str] = frozenset({"changeme", "password1234", "123456789012", "admin1234567"})
 _MIN_PASSWORD_LEN = 12
 
@@ -144,12 +144,20 @@ def _validar_en_catalogo(valor: str, permitidos: tuple[str, ...], etiqueta: str)
     return normalizado
 
 
+def _validar_tipo_estructura_bootstrap(valor: str) -> str:
+    """Normaliza EDIFICIO -> TORRE y valida contra el catálogo unificado de 4 tipos."""
+    normalizado = valor.strip().upper()
+    if normalizado == "EDIFICIO":
+        normalizado = "TORRE"
+    return _validar_en_catalogo(normalizado, TIPOS_ESTRUCTURA_PERMITIDOS, "Tipo de estructura")
+
+
 def _validar_config(cfg: BootstrapConfig) -> BootstrapConfig:
     nombre, cedula, telefono = _validar_campos_obligatorios(cfg)
     correo_norm = _validar_correo(cfg.correo.strip().lower()).lower()
     password_val = _validar_password_bootstrap(cfg.password)
     rol_norm = _validar_en_catalogo(cfg.rol, ROLES_BOOTSTRAP_PERMITIDOS, "Rol de bootstrap")
-    tipo_norm = _validar_en_catalogo(cfg.estructura_tipo, TIPOS_ESTRUCTURA_PERMITIDOS, "Tipo de estructura")
+    tipo_norm = _validar_tipo_estructura_bootstrap(cfg.estructura_tipo)
     return BootstrapConfig(
         condominio_id=cfg.condominio_id,
         nombre=nombre,

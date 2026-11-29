@@ -6,6 +6,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { getActivePinia } from 'pinia';
 import { useTopLayerDialog } from '../../composables/useTopLayerDialog';
 import { useAuthStore, type RolUsuario, type UnidadOcupadaResumen } from '../../stores/authStore';
+import { useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { NAV_ICON_PATHS } from '../../utils/navIcons';
 import { getVisibleNavigationSections } from '../../utils/navigationCatalog';
 import ThemeToggleButton from './ThemeToggleButton.vue';
@@ -29,7 +30,11 @@ const emit = defineEmits<{
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const mobileSelectRef = ref<HTMLSelectElement | null>(null);
-const visibleSections = computed(() => getVisibleNavigationSections(props.role));
+const visibleSections = computed(() => {
+  const pinia = getActivePinia();
+  const flags = pinia ? useFeatureFlagsStore(pinia).funciones : undefined;
+  return getVisibleNavigationSections(props.role, flags);
+});
 
 const resolvedOccupiedUnits = computed<UnidadOcupadaResumen[]>(() => {
   if (props.occupiedUnits !== undefined) {

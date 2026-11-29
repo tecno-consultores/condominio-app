@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, ApiError } from '../../services/apiClient';
 import { useAuthStore } from '../../stores/authStore';
+import { DEFAULT_FEATURE_FLAGS, useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { useFinanceStore } from '../../stores/financeStore';
 import DashboardView from './DashboardView.vue';
 
@@ -321,5 +322,29 @@ describe('DashboardView.vue', () => {
     expect(resendSpy).toHaveBeenCalledTimes(1);
     resolveResend({ mensaje: 'Recibo enviado por correo.', estado: 'ENCOLADO' });
     await flushPromises();
+  });
+
+  it('oculta acciones rápidas de Cartas Consulta e Incidencias cuando sus feature flags están deshabilitados', async () => {
+    const flagsStore = useFeatureFlagsStore();
+    flagsStore.applyConfig({
+      condominio_id: 1,
+      funciones: {
+        ...DEFAULT_FEATURE_FLAGS,
+        cartas_consulta: false,
+        incidencias: false,
+      },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: null,
+    });
+
+    const wrapper = mount(DashboardView);
+    await flushPromises();
+
+    expect(wrapper.find('#qa-reportar-pago').exists()).toBe(true);
+    expect(wrapper.find('#qa-solvencia').exists()).toBe(true);
+    expect(wrapper.find('#qa-consultas').exists()).toBe(false);
+    expect(wrapper.find('#qa-incidencias').exists()).toBe(false);
   });
 });

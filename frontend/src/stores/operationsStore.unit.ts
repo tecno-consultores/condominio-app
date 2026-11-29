@@ -1197,4 +1197,49 @@ describe('operationsStore — Patrón No Destructivo, Incidencias, Conserjería,
     delSpy.mockRejectedValueOnce(new Error('Err stor del'));
     await expect(store.eliminarMaletero(4)).rejects.toThrow();
   });
+
+  it('gestiona listado de estructuras y actualización de coordenadas GPS (Hito 28)', async () => {
+    const store = useOperationsStore();
+    const getSpy = vi.spyOn(apiClient, 'get');
+    const putSpy = vi.spyOn(apiClient, 'put');
+
+    const est = {
+      id: 10,
+      nombre: 'Torre Central',
+      tipo: 'TORRE',
+      latitud: '10.480600',
+      longitud: '-66.903600',
+      total_unidades: 6,
+    };
+    getSpy.mockResolvedValueOnce([est]);
+    const list = await store.fetchEstructuras();
+    expect(getSpy).toHaveBeenCalledWith('/api/estructura/estructuras');
+    expect(list).toEqual([est]);
+    expect(store.data.estructuras).toEqual([est]);
+
+    getSpy.mockRejectedValueOnce(new Error('Red est'));
+    const fallback = await store.fetchEstructuras();
+    expect(fallback).toEqual([est]);
+    expect(store.isStale).toBe(true);
+
+    const updated = { ...est, latitud: '10.500000', longitud: '-66.910000' };
+    putSpy.mockResolvedValueOnce(updated);
+    const saved = await store.actualizarCoordenadasEstructura(
+      10,
+      { latitud: '10.500000', longitud: '-66.910000' },
+      'idemp-coords-1',
+    );
+    expect(putSpy).toHaveBeenCalledWith(
+      '/api/estructura/10/coordenadas',
+      { latitud: '10.500000', longitud: '-66.910000' },
+      { idempotencyKey: 'idemp-coords-1' },
+    );
+    expect(saved.latitud).toBe('10.500000');
+    expect(store.data.estructuras[0]?.latitud).toBe('10.500000');
+
+    putSpy.mockRejectedValueOnce(new Error('Err coords'));
+    await expect(
+      store.actualizarCoordenadasEstructura(10, { latitud: null, longitud: null }),
+    ).rejects.toThrow();
+  });
 });

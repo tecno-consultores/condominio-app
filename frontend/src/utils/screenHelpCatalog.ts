@@ -472,6 +472,22 @@ export function getScreenHelp(rawPath: string, userRole?: RolUsuarioAyuda): Scre
         ],
       };
 
+    case '/admin/funciones':
+      return {
+        title: 'Módulos Opcionales y Políticas de Seguridad',
+        purpose:
+          'Panel exclusivo del rol ADMINISTRADOR para activar o desactivar los 9 módulos opcionales del condominio, ajustar el tiempo de inactividad y exigir 2FA a roles privilegiados.',
+        steps: [
+          'Active o desactive los módulos opcionales (Paquetería, Pases QR, Áreas Sociales, Cartas Consulta, Galería de Voceros, Conserjería, Bitácora, Incidencias y Complementos).',
+          'Defina los minutos de inactividad permitidos (5 a 120 min) para roles privilegiados y para residentes/conserjería.',
+          'Pulse "Guardar Configuración" para aplicar los cambios en tiempo real a todos los usuarios conectados.',
+        ],
+        tips: [
+          'Desactivar un módulo oculta sus rutas en la interfaz y bloquea su API con HTTP 403, conservando intactos todos los registros históricos en base de datos.',
+          'Al reactivar un módulo, toda la información histórica vuelve a estar disponible inmediatamente.',
+        ],
+      };
+
     case '/admin/diagnostico':
       return {
         title: 'Diagnóstico del Sistema y Paquete de Soporte',

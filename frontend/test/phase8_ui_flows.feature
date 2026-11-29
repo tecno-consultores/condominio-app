@@ -1264,3 +1264,39 @@ Feature: Cobertura Funcional BDD UI Fase 8 — Recuperación de Clave, Multi-Inm
     Then waitUntil("window.location.pathname === '/dashboard'")
     When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
     Then waitFor('#login-form')
+
+  # ==============================================================================
+  # HITO 28: Feature Flags (9 módulos), Estructura 4 Tipos + Mapa OSM y Footer Global
+  # ==============================================================================
+
+  @tier1 @hito28
+  Scenario: 41. [H28-T1] Pie de página global en /login, gestión de 9 módulos en /admin/funciones y estructura unificada con mapa OSM
+    Given driver baseUrl + '/login'
+    And waitFor('#login-correo')
+    And waitFor('#app-inflow-footer')
+    And match text('#app-inflow-footer') contains 'Elaborado por Tecno Consultores 2023 C.A.'
+    And match text('#app-inflow-footer') contains 'Licencia MIT'
+    When input('#login-correo', 'admin@condominio.test')
+    And input('#login-password', 'AdminTecnico123!')
+    And click('#btn-login-submit')
+    Then waitFor('#deuda-card')
+    When driver baseUrl + '/admin/funciones'
+    And waitFor('#form-feature-flags')
+    And match script("document.querySelectorAll('#form-feature-flags input[id^=\"flag-\"][role=\"switch\"]').length") == 10
+    When click('#flag-paqueteria_garita')
+    And click('#btn-save-feature-flags')
+    Then waitFor('#flags-success-banner')
+    When driver baseUrl + '/operaciones/paqueteria'
+    Then waitUntil("window.location.pathname === '/dashboard'")
+    And waitFor('#rbac-notice-banner')
+    When driver baseUrl + '/admin/funciones'
+    And waitFor('#flag-paqueteria_garita')
+    And click('#flag-paqueteria_garita')
+    And click('#btn-save-feature-flags')
+    Then waitFor('#flags-success-banner')
+    When driver baseUrl + '/admin/estructura'
+    And waitFor('#select-est-tipo')
+    And match script("Array.from(document.querySelectorAll('#select-est-tipo option')).map((o) => o.value)") == ['TORRE', 'BLOQUE', 'MANZANA', 'CALLE']
+    And waitFor('#structure-location-map-card')
+    When script("(() => { const b = ['#btn-sidebar-logout', '#btn-mobile-drawer-logout', '#btn-mobile-logout'].map((s) => document.querySelector(s)).find((el) => el && el.getBoundingClientRect().width > 0); b?.click(); })()")
+    Then waitFor('#login-form')

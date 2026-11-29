@@ -5,7 +5,14 @@ import { onBeforeUnmount, ref } from 'vue';
 import { pushDiagnosticEvent } from './useDiagnosticsCollector';
 
 export type WsEventTipo =
-  'COMUNICADO' | 'PAGO' | 'PAQUETE' | 'PASE_QR' | 'CONSULTA' | 'INCIDENCIA' | 'SISTEMA';
+  | 'COMUNICADO'
+  | 'PAGO'
+  | 'PAQUETE'
+  | 'PASE_QR'
+  | 'CONSULTA'
+  | 'INCIDENCIA'
+  | 'SISTEMA'
+  | 'CONFIGURACION_ACTUALIZADA';
 
 export type RealtimeConnectionState = 'connected' | 'reconnecting' | 'polling' | 'disconnected';
 
@@ -36,6 +43,7 @@ export const VALID_WS_EVENT_TYPES: ReadonlySet<WsEventTipo> = new Set<WsEventTip
   'CONSULTA',
   'INCIDENCIA',
   'SISTEMA',
+  'CONFIGURACION_ACTUALIZADA',
 ]);
 
 export const TERMINAL_WS_CLOSE_CODES: ReadonlySet<number> = new Set<number>([1000, 4401, 4403]);
@@ -54,6 +62,7 @@ const EVENT_TYPE_LABELS: Record<WsEventTipo, string> = {
   CONSULTA: 'Consulta LPH',
   INCIDENCIA: 'Incidencia',
   SISTEMA: 'Sistema',
+  CONFIGURACION_ACTUALIZADA: 'Configuración',
 };
 
 export function getEventTypeLabel(tipo: WsEventTipo): string {

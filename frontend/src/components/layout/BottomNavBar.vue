@@ -3,7 +3,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { getActivePinia } from 'pinia';
 import type { RolUsuario } from '../../stores/authStore';
+import { useFeatureFlagsStore, type FeatureFlagKey } from '../../stores/featureFlagsStore';
 import { NAV_ICON_PATHS, type NavIconKey } from '../../utils/navIcons';
 
 export interface NavItem {
@@ -11,6 +13,7 @@ export interface NavItem {
   label: string;
   to: string;
   icon: NavIconKey;
+  featureFlag?: FeatureFlagKey;
 }
 
 const props = defineProps<{
@@ -22,7 +25,7 @@ const emit = defineEmits<{
   (e: 'navigate', to: string): void;
 }>();
 
-const items = computed<NavItem[]>(() => {
+const rawItems = computed<NavItem[]>(() => {
   if (props.role === 'CONSERJE') {
     return [
       {
@@ -30,8 +33,15 @@ const items = computed<NavItem[]>(() => {
         label: 'Tareas Hoy',
         to: '/operaciones/tareas',
         icon: 'clipboard-check',
+        featureFlag: 'tareas_conserjeria',
       },
-      { id: 'nav-incidencias', label: 'Incidencias', to: '/incidencias', icon: 'alert-circle' },
+      {
+        id: 'nav-incidencias',
+        label: 'Incidencias',
+        to: '/incidencias',
+        icon: 'alert-circle',
+        featureFlag: 'incidencias',
+      },
     ];
   }
   if (props.role === 'TESORERO') {
@@ -44,15 +54,21 @@ const items = computed<NavItem[]>(() => {
         icon: 'check-square',
       },
       { id: 'nav-cierre', label: 'Cierre Mes', to: '/tesoreria/cierre', icon: 'calculator' },
-      { id: 'nav-incidencias', label: 'Incidencias', to: '/incidencias', icon: 'alert-circle' },
+      {
+        id: 'nav-incidencias',
+        label: 'Incidencias',
+        to: '/incidencias',
+        icon: 'alert-circle',
+        featureFlag: 'incidencias',
+      },
     ];
   }
   if (props.role === 'ADMINISTRADOR') {
     return [
       { id: 'nav-diagnostico', label: 'Diagnóstico', to: '/admin/diagnostico', icon: 'activity' },
+      { id: 'nav-funciones', label: 'Módulos', to: '/admin/funciones', icon: 'sliders' },
       { id: 'nav-estructura', label: 'Estructura', to: '/admin/estructura', icon: 'building' },
       { id: 'nav-usuarios', label: 'Usuarios', to: '/admin/usuarios', icon: 'user-check' },
-      { id: 'nav-junta', label: 'Junta', to: '/admin/junta', icon: 'award' },
     ];
   }
   if (props.role === 'PRESIDENTE' || props.role === 'VICEPRESIDENTE') {
@@ -60,7 +76,13 @@ const items = computed<NavItem[]>(() => {
       { id: 'nav-inicio', label: 'Inicio', to: '/dashboard', icon: 'home' },
       { id: 'nav-usuarios', label: 'Usuarios', to: '/admin/usuarios', icon: 'user-check' },
       { id: 'nav-estructura', label: 'Estructura', to: '/admin/estructura', icon: 'building' },
-      { id: 'nav-incidencias', label: 'Incidencias', to: '/incidencias', icon: 'alert-circle' },
+      {
+        id: 'nav-incidencias',
+        label: 'Incidencias',
+        to: '/incidencias',
+        icon: 'alert-circle',
+        featureFlag: 'incidencias',
+      },
     ];
   }
   return [
@@ -71,14 +93,39 @@ const items = computed<NavItem[]>(() => {
       to: '/finanzas/reportar-pago',
       icon: 'credit-card',
     },
-    { id: 'nav-incidencias', label: 'Incidencias', to: '/incidencias', icon: 'alert-circle' },
-    { id: 'nav-bitacora', label: 'Bitácora', to: '/secretaria/bitacora', icon: 'book-open' },
+    {
+      id: 'nav-incidencias',
+      label: 'Incidencias',
+      to: '/incidencias',
+      icon: 'alert-circle',
+      featureFlag: 'incidencias',
+    },
+    {
+      id: 'nav-bitacora',
+      label: 'Bitácora',
+      to: '/secretaria/bitacora',
+      icon: 'book-open',
+      featureFlag: 'bitacora_actas',
+    },
   ];
+});
+
+const items = computed<NavItem[]>(() => {
+  const pinia = getActivePinia();
+  const flags = pinia ? useFeatureFlagsStore(pinia).funciones : undefined;
+  return rawItems.value.filter(
+    (item) => !item.featureFlag || !flags || flags[item.featureFlag] !== false,
+  );
 });
 </script>
 
 <template>
-  <nav id="mobile-bottom-nav" class="bottom-nav" aria-label="Navegación principal móvil">
+  <nav
+    v-if="items.length > 0"
+    id="mobile-bottom-nav"
+    class="bottom-nav"
+    aria-label="Navegación principal móvil"
+  >
     <button
       v-for="item in items"
       :id="item.id"

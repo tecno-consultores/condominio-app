@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.configuracion_service import exigir_funcion_activa
 from src.database import DEFAULT_CONDOMINIO_ID, get_db, sellar_cadena_worm
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -55,7 +56,8 @@ router = APIRouter(
     prefix="/api/consultas",
     tags=["Gobernanza y Cartas Consulta LPH"],
     route_class=IdempotentAPIRoute,
-    responses={401: {"description": "No autenticado"}},
+    dependencies=[Depends(exigir_funcion_activa("cartas_consulta"))],
+    responses={401: {"description": "No autenticado"}, 403: {"description": "Módulo deshabilitado o sin permisos"}},
 )
 
 _ROLES_GOBERNANZA = ("PRESIDENTE", "SECRETARIO")

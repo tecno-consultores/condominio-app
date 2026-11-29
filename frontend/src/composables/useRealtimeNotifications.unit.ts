@@ -114,6 +114,7 @@ describe('useRealtimeNotifications composable (Hito 26)', () => {
     expect(getEventTypeLabel('CONSULTA')).toBe('Consulta LPH');
     expect(getEventTypeLabel('INCIDENCIA')).toBe('Incidencia');
     expect(getEventTypeLabel('SISTEMA')).toBe('Sistema');
+    expect(getEventTypeLabel('CONFIGURACION_ACTUALIZADA')).toBe('Configuración');
   });
 
   it('valida y parsea tramas JSON ignorando pong, basura o campos inválidos', () => {

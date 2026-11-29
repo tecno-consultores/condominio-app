@@ -20,6 +20,7 @@ from src.routers import (
     accesos,
     administracion,
     auth,
+    configuracion,
     consultas,
     diagnostico,
     finanzas,
@@ -379,6 +380,7 @@ app.include_router(accesos.router)
 app.include_router(reservas.router)
 app.include_router(notificaciones.router)
 app.include_router(diagnostico.router)
+app.include_router(configuracion.router)
 
 instalar_handler_logs_api()
 

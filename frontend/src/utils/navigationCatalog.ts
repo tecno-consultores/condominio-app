@@ -1,4 +1,5 @@
 import type { RolUsuario } from '../stores/authStore';
+import type { FeatureFlagKey, FeatureFlagsMap } from '../stores/featureFlagsStore';
 import type { NavIconKey } from './navIcons';
 
 export interface NavigationLinkItem {
@@ -8,6 +9,7 @@ export interface NavigationLinkItem {
   icon: NavIconKey;
   section: 'FINANZAS' | 'COMUNIDAD' | 'OPERACIONES';
   roles?: RolUsuario[];
+  featureFlag?: FeatureFlagKey;
 }
 
 export interface NavigationSection {
@@ -68,6 +70,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/incidencias',
     icon: 'alert-circle',
     section: 'COMUNIDAD',
+    featureFlag: 'incidencias',
   },
   {
     id: 'side-consultas',
@@ -75,6 +78,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/consultas',
     icon: 'vote',
     section: 'COMUNIDAD',
+    featureFlag: 'cartas_consulta',
   },
   {
     id: 'side-bitacora',
@@ -82,6 +86,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/secretaria/bitacora',
     icon: 'book-open',
     section: 'COMUNIDAD',
+    featureFlag: 'bitacora_actas',
   },
   {
     id: 'side-voceros',
@@ -89,6 +94,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/voceros/galeria',
     icon: 'users',
     section: 'COMUNIDAD',
+    featureFlag: 'galeria_voceros',
   },
   {
     id: 'side-reservas',
@@ -96,6 +102,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/reservas/areas',
     icon: 'calendar',
     section: 'COMUNIDAD',
+    featureFlag: 'areas_sociales',
   },
   {
     id: 'side-pases-qr',
@@ -103,6 +110,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/accesos/pases',
     icon: 'qr-code',
     section: 'OPERACIONES',
+    featureFlag: 'pases_visita_qr',
   },
   {
     id: 'side-garita-qr',
@@ -111,6 +119,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     icon: 'scan',
     section: 'OPERACIONES',
     roles: ['CONSERJE', 'PRESIDENTE', 'VOCERO'],
+    featureFlag: 'pases_visita_qr',
   },
   {
     id: 'side-paqueteria',
@@ -118,6 +127,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/operaciones/paqueteria',
     icon: 'package',
     section: 'OPERACIONES',
+    featureFlag: 'paqueteria_garita',
   },
   {
     id: 'side-tareas',
@@ -125,6 +135,7 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     to: '/operaciones/tareas',
     icon: 'clipboard-check',
     section: 'OPERACIONES',
+    featureFlag: 'tareas_conserjeria',
   },
   {
     id: 'side-estructura',
@@ -151,6 +162,14 @@ export const NAVIGATION_LINKS: NavigationLinkItem[] = [
     roles: ['ADMINISTRADOR', 'PRESIDENTE'],
   },
   {
+    id: 'side-funciones',
+    label: 'Módulos y Seguridad',
+    to: '/admin/funciones',
+    icon: 'sliders',
+    section: 'OPERACIONES',
+    roles: ['ADMINISTRADOR'],
+  },
+  {
     id: 'side-diagnostico',
     label: 'Diagnóstico y Logs',
     to: '/admin/diagnostico',
@@ -169,16 +188,22 @@ export const NAVIGATION_SECTIONS: Array<{ key: NavigationLinkItem['section']; ti
 export function canRoleAccessLink(
   link: NavigationLinkItem,
   activeRole: RolUsuario | null,
+  enabledFlags?: Partial<FeatureFlagsMap>,
 ): boolean {
-  return !link.roles || (activeRole !== null && link.roles.includes(activeRole));
+  const roleOk = !link.roles || (activeRole !== null && link.roles.includes(activeRole));
+  const featureOk = !link.featureFlag || !enabledFlags || enabledFlags[link.featureFlag] !== false;
+  return roleOk && featureOk;
 }
 
-export function getVisibleNavigationSections(activeRole: RolUsuario | null): NavigationSection[] {
+export function getVisibleNavigationSections(
+  activeRole: RolUsuario | null,
+  enabledFlags?: Partial<FeatureFlagsMap>,
+): NavigationSection[] {
   return NAVIGATION_SECTIONS.map((sec) => ({
     key: sec.key,
     title: sec.title,
     links: NAVIGATION_LINKS.filter(
-      (link) => link.section === sec.key && canRoleAccessLink(link, activeRole),
+      (link) => link.section === sec.key && canRoleAccessLink(link, activeRole, enabledFlags),
     ),
   })).filter((sec) => sec.links.length > 0);
 }

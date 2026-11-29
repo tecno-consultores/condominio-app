@@ -5,6 +5,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { getActivePinia } from 'pinia';
 import { useAuthStore, type RolUsuario, type UnidadOcupadaResumen } from '../../stores/authStore';
+import { useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { NAV_ICON_PATHS } from '../../utils/navIcons';
 import { getVisibleNavigationSections } from '../../utils/navigationCatalog';
 import ThemeToggleButton from './ThemeToggleButton.vue';
@@ -69,7 +70,11 @@ async function handleUnitChange(event: Event): Promise<void> {
   }
 }
 
-const visibleSections = computed(() => getVisibleNavigationSections(effectiveRole.value));
+const visibleSections = computed(() => {
+  const pinia = getActivePinia();
+  const flags = pinia ? useFeatureFlagsStore(pinia).funciones : undefined;
+  return getVisibleNavigationSections(effectiveRole.value, flags);
+});
 </script>
 
 <template>

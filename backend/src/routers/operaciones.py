@@ -14,6 +14,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from src.configuracion_service import exigir_funcion_activa
 from src.database import get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -81,7 +82,10 @@ _ROLES_SECRETARIA = ("SECRETARIO", "PRESIDENTE")
     "/tareas/plantillas",
     response_model=PlantillaTareaResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("tarea_plantilla", roles=_ROLES_PLANTILLAS_TAREAS))],
+    dependencies=[
+        Depends(exigir_funcion_activa("tareas_conserjeria")),
+        Depends(exigir_idempotencia("tarea_plantilla", roles=_ROLES_PLANTILLAS_TAREAS)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -111,7 +115,10 @@ async def crear_plantilla_tarea(
     "/tareas/diarias",
     response_model=TareaDiariaResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("tarea_diaria", roles=_ROLES_DIRECTIVA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("tareas_conserjeria")),
+        Depends(exigir_idempotencia("tarea_diaria", roles=_ROLES_DIRECTIVA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -151,7 +158,8 @@ async def asignar_tarea_directa(
 @router.post(
     "/tareas/generar-diarias",
     response_model=GenerarTareasDiariasResponse,
-    responses={403: {"description": "Permisos insuficientes"}},
+    dependencies=[Depends(exigir_funcion_activa("tareas_conserjeria"))],
+    responses={403: {"description": "Permisos insuficientes o módulo deshabilitado"}},
 )
 async def ejecutar_cronjob_tareas_diarias(
     fecha: date | None = Query(default=None),
@@ -167,7 +175,8 @@ async def ejecutar_cronjob_tareas_diarias(
 @router.get(
     "/tareas/diarias",
     response_model=list[TareaDiariaResponse],
-    responses={403: {"description": "Usuario fantasma sin activar"}},
+    dependencies=[Depends(exigir_funcion_activa("tareas_conserjeria"))],
+    responses={403: {"description": "Usuario fantasma sin activar o módulo deshabilitado"}},
 )
 async def listar_tareas_diarias(
     fecha: date | None = Query(default=None),
@@ -192,7 +201,10 @@ async def listar_tareas_diarias(
 @router.put(
     "/tareas/{tarea_id}/completar",
     response_model=TareaDiariaResponse,
-    dependencies=[Depends(exigir_idempotencia("completar_tarea:{tarea_id}", roles=_ROLES_CONSERJERIA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("tareas_conserjeria")),
+        Depends(exigir_idempotencia("completar_tarea:{tarea_id}", roles=_ROLES_CONSERJERIA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -233,7 +245,10 @@ async def completar_tarea_diaria(
     "/voceros/fotos",
     response_model=FotoVoceroResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("vocero_foto", roles=_ROLES_VOCERIA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("galeria_voceros")),
+        Depends(exigir_idempotencia("vocero_foto", roles=_ROLES_VOCERIA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -273,7 +288,8 @@ async def subir_foto_vocero(
 @router.get(
     "/voceros/galeria",
     response_model=GaleriaVoceroResponse,
-    responses={403: {"description": "Usuario fantasma sin activar"}},
+    dependencies=[Depends(exigir_funcion_activa("galeria_voceros"))],
+    responses={403: {"description": "Usuario fantasma sin activar o módulo deshabilitado"}},
 )
 async def listar_galeria_voceros(
     periodo: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
@@ -302,7 +318,10 @@ async def listar_galeria_voceros(
     "/bitacora/acta",
     response_model=BitacoraActaResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(exigir_idempotencia("bitacora_acta", roles=_ROLES_SECRETARIA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("bitacora_actas")),
+        Depends(exigir_idempotencia("bitacora_acta", roles=_ROLES_SECRETARIA)),
+    ],
     responses={
         400: {"description": "Cuerpo JSON malformado"},
         403: {"description": "Permisos insuficientes"},
@@ -332,7 +351,8 @@ async def crear_acta_bitacora(
 @router.get(
     "/bitacora/historial",
     response_model=list[BitacoraActaResponse],
-    responses={403: {"description": "Usuario fantasma sin activar"}},
+    dependencies=[Depends(exigir_funcion_activa("bitacora_actas"))],
+    responses={403: {"description": "Usuario fantasma sin activar o módulo deshabilitado"}},
 )
 async def listar_historial_bitacora(
     limit: int = Query(default=100, ge=1, le=100),

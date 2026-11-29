@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.configuracion_service import exigir_funcion_activa
 from src.database import get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -167,7 +168,10 @@ def _serializar_pase(pase: PaseVisita, identificador_unidad: str, ahora: datetim
     "/accesos/pases",
     status_code=status.HTTP_201_CREATED,
     response_model=PaseVisitaResponse,
-    dependencies=[Depends(exigir_idempotencia("crear_pase"))],
+    dependencies=[
+        Depends(exigir_funcion_activa("pases_visita_qr")),
+        Depends(exigir_idempotencia("crear_pase")),
+    ],
     responses={
         400: {"description": "Ventana de validez inválida (> 72h)"},
         403: {"description": "Usuario Fantasma o sin contrato en la unidad"},
@@ -220,7 +224,8 @@ async def crear_pase_visita(
 @router.get(
     "/accesos/pases/mios",
     response_model=list[PaseVisitaResponse],
-    responses={403: {"description": "Usuario Fantasma o inactivo"}},
+    dependencies=[Depends(exigir_funcion_activa("pases_visita_qr"))],
+    responses={403: {"description": "Usuario Fantasma, inactivo o módulo deshabilitado"}},
 )
 async def listar_mis_pases_visita(
     limit: int = Query(default=100, ge=1, le=100),
@@ -250,6 +255,7 @@ async def listar_mis_pases_visita(
 @router.delete(
     "/accesos/pases/{pase_id:int}",
     response_model=PaseVisitaResponse,
+    dependencies=[Depends(exigir_funcion_activa("pases_visita_qr"))],
     responses={
         403: {"description": "Solo el creador del pase o el Presidente pueden revocarlo"},
         404: {"description": "Pase de visita no encontrado"},
@@ -338,7 +344,10 @@ async def _consumir_nonce_si_unico_uso(redis_conn: aioredis.Redis, pase: PaseVis
 @router.post(
     "/accesos/verificar-qr",
     response_model=VerificarPaseQRResponse,
-    dependencies=[Depends(exigir_idempotencia("scan_qr", roles=_ROLES_GARITA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("pases_visita_qr")),
+        Depends(exigir_idempotencia("scan_qr", roles=_ROLES_GARITA)),
+    ],
     responses={
         400: {"description": "Firma criptográfica de pase QR inválida"},
         403: {"description": "Rol no autorizado para escaneo en garita"},
@@ -453,7 +462,10 @@ def _serializar_paquete(paquete: PaqueteRecibido, identificador_unidad: str) -> 
     "/paqueteria/registrar",
     status_code=status.HTTP_201_CREATED,
     response_model=PaqueteResponse,
-    dependencies=[Depends(exigir_idempotencia("paquete", roles=_ROLES_PAQUETERIA))],
+    dependencies=[
+        Depends(exigir_funcion_activa("paqueteria_garita")),
+        Depends(exigir_idempotencia("paquete", roles=_ROLES_PAQUETERIA)),
+    ],
     responses={
         400: {"description": "URL de evidencia insegura (Anti-SSRF)"},
         403: {"description": "Solo Conserje o Presidente pueden registrar paquetes"},
@@ -509,7 +521,8 @@ async def registrar_paquete_en_garita(
 @router.get(
     "/paqueteria",
     response_model=list[PaqueteResponse],
-    responses={403: {"description": "Usuario Fantasma o inactivo"}},
+    dependencies=[Depends(exigir_funcion_activa("paqueteria_garita"))],
+    responses={403: {"description": "Usuario Fantasma, inactivo o módulo deshabilitado"}},
 )
 async def listar_paqueteria(
     limit: int = Query(default=100, ge=1, le=100),
@@ -533,7 +546,10 @@ async def listar_paqueteria(
 @router.put(
     "/paqueteria/{paquete_id}/entregar",
     response_model=PaqueteResponse,
-    dependencies=[Depends(exigir_idempotencia("entregar_paquete:{paquete_id}"))],
+    dependencies=[
+        Depends(exigir_funcion_activa("paqueteria_garita")),
+        Depends(exigir_idempotencia("entregar_paquete:{paquete_id}")),
+    ],
     responses={
         403: {"description": "Sin permisos para retirar el paquete de otra unidad"},
         404: {"description": "Paquete no encontrado"},

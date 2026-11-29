@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from src.configuracion_service import exigir_funcion_activa
 from src.database import get_db
 from src.dependencies import (
     IdempotentAPIRoute,
@@ -24,7 +25,8 @@ router = APIRouter(
     prefix="/api/incidencias",
     tags=["Incidencias"],
     route_class=IdempotentAPIRoute,
-    responses={401: {"description": "No autenticado"}},
+    dependencies=[Depends(exigir_funcion_activa("incidencias"))],
+    responses={401: {"description": "No autenticado"}, 403: {"description": "Módulo deshabilitado o sin permisos"}},
 )
 
 

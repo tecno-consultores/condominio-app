@@ -11,7 +11,11 @@ from src.schemas_validators import (
     _REGLAS_ENLACE_EXTERNO,
     _coercer_entero_json_exacto,
     _limpiar_texto_complemento,
+    _normalizar_latitud,
+    _normalizar_longitud,
+    _normalizar_tipo_estructura,
     _validar_nulos_update_complemento,
+    _validar_pareja_coordenadas,
     _validar_url_evidencia_segura,
     _validar_url_opcional,
 )
@@ -176,7 +180,20 @@ class CierreMensualRequest(_SchemaEstricto):
 # ESQUEMAS DE ADMINISTRACIÓN, ESTRUCTURAS Y ALÍCUOTAS
 # ==============================================================================
 
-TipoEstructura = Literal["EDIFICIO", "TORRE", "BLOQUE", "MANZANA", "CALLE"]
+TipoEstructura = Annotated[
+    Literal["TORRE", "BLOQUE", "MANZANA", "CALLE"],
+    BeforeValidator(_normalizar_tipo_estructura),
+]
+_LatitudDecimal = Annotated[
+    Decimal,
+    Field(ge=Decimal("-90.000000"), le=Decimal("90.000000"), allow_inf_nan=False),
+]
+_LongitudDecimal = Annotated[
+    Decimal,
+    Field(ge=Decimal("-180.000000"), le=Decimal("180.000000"), allow_inf_nan=False),
+]
+LatitudOpcional = Annotated[_LatitudDecimal | None, BeforeValidator(_normalizar_latitud)]
+LongitudOpcional = Annotated[_LongitudDecimal | None, BeforeValidator(_normalizar_longitud)]
 TipoOcupante = Literal["PROPIETARIO", "INQUILINO"]
 RolResidente = Literal[
     "PROPIETARIO",
@@ -196,6 +213,32 @@ class EstructuraGenerarRequest(_SchemaEstricto):
     nombre: _TextoNoVacio
     tipo: TipoEstructura
     identificadores: list[str] = Field(min_length=1)
+    latitud: LatitudOpcional = None
+    longitud: LongitudOpcional = None
+
+    @model_validator(mode="after")
+    def _validar_coordenadas_en_pareja(self) -> "EstructuraGenerarRequest":
+        _validar_pareja_coordenadas(self.latitud, self.longitud)
+        return self
+
+
+class EstructuraCoordenadasUpdateRequest(_SchemaEstricto):
+    latitud: LatitudOpcional = None
+    longitud: LongitudOpcional = None
+
+    @model_validator(mode="after")
+    def _validar_coordenadas_en_pareja(self) -> "EstructuraCoordenadasUpdateRequest":
+        _validar_pareja_coordenadas(self.latitud, self.longitud)
+        return self
+
+
+class EstructuraResumenResponse(_SchemaORM):
+    id: int
+    nombre: str
+    tipo: str
+    latitud: Decimal | None = None
+    longitud: Decimal | None = None
+    total_unidades: int = 0
 
 
 class UnidadPublicaResponse(_SchemaORM):
@@ -250,6 +293,8 @@ class EstructuraGenerarResponse(BaseModel):
     estructura_id: int
     nombre: str
     tipo: str
+    latitud: Decimal | None = None
+    longitud: Decimal | None = None
     unidades_creadas: int
     unidades: list[UnidadResponse]
 
@@ -1064,3 +1109,42 @@ class DiagnosticoPaqueteResponse(BaseModel):
     archivos_incluidos: list[str]
     generado_en: datetime
     paquete_base64: str
+
+
+# ==============================================================================
+# ESQUEMAS DE CONFIGURACIÓN DE MÓDULOS (FEATURE FLAGS), TIMEOUT Y POLÍTICA 2FA (HITO 28)
+# ==============================================================================
+
+
+class FuncionesActivasSchema(_SchemaEstricto):
+    """Mapa estricto de los 9 módulos opcionales conmutables por el ADMINISTRADOR."""
+
+    paqueteria_garita: bool = Field(default=True, strict=True)
+    pases_visita_qr: bool = Field(default=True, strict=True)
+    areas_sociales: bool = Field(default=True, strict=True)
+    cartas_consulta: bool = Field(default=True, strict=True)
+    galeria_voceros: bool = Field(default=True, strict=True)
+    tareas_conserjeria: bool = Field(default=True, strict=True)
+    bitacora_actas: bool = Field(default=True, strict=True)
+    incidencias: bool = Field(default=True, strict=True)
+    complementos_estacionamiento_maletero: bool = Field(default=True, strict=True)
+
+
+class ConfiguracionCondominioUpdateRequest(_SchemaEstricto):
+    """Payload de actualización de módulos activos, timeouts de inactividad y política 2FA."""
+
+    funciones: FuncionesActivasSchema
+    timeout_inactividad_admin_min: EnteroEstricto = Field(default=15, ge=5, le=120)
+    timeout_inactividad_residente_min: EnteroEstricto = Field(default=30, ge=5, le=120)
+    exigir_2fa_privilegiados: bool = Field(default=False, strict=True)
+
+
+class ConfiguracionCondominioResponse(BaseModel):
+    """Respuesta consolidada de configuración activa del condominio."""
+
+    condominio_id: int
+    funciones: FuncionesActivasSchema
+    timeout_inactividad_admin_min: int
+    timeout_inactividad_residente_min: int
+    exigir_2fa_privilegiados: bool
+    actualizado_en: datetime | None = None

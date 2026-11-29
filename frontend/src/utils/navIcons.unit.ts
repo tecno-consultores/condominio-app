@@ -23,6 +23,7 @@ const EXPECTED_NAV_ICON_KEYS: readonly NavIconKey[] = [
   'user-check',
   'award',
   'activity',
+  'sliders',
 ];
 
 describe('navIcons', () => {

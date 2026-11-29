@@ -127,7 +127,7 @@ def test_bootstrap_dataclasses_slots_frozen_defaults_y_constantes() -> None:
         "TESORERO",
         "SECRETARIO",
     )
-    assert TIPOS_ESTRUCTURA_PERMITIDOS == ("EDIFICIO", "TORRE", "BLOQUE", "MANZANA", "CALLE")
+    assert TIPOS_ESTRUCTURA_PERMITIDOS == ("TORRE", "BLOQUE", "MANZANA", "CALLE")
     assert _PASSWORDS_PROHIBIDOS == frozenset({"changeme", "password1234", "123456789012", "admin1234567"})
     assert _MIN_PASSWORD_LEN == 12
     assert _CLI_OVERRIDE_FIELDS == (
@@ -323,7 +323,7 @@ def test_bootstrap_validacion_pura_y_limites() -> None:
         password="ClaveSeguraBootstrap2026!",
         rol="VICEPRESIDENTE",
         estructura_nombre="Torre Norte",
-        estructura_tipo="EDIFICIO",
+        estructura_tipo="TORRE",
         unidad_inicial="A-10",
         allow_update_existing=True,
     )

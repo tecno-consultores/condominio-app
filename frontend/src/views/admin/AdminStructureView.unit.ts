@@ -62,10 +62,7 @@ describe('AdminStructureView.vue — Generador de Estructura Física', () => {
   it('muestra banner de caché cuando isStale está activo o falla generarEstructura', async () => {
     const store = useOperationsStore();
     vi.spyOn(store, 'fetchAdminData').mockResolvedValue();
-    vi.spyOn(store, 'fetchComplementos').mockResolvedValue({
-      puestos_estacionamiento: [],
-      maleteros: [],
-    });
+    vi.spyOn(store, 'fetchEstructuras').mockResolvedValue([]);
     vi.spyOn(store, 'fetchComplementos').mockResolvedValue({
       puestos_estacionamiento: [],
       maleteros: [],
@@ -415,5 +412,119 @@ describe('AdminStructureView.vue — Generador de Estructura Física', () => {
     deleteStorageSpy.mockRejectedValueOnce(new Error('net'));
     await wrapper.find('#btn-delete-maletero-21').trigger('click');
     await flushPromises();
+  });
+
+  it('expone 4 tipos unificados (sin EDIFICIO), valida/actualiza coordenadas GPS y oculta complementos si el flag está apagado', async () => {
+    const { useFeatureFlagsStore, DEFAULT_FEATURE_FLAGS } =
+      await import('../../stores/featureFlagsStore');
+    const opsStore = useOperationsStore();
+    const flagsStore = useFeatureFlagsStore();
+    vi.spyOn(opsStore, 'fetchAdminData').mockResolvedValue();
+    vi.spyOn(opsStore, 'fetchComplementos').mockResolvedValue({
+      puestos_estacionamiento: [],
+      maleteros: [],
+    });
+    vi.spyOn(opsStore, 'fetchEstructuras').mockImplementation(async () => {
+      opsStore.data.estructuras = [
+        {
+          id: 1,
+          nombre: 'Torre Norte',
+          tipo: 'TORRE',
+          latitud: '10.480600',
+          longitud: '-66.903600',
+          total_unidades: 2,
+        },
+      ];
+      return opsStore.data.estructuras;
+    });
+    const updateCoordsSpy = vi
+      .spyOn(opsStore, 'actualizarCoordenadasEstructura')
+      .mockResolvedValue({
+        id: 1,
+        nombre: 'Torre Norte',
+        tipo: 'TORRE',
+        latitud: '10.500000',
+        longitud: '-66.910000',
+        total_unidades: 2,
+      });
+
+    const wrapper = mount(AdminStructureView, {
+      global: {
+        stubs: {
+          StructureLocationMap: {
+            template: '<div id="stub-map"></div>',
+            emits: ['select-coordinates', 'select-structure'],
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    // 4 tipos exactos sin EDIFICIO
+    const optionValues = wrapper
+      .findAll('#select-est-tipo option')
+      .map((opt) => opt.attributes('value'));
+    expect(optionValues).toEqual(['TORRE', 'BLOQUE', 'MANZANA', 'CALLE']);
+    expect(wrapper.find('#select-est-tipo option[value="TORRE"]').text()).toBe('Torre / Edificio');
+
+    // Validación de coordenada incompleta
+    await wrapper.find('#input-est-nombre').setValue('Torre Sur');
+    await wrapper.find('#input-est-identificadores').setValue('S-1');
+    await wrapper.find('#input-est-latitud').setValue('10.4806');
+    await wrapper.find('#input-est-longitud').setValue('');
+    await wrapper.find('#form-generar-estructura').trigger('submit.prevent');
+    expect(wrapper.find('#estructura-validation-error').text()).toContain(
+      'tanto latitud como longitud',
+    );
+
+    // Validación fuera de rango
+    await wrapper.find('#input-est-latitud').setValue('99.0');
+    await wrapper.find('#input-est-longitud').setValue('-66.9');
+    await wrapper.find('#form-generar-estructura').trigger('submit.prevent');
+    expect(wrapper.find('#estructura-validation-error').text()).toContain('[-90, 90]');
+
+    // Editar coordenadas de estructura existente
+    await wrapper.find('#btn-edit-est-coords-1').trigger('click');
+    await wrapper.find('#input-edit-est-lat').setValue('10.500000');
+    await wrapper.find('#input-edit-est-lng').setValue('-66.910000');
+    await wrapper.find('#btn-save-est-coords-1').trigger('click');
+    await flushPromises();
+    expect(updateCoordsSpy).toHaveBeenCalledWith(
+      1,
+      { latitud: '10.500000', longitud: '-66.910000' },
+      expect.any(String),
+    );
+    expect(wrapper.find('#estructura-success-banner').text()).toContain('Coordenadas actualizadas');
+
+    // Apagar feature flag oculta la sección de estacionamientos/maleteros
+    flagsStore.applyConfig({
+      condominio_id: 1,
+      funciones: { ...DEFAULT_FEATURE_FLAGS, complementos_estacionamiento_maletero: false },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: null,
+    });
+    await flushPromises();
+    expect(wrapper.find('#complementos-disabled-banner').exists()).toBe(true);
+    expect(wrapper.find('#tab-estacionamientos').exists()).toBe(false);
+
+    // Reactivar feature flag recarga complementos en vivo
+    const reloadComplementsSpy = vi.spyOn(opsStore, 'fetchComplementos').mockResolvedValue({
+      puestos_estacionamiento: [],
+      maleteros: [],
+    });
+    reloadComplementsSpy.mockClear();
+    flagsStore.applyConfig({
+      condominio_id: 1,
+      funciones: { ...DEFAULT_FEATURE_FLAGS, complementos_estacionamiento_maletero: true },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: null,
+    });
+    await flushPromises();
+    expect(reloadComplementsSpy).toHaveBeenCalledOnce();
+    expect(wrapper.find('#tab-estacionamientos').exists()).toBe(true);
   });
 });

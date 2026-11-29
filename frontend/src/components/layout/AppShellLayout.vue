@@ -14,10 +14,10 @@ import {
 import { useAccessAmenitiesStore } from '../../stores/accessAmenitiesStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useDiagnosticsStore } from '../../stores/diagnosticsStore';
+import { useFeatureFlagsStore, type FeatureFlagKey } from '../../stores/featureFlagsStore';
 import { useFinanceStore } from '../../stores/financeStore';
 import { useGovernanceStore } from '../../stores/governanceStore';
 import { useOperationsStore } from '../../stores/operationsStore';
-import AppFooter from './AppFooter.vue';
 import BottomNavBar from './BottomNavBar.vue';
 import ContextualHelpModal from './ContextualHelpModal.vue';
 import MobileNavDrawer from './MobileNavDrawer.vue';
@@ -27,6 +27,7 @@ import ThemeToggleButton from './ThemeToggleButton.vue';
 
 const authStore = useAuthStore();
 const diagnosticsStore = useDiagnosticsStore();
+const featureFlagsStore = useFeatureFlagsStore();
 const financeStore = useFinanceStore();
 const operationsStore = useOperationsStore();
 const governanceStore = useGovernanceStore();
@@ -48,15 +49,39 @@ const WS_BADGE_META: Record<RealtimeConnectionState, { glyph: string; label: str
   disconnected: { glyph: '○', label: 'Desconectado' },
 };
 
+async function syncFeatureFlagsAndRedirectIfDisabled(): Promise<void> {
+  await featureFlagsStore.fetchConfig(true);
+  const currentFlag = route.meta?.featureFlag as FeatureFlagKey | undefined;
+  if (currentFlag && !featureFlagsStore.isEnabled(currentFlag)) {
+    authStore.setRbacNotice(
+      'El módulo actual fue deshabilitado por el administrador del condominio.',
+    );
+    await router.push('/dashboard');
+  }
+}
+
 function syncDomainStoreForEvent(event: RealtimeNotificationEvent): void {
   const refreshMap: Record<RealtimeNotificationEvent['tipo'], () => Promise<unknown>> = {
     COMUNICADO: () => financeStore.fetchDashboardData(),
     PAGO: () => financeStore.fetchDashboardData(),
-    CONSULTA: () => governanceStore.fetchConsultas(),
-    INCIDENCIA: () => operationsStore.fetchIncidencias(),
-    PAQUETE: () => accessAmenitiesStore.fetchPaqueteria(),
-    PASE_QR: () => accessAmenitiesStore.fetchMisPases(),
+    CONSULTA: () =>
+      featureFlagsStore.isEnabled('cartas_consulta')
+        ? governanceStore.fetchConsultas()
+        : Promise.resolve(),
+    INCIDENCIA: () =>
+      featureFlagsStore.isEnabled('incidencias')
+        ? operationsStore.fetchIncidencias()
+        : Promise.resolve(),
+    PAQUETE: () =>
+      featureFlagsStore.isEnabled('paqueteria_garita')
+        ? accessAmenitiesStore.fetchPaqueteria()
+        : Promise.resolve(),
+    PASE_QR: () =>
+      featureFlagsStore.isEnabled('pases_visita_qr')
+        ? accessAmenitiesStore.fetchMisPases()
+        : Promise.resolve(),
     SISTEMA: () => Promise.resolve(),
+    CONFIGURACION_ACTUALIZADA: () => syncFeatureFlagsAndRedirectIfDisabled(),
   };
   void refreshMap[event.tipo]().catch(() => undefined);
 }
@@ -105,6 +130,7 @@ const anyStoreStale = computed(
   () =>
     authStore.isStale ||
     diagnosticsStore.isStale ||
+    featureFlagsStore.isStale ||
     financeStore.isStale ||
     operationsStore.isStale ||
     governanceStore.isStale ||
@@ -115,6 +141,7 @@ const staleBannerMessage = computed(
   () =>
     (authStore.isStale ? authStore.errorMessage : null) ??
     (diagnosticsStore.isStale ? diagnosticsStore.errorMessage : null) ??
+    (featureFlagsStore.isStale ? featureFlagsStore.errorMessage : null) ??
     (financeStore.isStale ? financeStore.errorMessage : null) ??
     (operationsStore.isStale ? operationsStore.errorMessage : null) ??
     (governanceStore.isStale ? governanceStore.error : null) ??
@@ -140,11 +167,14 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
   isSwitchingUnit.value = true;
   try {
     await authStore.switchActiveUnit(unidadId);
-    await Promise.allSettled([
-      financeStore.fetchDashboardData(),
-      accessAmenitiesStore.fetchMisPases(),
-      governanceStore.fetchConsultas(),
-    ]);
+    const refreshTasks: Promise<unknown>[] = [financeStore.fetchDashboardData()];
+    if (featureFlagsStore.isEnabled('pases_visita_qr')) {
+      refreshTasks.push(accessAmenitiesStore.fetchMisPases());
+    }
+    if (featureFlagsStore.isEnabled('cartas_consulta')) {
+      refreshTasks.push(governanceStore.fetchConsultas());
+    }
+    await Promise.allSettled(refreshTasks);
   } catch {
     unitSwitchError.value =
       authStore.errorMessage || 'No se pudo cambiar la unidad activa en este momento.';
@@ -297,7 +327,6 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
           <RouterView />
         </slot>
       </div>
-      <AppFooter version="1.2.0" />
     </main>
 
     <BottomNavBar
@@ -331,8 +360,9 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
 
 <style scoped>
 .app-shell {
+  flex: 1 0 auto;
   display: flex;
-  min-height: 100dvh;
+  min-height: 0;
   background-color: var(--surface-canvas);
   color: var(--text-primary);
 }
@@ -342,11 +372,10 @@ async function handleChangeUnit(unidadId: number): Promise<void> {
   min-inline-size: 0;
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  min-height: 0;
   container-type: inline-size;
   container-name: main-canvas;
-  padding: clamp(0.75rem, 2vw, 1.5rem) clamp(1rem, 3vw, 2.5rem)
-    calc(9.5rem + env(safe-area-inset-bottom, 0px));
+  padding: clamp(0.75rem, 2vw, 1.5rem) clamp(1rem, 3vw, 2.5rem) 4rem;
 }
 
 .app-main__body {

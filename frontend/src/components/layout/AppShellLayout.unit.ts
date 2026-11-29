@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import AppShellLayout from './AppShellLayout.vue';
 import { useAuthStore } from '../../stores/authStore';
 import { useAccessAmenitiesStore } from '../../stores/accessAmenitiesStore';
+import { DEFAULT_FEATURE_FLAGS, useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { useFinanceStore } from '../../stores/financeStore';
 import { useGovernanceStore } from '../../stores/governanceStore';
 import { useOperationsStore } from '../../stores/operationsStore';
@@ -53,7 +54,6 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
     expect(wrapper.find('#app-main-content').exists()).toBe(true);
     expect(wrapper.find('.app-main__body').exists()).toBe(true);
     expect(wrapper.find('#slot-content').text()).toBe('Contenido Principal');
-    expect(wrapper.find('#app-inflow-footer').exists()).toBe(true);
     expect(wrapper.find('#mobile-bottom-nav').exists()).toBe(true);
     expect(wrapper.find('#desktop-sidebar').exists()).toBe(true);
     expect(wrapper.find('#btn-mobile-menu').exists()).toBe(true);
@@ -448,6 +448,105 @@ describe('AppShellLayout.vue (Anti-JSDOM Geometry & Navigation)', () => {
       expect(ws.readyState).toBe(GuardedFakeWs.CLOSED);
       expect(wrapper.find('#realtime-toast-banner').exists()).toBe(false);
       expect(wrapper.find('#ws-connection-badge').attributes('data-state')).toBe('disconnected');
+      wrapper.unmount();
+    } finally {
+      vi.stubGlobal('WebSocket', originalWs);
+    }
+  });
+
+  it('omite refrescos de módulos deshabilitados al cambiar unidad o recibir eventos WS', async () => {
+    const originalWs = globalThis.WebSocket;
+    class DisabledFlagWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static instances: DisabledFlagWs[] = [];
+      readyState = DisabledFlagWs.OPEN;
+      onopen: ((e: Event) => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      constructor(public readonly url: string) {
+        DisabledFlagWs.instances.push(this);
+      }
+      send(): void {
+        // noop
+      }
+      close(): void {
+        this.readyState = DisabledFlagWs.CLOSED;
+      }
+    }
+    vi.stubGlobal('WebSocket', DisabledFlagWs as unknown as typeof WebSocket);
+    try {
+      const authStore = useAuthStore();
+      const flagsStore = useFeatureFlagsStore();
+      const financeStore = useFinanceStore();
+      const accStore = useAccessAmenitiesStore();
+      const govStore = useGovernanceStore();
+      const opsStore = useOperationsStore();
+
+      flagsStore.applyConfig({
+        condominio_id: 1,
+        funciones: {
+          ...DEFAULT_FEATURE_FLAGS,
+          pases_visita_qr: false,
+          paqueteria_garita: false,
+          cartas_consulta: false,
+          incidencias: false,
+        },
+        timeout_inactividad_admin_min: 15,
+        timeout_inactividad_residente_min: 30,
+        exigir_2fa_privilegiados: false,
+        actualizado_en: null,
+      });
+
+      authStore.setProfileForTesting({
+        id: 301,
+        nombre: 'Carlos Multi',
+        cedula: 'V-33333333',
+        correo: 'carlos.multi@condominio.test',
+        telefono: '04140000301',
+        es_activo: true,
+        rol: 'PROPIETARIO',
+        unidad_activa_id: 1,
+        unidades_ocupadas: [
+          { id: 1, identificador: 'A-101', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+          { id: 2, identificador: 'A-102', tipo: 'PROPIETARIO', alicuota: '10.0000' },
+        ],
+      });
+
+      vi.spyOn(authStore, 'switchActiveUnit').mockResolvedValue(authStore.data!);
+      const finSpy = vi.spyOn(financeStore, 'fetchDashboardData').mockResolvedValue();
+      const passSpy = vi.spyOn(accStore, 'fetchMisPases').mockResolvedValue([]);
+      const pkgSpy = vi.spyOn(accStore, 'fetchPaqueteria').mockResolvedValue([]);
+      const govSpy = vi.spyOn(govStore, 'fetchConsultas').mockResolvedValue([]);
+      const incSpy = vi.spyOn(opsStore, 'fetchIncidencias').mockResolvedValue();
+
+      const wrapper = mount(AppShellLayout, { slots: { default: '<div>Ok</div>' } });
+      await wrapper.find('#desktop-unit-selector').setValue('2');
+      await flushPromises();
+
+      const ws = DisabledFlagWs.instances[0]!;
+      for (const tipo of ['CONSULTA', 'INCIDENCIA', 'PAQUETE', 'PASE_QR']) {
+        ws.onmessage?.({
+          data: JSON.stringify({
+            tipo,
+            condominio_id: 1,
+            unidad_id: null,
+            titulo: `Evento ${tipo}`,
+            detalle: 'Módulo apagado',
+            timestamp: '2026-11-28T00:00:00Z',
+          }),
+        } as MessageEvent);
+      }
+      await flushPromises();
+
+      expect(finSpy).toHaveBeenCalledOnce();
+      expect(passSpy).not.toHaveBeenCalled();
+      expect(pkgSpy).not.toHaveBeenCalled();
+      expect(govSpy).not.toHaveBeenCalled();
+      expect(incSpy).not.toHaveBeenCalled();
       wrapper.unmount();
     } finally {
       vi.stubGlobal('WebSocket', originalWs);

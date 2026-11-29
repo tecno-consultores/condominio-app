@@ -42,7 +42,7 @@ async function goHome(): Promise<void> {
 
 <style scoped>
 .not-found-page {
-  min-height: 100dvh;
+  flex: 1 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;

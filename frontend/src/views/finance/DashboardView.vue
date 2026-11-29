@@ -12,6 +12,7 @@ import ExpensesDonutChart from '../../components/finance/ExpensesDonutChart.vue'
 import { useDualRefresh } from '../../composables/useDualRefresh';
 import { runWithViewTransition } from '../../composables/useViewTransition';
 import { useAuthStore } from '../../stores/authStore';
+import { useFeatureFlagsStore } from '../../stores/featureFlagsStore';
 import { convertUsdToVes, useFinanceStore } from '../../stores/financeStore';
 import { useOperationsStore } from '../../stores/operationsStore';
 import { compareDecimal } from '../../utils/decimal';
@@ -19,6 +20,7 @@ import { compareDecimal } from '../../utils/decimal';
 type DashboardTab = 'cobranza' | 'gastos';
 
 const authStore = useAuthStore();
+const featureFlagsStore = useFeatureFlagsStore();
 const financeStore = useFinanceStore();
 const operationsStore = useOperationsStore();
 const router = useRouter();
@@ -355,6 +357,7 @@ async function onTabKeydown(event: KeyboardEvent, current: DashboardTab): Promis
           Certificado de Solvencia
         </button>
         <button
+          v-if="featureFlagsStore.isEnabled('cartas_consulta')"
           id="qa-consultas"
           type="button"
           class="quick-action-btn"
@@ -363,6 +366,7 @@ async function onTabKeydown(event: KeyboardEvent, current: DashboardTab): Promis
           Cartas Consulta
         </button>
         <button
+          v-if="featureFlagsStore.isEnabled('incidencias')"
           id="qa-incidencias"
           type="button"
           class="quick-action-btn"

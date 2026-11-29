@@ -521,5 +521,47 @@ describe('Guardias de Navegación Vue Router (router/index.ts)', () => {
     expect(router.currentRoute.value.path).toBe('/admin/usuarios');
     await router.push('/admin/junta');
     expect(router.currentRoute.value.path).toBe('/admin/junta');
+    await router.push('/admin/funciones');
+    expect(router.currentRoute.value.path).toBe('/admin/funciones');
+  });
+
+  it('bloquea rutas cuyos feature flags estén deshabilitados y bloquea /admin/funciones a no-ADMINISTRADOR', async () => {
+    const { useFeatureFlagsStore, DEFAULT_FEATURE_FLAGS } =
+      await import('../stores/featureFlagsStore');
+    const authStore = useAuthStore();
+    const flagsStore = useFeatureFlagsStore();
+    flagsStore.applyConfig({
+      condominio_id: 1,
+      funciones: { ...DEFAULT_FEATURE_FLAGS, incidencias: false, paqueteria_garita: false },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: null,
+    });
+    const router = buildAppRouter(true);
+
+    authStore.setProfileForTesting({
+      id: 12,
+      nombre: 'Residente',
+      cedula: 'V-12',
+      correo: 'res12@test.com',
+      telefono: '0414',
+      es_activo: true,
+      rol: 'PROPIETARIO',
+    });
+
+    await router.push('/admin/funciones');
+    expect(router.currentRoute.value.path).toBe('/dashboard');
+    expect(authStore.rbacNotice).toContain('permisos');
+
+    await router.push('/incidencias');
+    expect(router.currentRoute.value.path).toBe('/dashboard');
+    expect(authStore.rbacNotice).toContain('deshabilitado');
+
+    await router.push('/operaciones/paqueteria');
+    expect(router.currentRoute.value.path).toBe('/dashboard');
+
+    await router.push('/reservas/areas');
+    expect(router.currentRoute.value.path).toBe('/reservas/areas');
   });
 });

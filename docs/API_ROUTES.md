@@ -1,7 +1,7 @@
 # Mapa de Vistas (GUI) y Rutas API
 **Proyecto:** Condominio App
-**Versión:** 1.2.0+ (Fase 9 — Hito 27: Rol `ADMINISTRADOR` y Diagnóstico Multi-Componente)
-**Inventario Verificado:** `26` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `81` endpoints HTTP REST (`80` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `11` routers FastAPI
+**Versión:** 1.2.0+ (Fase 10 — Hito 28: Feature Flags, Estructura Unificada, Mapa Leaflet/OSM y Pie Global)
+**Inventario Verificado:** `27` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `85` endpoints HTTP REST (`84` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `12` routers FastAPI
 
 Este documento integra la navegación del Frontend (Vue 3), el diseño de la Interfaz Gráfica (UI/UX) y los Endpoints del Backend (FastAPI) requeridos para cada pantalla.
 
@@ -221,9 +221,9 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 
 ---
 
-## 13. Inventario Verificado (`26` Rutas Vue 3 + `81` HTTP REST + `1` WebSocket FastAPI)
+## 13. Inventario Verificado (`27` Rutas Vue 3 + `85` HTTP REST + `1` WebSocket FastAPI)
 
-### 13.1. Catálogo Completo de `26` Rutas Nombradas Vue 3 (`frontend/src/router/index.ts`)
+### 13.1. Catálogo Completo de `27` Rutas Nombradas Vue 3 (`frontend/src/router/index.ts`)
 
 | # | Ruta (`path`) | Nombre (`name`) | Alias | Acceso / Roles (`meta`) |
 | :---: | :--- | :--- | :--- | :--- |
@@ -251,10 +251,11 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 22 | `/admin/estructura` | `admin-estructura` | — | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` |
 | 23 | `/admin/usuarios` | `admin-usuarios` | `/admin/usuarios-pendientes` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` |
 | 24 | `/admin/junta` | `admin-junta` | — | `ADMINISTRADOR`, `PRESIDENTE` |
-| 25 | `/admin/diagnostico` | `admin-diagnostico` | — | Exclusivo `ADMINISTRADOR` |
-| 26 | `/:pathMatch(.*)*` | `not-found` | — | Comodín 404 (`publicNotFound: true`) |
+| 25 | `/admin/funciones` | `admin-funciones` | — | Exclusivo `ADMINISTRADOR` (9 feature flags, timeouts y política 2FA) |
+| 26 | `/admin/diagnostico` | `admin-diagnostico` | — | Exclusivo `ADMINISTRADOR` |
+| 27 | `/:pathMatch(.*)*` | `not-found` | — | Comodín 404 (`publicNotFound: true`) |
 
-### 13.2. Catálogo Completo de `81` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
+### 13.2. Catálogo Completo de `85` Endpoints HTTP REST + `1` WebSocket (`backend/src/main.py` + `routers/*.py`)
 
 | # | Método | Ruta | Origen | RBAC / Idempotencia |
 | :---: | :---: | :--- | :--- | :--- |
@@ -339,4 +340,8 @@ Este documento integra la navegación del Frontend (Vue 3), el diseño de la Int
 | 79 | `GET` | `/api/sistema/diagnostico/resumen` | `diagnostico.py` | Exclusivo `ADMINISTRADOR` (`6` sondas vivas + vista previa `INFO+` sanitizada) |
 | 80 | `POST` | `/api/sistema/diagnostico/ui-eventos` | `diagnostico.py` | Usuario activo autenticado (ingesta silenciosa de errores de navegador hacia KeyDB `500` eventos) |
 | 81 | `POST` | `/api/sistema/diagnostico/paquete` | `diagnostico.py` | Exclusivo `ADMINISTRADOR` + `Idempotency-Key` (descarga `.zip` / `.tar.gz` *Zero-Leak* sin SIEM, `50..2000` líneas) |
-| 82 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub) |
+| 82 | `GET` | `/api/sistema/configuracion/funciones` | `configuracion.py` | Activo (incl. clave pendiente); devuelve los 9 feature flags, timeouts y política 2FA (caché KeyDB `condo:config:{id}`) |
+| 83 | `PUT` | `/api/sistema/configuracion/funciones` | `configuracion.py` | Exclusivo `ADMINISTRADOR` + `Idempotency-Key`; actualiza flags/políticas, invalida KeyDB y emite WS `CONFIGURACION_ACTUALIZADA` |
+| 84 | `GET` | `/api/estructura/estructuras` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE`; lista estructuras físicas (`TORRE`/`BLOQUE`/`MANZANA`/`CALLE`) con `latitud`/`longitud` y conteo de unidades |
+| 85 | `PUT` | `/api/estructura/{estructura_id}/coordenadas` | `administracion.py` | `ADMINISTRADOR`, `PRESIDENTE`, `VICEPRESIDENTE` + `Idempotency-Key`; actualiza o limpia pareja GPS `(latitud, longitud)` |
+| 86 | `WS` | `/ws/notificaciones` | `notificaciones.py` | Activo (`verify_websocket_origin` `4403`, JWT Cookie/Bearer + revocación `4401`, KeyDB Pub/Sub, incl. `CONFIGURACION_ACTUALIZADA`) |

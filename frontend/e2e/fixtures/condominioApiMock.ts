@@ -270,6 +270,22 @@ export interface CondominioMockState {
   }>;
   pdfDownloads: Array<{ kind: 'recibo' | 'solvencia'; resourceId: number; estado: string }>;
   activeUnitIdHistory: number[];
+  estructuras: Array<{
+    id: number;
+    nombre: string;
+    tipo: string;
+    latitud: string | null;
+    longitud: string | null;
+    total_unidades: number;
+  }>;
+  configuracionFunciones: {
+    condominio_id: number;
+    funciones: Record<string, boolean>;
+    timeout_inactividad_admin_min: number;
+    timeout_inactividad_residente_min: number;
+    exigir_2fa_privilegiados: boolean;
+    actualizado_en: string | null;
+  };
 }
 
 const DEFAULT_UNIT_1: UnidadOcupadaResumen = {
@@ -729,6 +745,34 @@ function createInitialState(options: CondominioMockOptions): CondominioMockState
     smtpDispatches: [],
     pdfDownloads: [],
     activeUnitIdHistory: [],
+    estructuras: [
+      {
+        id: 1,
+        nombre: 'Torre A',
+        tipo: 'TORRE',
+        latitud: '10.480600',
+        longitud: '-66.903600',
+        total_unidades: 2,
+      },
+    ],
+    configuracionFunciones: {
+      condominio_id: 1,
+      funciones: {
+        paqueteria_garita: true,
+        pases_visita_qr: true,
+        areas_sociales: true,
+        cartas_consulta: true,
+        galeria_voceros: true,
+        tareas_conserjeria: true,
+        bitacora_actas: true,
+        incidencias: true,
+        complementos_estacionamiento_maletero: true,
+      },
+      timeout_inactividad_admin_min: 15,
+      timeout_inactividad_residente_min: 30,
+      exigir_2fa_privilegiados: false,
+      actualizado_en: '2026-11-28T12:00:00Z',
+    },
   };
 }
 
@@ -1821,6 +1865,21 @@ function handleStructureRoute(
   if (path === '/api/estructura/unidades' && method === 'GET') {
     return listUnitsByRole(state);
   }
+  if (path === '/api/estructura/estructuras' && method === 'GET') {
+    return withRoles(state, ROLES_DIRECTIVA, () => jsonResp(200, state.estructuras));
+  }
+  const coordsMatch = /^\/api\/estructura\/(\d+)\/coordenadas$/.exec(path);
+  if (coordsMatch && method === 'PUT') {
+    return withRoles(state, ROLES_DIRECTIVA, () => {
+      const target = state.estructuras.find((e) => e.id === Number(coordsMatch[1]));
+      if (!target) {
+        return jsonResp(404, { detail: 'Estructura no encontrada.' });
+      }
+      target.latitud = body.latitud === null ? null : String(body.latitud);
+      target.longitud = body.longitud === null ? null : String(body.longitud);
+      return jsonResp(200, target);
+    });
+  }
   if (path === '/api/estructura/generar' && method === 'POST') {
     return withRoles(state, ROLES_DIRECTIVA, () => generateStructureUnits(body, state));
   }
@@ -1920,6 +1979,23 @@ function handleDiagnosticsRoute(
   state: CondominioMockState,
   searchParams: URLSearchParams,
 ): HttpMockResponse | null {
+  if (path === '/api/sistema/configuracion/funciones' && method === 'GET') {
+    return withActive(state, () => jsonResp(200, state.configuracionFunciones));
+  }
+  if (path === '/api/sistema/configuracion/funciones' && method === 'PUT') {
+    return withRoles(state, ROLES_DIAGNOSTICO, () => {
+      const incomingFlags = (body.funciones as Record<string, boolean> | undefined) ?? {};
+      state.configuracionFunciones = {
+        condominio_id: 1,
+        funciones: { ...state.configuracionFunciones.funciones, ...incomingFlags },
+        timeout_inactividad_admin_min: Number(body.timeout_inactividad_admin_min ?? 15),
+        timeout_inactividad_residente_min: Number(body.timeout_inactividad_residente_min ?? 30),
+        exigir_2fa_privilegiados: Boolean(body.exigir_2fa_privilegiados),
+        actualizado_en: new Date().toISOString(),
+      };
+      return jsonResp(200, state.configuracionFunciones);
+    });
+  }
   if (path === '/api/sistema/diagnostico/ui-eventos' && method === 'POST') {
     return withActive(state, (user) => {
       state.diagnosticUiEvents.unshift({
@@ -2655,12 +2731,31 @@ function parseRequestBody(route: Route): Record<string, unknown> {
   }
 }
 
+const TRANSPARENT_TILE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"></svg>';
+
 export async function installCondominioApiMock(
   page: Page,
   options: CondominioMockOptions = {},
 ): Promise<CondominioMockState> {
   await page.unroute('**/api/**');
+  await page.unroute('https://*.tile.openstreetmap.org/**');
+  await page.unroute('https://tile.openstreetmap.org/**');
   const state = createInitialState(options);
+  await page.route('https://*.tile.openstreetmap.org/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: TRANSPARENT_TILE_SVG,
+    });
+  });
+  await page.route('https://tile.openstreetmap.org/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: TRANSPARENT_TILE_SVG,
+    });
+  });
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
