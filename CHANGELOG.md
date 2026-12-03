@@ -12,6 +12,7 @@ Todos los cambios notables en este proyecto son documentados en este archivo sig
 - **Documentación dedicada para Docker Hub (`docs/dockerhub/README.condominio-backend.md`, `docs/dockerhub/README.condominio-frontend.md`):** Creados los READMEs independientes listos para publicación en los repositorios `sinfallas/condominio-backend` y `sinfallas/condominio-frontend` sin alterar el `README.md` principal del repositorio Git.
 
 ### Fixed
+- **Seguridad de dependencias transitivas Frontend (`frontend/pnpm-workspace.yaml`, `frontend/pnpm-lock.yaml`):** Añadidos *overrides* acotados para remediar los avisos `CRITICAL`/`HIGH` en `pnpm audit --audit-level=high`: `cross-spawn@>=7.0.0 <7.1.0` (`>=7.1.0`, `GHSA-ghv9-86vm-4v8m`), `ws@>=7.0.0 <7.5.14` (`^7.5.14`) y `ws@>=8.0.0 <8.23.0` (`>=8.23.0`, `GHSA-37g9-w4hg-h9qr`), validados con `qa-lint` (`0` HIGH/CRIT), `qa-unit` y Trivy FS.
 - **Cobertura `kcov` en GitHub Actions (`qa-bash`):** Corregido el patrón `sbom*` en `.gitignore` añadiendo `!test/*.bats` para que `test/sbom_and_infra.bats` (`4` pruebas BATS de `generar-sbom-cyclonedx.sh` y `auditar-infra.sh`) sea rastreado en Git en lugar de quedar ignorado localmente (causaba `43/43` BATS / `92.42%` `kcov` en CI frente a `47/47` / `95.12%` en local), blindado con prueba de regresión en `test/limpieza.bats`.
 
 ### Changed
