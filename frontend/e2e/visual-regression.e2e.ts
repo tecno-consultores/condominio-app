@@ -7,7 +7,15 @@ import { Actor, BrowseTheWeb } from './screenplay/core';
 import { VisualSnapshotReady } from './screenplay/questions';
 import { NavigateTo, ToggleColorTheme } from './screenplay/tasks';
 
+const VISUAL_SNAPSHOT_FIXED_TIME = new Date('2026-11-29T12:00:00Z');
+
 test.describe('Regresión Visual Multi-Tema y Multi-Viewport (Hitos 8 y 23)', () => {
+  test.beforeEach(async ({ page }) => {
+    // Fija el reloj de pared fuera de la ventana de cierre mensual (días 1-10) para
+    // evitar que ClosingBanner aparezca/desaparezca según el día calendario de CI.
+    await page.clock.setFixedTime(VISUAL_SNAPSHOT_FIXED_TIME);
+  });
+
   test('1. Snapshot visual de Login en tema claro', async ({ page }) => {
     await installCondominioApiMock(page, { initialProfile: null });
     const actor = Actor.named('VisualLoginLight').whoCan(BrowseTheWeb.using(page));
