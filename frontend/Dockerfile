@@ -18,6 +18,17 @@ RUN pnpm run build
 
 FROM nginx:1.30-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
 
+ARG BUILD_DATE="unknown"
+ARG APP_VERSION="1.3.0"
+
+LABEL org.opencontainers.image.title="Condominio App Frontend (Vue 3 + Nginx No-Root)" \
+      org.opencontainers.image.description="Interfaz Mobile-First Vue 3 servida por Nginx 1.30 no-root para Condominio App (QA 11X)" \
+      org.opencontainers.image.authors="Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/tecno-consultores/condominio-app" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
 RUN apk upgrade --no-cache \
     && rm -rf /etc/nginx/conf.d/default.conf /docker-entrypoint.d/* \
     && sed -i 's|/var/run/nginx.pid|/tmp/nginx.pid|g; s|/run/nginx.pid|/tmp/nginx.pid|g' /etc/nginx/nginx.conf \

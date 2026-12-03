@@ -7,6 +7,7 @@ Todos los cambios notables en este proyecto son documentados en este archivo sig
 ## [Unreleased]
 
 ### Added
+- **Script local de construcción y publicación multi-arquitectura (`scripts/build.sh`, `test/build_images.bats`, `.env.example`, `backend/Dockerfile`, `frontend/Dockerfile`, `.github/workflows/03-cd-dockerhub.yml`):** Implementado `scripts/build.sh` siguiendo el patrón multi-arch (`linux/amd64,linux/arm64`) con bloqueo anti-`root`, verificación de coherencia de versión en `8` puntos (`--check-version-only`), pre-compilación anti *split-brain*, smoke test no-root/`--read-only` (`QA-DOCKER-LOCK-01` + `QA-HEALTH-01`), escaneo obligatorio `trivy image` (`HIGH/CRITICAL = 0`, `--ignore-unfixed`) y publicación de tags `:<VERSION>`, `:<MINOR>` y `:latest` (más `--no-push` y `--skip-validation`); añadidas etiquetas OCI (`ARG BUILD_DATE`, `ARG APP_VERSION`, `org.opencontainers.image.*`) en ambos Dockerfiles, `CONDOMINIO_VERSION=1.3.0` en `.env.example`, tag `latest` + `--rm --restart=no` en `03-cd-dockerhub.yml` y suite BATS `test/build_images.bats` (`40/40` BATS, `95.91%` cobertura `kcov`).
 - **Documentación dedicada para Docker Hub (`docs/dockerhub/README.condominio-backend.md`, `docs/dockerhub/README.condominio-frontend.md`):** Creados los READMEs independientes listos para publicación en los repositorios `sinfallas/condominio-backend` y `sinfallas/condominio-frontend` sin alterar el `README.md` principal del repositorio Git.
 
 ### Changed

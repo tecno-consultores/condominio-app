@@ -32,6 +32,17 @@ COPY --chown=10001:10001 src ./src
 
 FROM python:3.13-slim-bookworm AS runtime
 
+ARG BUILD_DATE="unknown"
+ARG APP_VERSION="1.3.0"
+
+LABEL org.opencontainers.image.title="Condominio App Backend (API & Worker)" \
+      org.opencontainers.image.description="Backend FastAPI async y Worker AVIF/SMTP multi-rol para Condominio App (QA 11X)" \
+      org.opencontainers.image.authors="Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/tecno-consultores/condominio-app" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONFAULTHANDLER=1 \

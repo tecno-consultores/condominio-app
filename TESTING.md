@@ -32,7 +32,7 @@
 | **Perfilado CPU & Carga Real** | `make -C backend qa-profile` (`profiler` `py-spy` + `Locust`) | Flamegraph SVG válido y 0% fallos | ✅ **Sidecar `py-spy` (`PID 188`, `288` muestras, `0` errores) + Locust `866` reqs, `0.00%` fallos (baseline Hito 23)** |
 | **Ingeniería del Caos (incl. WS)** | `make -C backend qa-chaos` (`Pumba` + `Locust` + `Prometheus`) | 0 errores bajo `netem 500ms` | ✅ **2.310 peticiones bajo Pumba `netem 500ms ± 50ms` activo (incl. `226` checks autenticados `WS /ws/notificaciones [ping/pong]`), `0` fallos (`0.00%`), `38.72 req/s`, `p50 1000ms`** |
 | **Auditoría IaC, SBOM, Imágenes & E2E Stack** | `./scripts/auditar-infra.sh` + `trivy image` + `docker-compose.yml` | 0 HIGH/CRITICAL misconfigs & CVEs | ✅ **Trivy IaC/FS `HIGH/CRITICAL = 0`; `trivy image` `v1.3.0` (`--ignore-unfixed`) `0` HIGH/CRIT y `0` secretos en `condominio-app-backend:1.3.0` (con `cryptography==50.0.2`) y `condominio-app-frontend:1.3.0` (`Alpine 3.24.4`); SBOM CycloneDX en `artifacts/sbom/`** |
-| **Scripts Bash & Respaldos (`BATS`)** | `qa-bash` (`sinfallas/base-bash-qa`: `shfmt -i 2 -ci`, `shellcheck`, `bats`, `kcov`) | Cobertura `kcov >= 95%` / 0 alertas | ✅ **34/34 pass en `10` archivos BATS / `kcov` `95.26%` (`522/548` líneas), `0` warnings** |
+| **Scripts Bash & Respaldos (`BATS`)** | `qa-bash` (`sinfallas/base-bash-qa`: `shfmt -i 2 -ci`, `shellcheck`, `bats`, `kcov`) | Cobertura `kcov >= 95%` / 0 alertas | ✅ **40/40 pass en `11` archivos BATS / `kcov` `95.91%` (`656/684` líneas), `0` warnings** |
 
 ---
 
