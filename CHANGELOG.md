@@ -6,6 +6,9 @@ Todos los cambios notables en este proyecto son documentados en este archivo sig
 
 ## [Unreleased]
 
+### Changed
+- **Alineación Documental de Especificaciones `v1.3.0` (`docs/specs/15_PLATAFORMA_MODULAR_CARGA_CSV_Y_SEGURIDAD_2FA.md`, `docs/specs/README.md`, `ROADMAP.md`):** Consolidados los Hitos 28, 29 y 30 en la nueva Especificación 15 (Feature Flags de `9` módulos, estructura unificada de `4` tipos + mapa Leaflet/OSM + pie global, alta directa/importación CSV con `SAVEPOINT` y autogestión `/mi-cuenta` + 2FA TOTP `AES-256-GCM` `SEC-16` + timeout dual), actualizado el conteo de cobertura UI a `50/50` componentes `.vue`, ampliado el mapa de trazabilidad Vistas GUI ↔ Endpoints API ↔ Specs hasta el Hito 30 y enlazados los hitos de Fase 10 en `ROADMAP.md`.
+
 ---
 
 ## [1.3.0] - 2026-11-29
