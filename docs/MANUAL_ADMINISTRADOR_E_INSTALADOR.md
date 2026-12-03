@@ -155,22 +155,38 @@ Siguiendo el estándar de calidad corporativo **QA Nivel 11X**, ningún servicio
 
 ### 3.1. Arranque en Frío del Sistema de Producción
 
-1. Clone el repositorio oficial en la ruta del servidor de producción:
+#### Opción A (Recomendada): Instalador Automatizado No-Root con Imágenes Docker Hub (`v1.3.0`)
+
+Ejecute el asistente oficial con un usuario estándar perteneciente al grupo `docker` (**nunca** como `root`). El script genera automáticamente todos los secretos en `.env` (`chmod 600`), ensambla `ADMIN_DATABASE_URL`, `DATABASE_URL` y `REDIS_URL`, levanta la base de datos antes de ejecutar `alembic upgrade head` (creando el rol runtime `condominio_app` y `FORCE RLS`), arranca `api`/`worker`/`frontend`, verifica salud y asiste el alta del `ADMINISTRADOR` Día 0:
+
+```bash
+# Instalación remota standalone (descarga docker-compose.prod.yml y .env.example en /opt/condominio-app)
+curl -fsSL https://raw.githubusercontent.com/tecno-consultores/condominio-app/main/scripts/instalar-condominio.sh | bash
+
+# O desde un clon local del repositorio:
+./scripts/instalar-condominio.sh
+```
+
+Si prefiere ejecutar el despliegue con imágenes precompiladas de Docker Hub manualmente paso a paso:
+
+1. Descargue `docker-compose.prod.yml` y `.env.example`, prepare `.env` (`chmod 600 .env`) y descargue las imágenes:
    ```bash
-   git clone https://github.com/tecno-consultores/condominio-app.git /opt/condominio-app
-   cd /opt/condominio-app
+   docker compose -f docker-compose.prod.yml pull
+   docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 90 postgres keydb minio
    ```
-2. Ejecute el levantamiento de los contenedores en segundo plano:
+2. Ejecute las migraciones Alembic (`0001..0013`) **antes** de levantar `api` y `worker`, creando las 30 tablas, políticas `FORCE RLS` y el usuario runtime `condominio_app` mediante `ADMIN_DATABASE_URL`:
    ```bash
-   docker compose up -d --build
+   docker compose -f docker-compose.prod.yml run --rm -T --no-deps api alembic upgrade head
    ```
-3. Ejecute las migraciones automáticas de base de datos Alembic (PostgreSQL 17, utilizando `ADMIN_DATABASE_URL` si está definida):
+3. Levante los servicios de aplicación y verifique la salud completa:
    ```bash
-   docker compose exec api alembic upgrade head
+   docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 90 api worker frontend
+   curl -fsS http://127.0.0.1:8080/health
+   docker compose -f docker-compose.prod.yml exec worker python -m src.worker --check-health
    ```
 4. Inicialice de forma idempotente el primer usuario técnico administrativo ("Día 0", rol `ADMINISTRADOR`) evitando pasar la contraseña por argumentos de línea de comandos:
    ```bash
-   docker compose exec -e BOOTSTRAP_ADMIN_PASSWORD="CHANGE_ME_CONTRASENA_SEGURA_MIN_12" api \
+   docker compose -f docker-compose.prod.yml exec -e BOOTSTRAP_ADMIN_PASSWORD="CHANGE_ME_CONTRASENA_SEGURA_MIN_12" api \
      python -m src.bootstrap \
        --condominio-id 1 \
        --nombre "Administrador Técnico Inicial" \
@@ -180,12 +196,14 @@ Siguiendo el estándar de calidad corporativo **QA Nivel 11X**, ningún servicio
        --rol ADMINISTRADOR
    ```
    > **Rol Técnico `ADMINISTRADOR` (Día 0):** No requiere asignación de inmueble (`ContratoOcupacion`), no participa en votaciones LPH y es el único perfil autorizado para abrir `/admin/diagnostico` y descargar el paquete de logs/diagnóstico de soporte. Si necesita crear adicionalmente una cuenta inicial de `PRESIDENTE`, ejecute `bootstrap` nuevamente con `--rol PRESIDENTE` o promueva un propietario desde `/admin/usuarios`.
-5. Compruebe la salud y conectividad de todos los servicios (API, Frontend Nginx y Worker `QA-HEALTH-01`):
-   ```bash
-   curl -i http://127.0.0.1:8080/health
-   # Debe responder HTTP/1.1 200 OK con cuerpo JSON: {"status": "healthy"}
-   docker compose exec worker python -m src.worker --check-health
-   ```
+
+#### Opción B: Compilación desde Fuentes Locales (`docker-compose.yml`)
+
+```bash
+git clone https://github.com/tecno-consultores/condominio-app.git /opt/condominio-app
+cd /opt/condominio-app
+./scripts/instalar-condominio.sh --local-build
+```
 
 ---
 

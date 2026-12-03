@@ -55,7 +55,15 @@ Esta única imagen ejecuta dos roles productivos independientes controlados medi
 
 ## Despliegue Rápido con Docker Compose
 
-Se recomienda desplegar la topología completa (`postgres:17-alpine`, `eqalpha/keydb:alpine`, `minio`, `api`, `worker` y `sinfallas/condominio-frontend`) utilizando el manifiesto oficial [`docker-compose.prod.yml`](https://github.com/tecno-consultores/condominio-app/blob/main/docker-compose.prod.yml) y la plantilla [`.env.example`](https://github.com/tecno-consultores/condominio-app/blob/main/.env.example):
+### Opción A: Asistente Automatizado No-Root (Recomendado)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tecno-consultores/condominio-app/main/scripts/instalar-condominio.sh | bash
+```
+
+### Opción B: Despliegue Manual con [`docker-compose.prod.yml`](https://github.com/tecno-consultores/condominio-app/blob/main/docker-compose.prod.yml)
+
+Se recomienda desplegar la topología completa (`postgres:17-alpine`, `eqalpha/keydb:alpine`, `minio`, `api`, `worker` y `sinfallas/condominio-frontend`) utilizando [`docker-compose.prod.yml`](https://github.com/tecno-consultores/condominio-app/blob/main/docker-compose.prod.yml) y [`.env.example`](https://github.com/tecno-consultores/condominio-app/blob/main/.env.example):
 
 ```bash
 # 1. Descargar manifiesto productivo y plantilla de variables
@@ -66,11 +74,13 @@ curl -fsSLO https://raw.githubusercontent.com/tecno-consultores/condominio-app/m
 cp .env.example .env && chmod 600 .env
 # Edite .env configurando SECRET_KEY, ALLOWED_ORIGINS, contraseñas de PostgreSQL, KeyDB y MinIO.
 
-# 3. Levantar la pila completa
-docker compose -f docker-compose.prod.yml up -d
+# 3. Levantar servicios base (PostgreSQL, KeyDB, MinIO) y ejecutar migraciones (crea rol runtime condominio_app + RLS)
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 90 postgres keydb minio
+docker compose -f docker-compose.prod.yml run --rm -T --no-deps api alembic upgrade head
 
-# 4. Ejecutar migraciones Alembic (0001..0013 con RLS)
-docker compose -f docker-compose.prod.yml exec api alembic upgrade head
+# 4. Levantar API, Worker y Frontend
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 90 api worker frontend
 
 # 5. Inicializar el Administrador Técnico Día 0 (sin exponer clave en argumentos CLI)
 docker compose -f docker-compose.prod.yml exec \
