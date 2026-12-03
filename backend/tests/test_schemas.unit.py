@@ -907,7 +907,7 @@ CASOS_ESQUEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "DiagnosticoResumenResponse": (
         {
             "estado_general": "HEALTHY",
-            "version": "1.3.0",
+            "version": "1.3.1",
             "entorno": "production",
             "condominio_id": 1,
             "generado_en": "2026-11-28T12:00:00Z",

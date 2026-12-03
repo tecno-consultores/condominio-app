@@ -1,6 +1,6 @@
 # Mapa de Vistas (GUI) y Rutas API
 **Proyecto:** Condominio App
-**Versión:** 1.3.0 (Fase 10 Completa — Hitos 28, 29 y 30: Feature Flags, Mapa Leaflet/OSM, Pie Global, Alta Directa/CSV, Mi Cuenta, 2FA TOTP `AES-256-GCM` y Timeout Dual)
+**Versión:** 1.3.1 (Fase 10 Completa — Hitos 28, 29 y 30: Feature Flags, Mapa Leaflet/OSM, Pie Global, Alta Directa/CSV, Mi Cuenta, 2FA TOTP `AES-256-GCM` y Timeout Dual)
 **Inventario Verificado:** `28` rutas nombradas Vue 3 (`frontend/src/router/index.ts`, más redirección `/` $\to$ `/dashboard` y `6` alias) · `100` endpoints HTTP REST (`99` operaciones OpenAPI + `GET /metrics`) + `1` canal WebSocket (`WS /ws/notificaciones`) en `13` routers FastAPI
 
 Este documento integra la navegación del Frontend (Vue 3), el diseño de la Interfaz Gráfica (UI/UX) y los Endpoints del Backend (FastAPI) requeridos para cada pantalla.

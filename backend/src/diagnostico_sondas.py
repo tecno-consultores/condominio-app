@@ -24,7 +24,7 @@ from src.schemas import ComponenteSaludResponse, EstadoComponenteDiagnostico, Es
 from src.worker_media import env_flag, normalize_minio_endpoint
 from src.worker_scheduler import _MEDIA_DLQ, _MEDIA_QUEUE, _NOTIFICATIONS_DLQ, _NOTIFICATIONS_QUEUE
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 WORKER_HEARTBEAT_MAX_AGE_SECONDS = 90
 HTTP_PROBE_TIMEOUT_SECONDS = 2.0
 _COMPONENTES_CRITICOS: frozenset[str] = frozenset({"postgres", "keydb"})

@@ -7,18 +7,18 @@ Imagen oficial multi-arquitectura (**`linux/amd64`**, **`linux/arm64`**) de la i
 
 - **Repositorio Git:** <https://github.com/tecno-consultores/condominio-app>
 - **Imagen Backend requerida:** [`sinfallas/condominio-backend`](https://hub.docker.com/r/sinfallas/condominio-backend)
-- **Versión actual:** `1.3.0`
+- **Versión actual:** `1.3.1`
 - **Licencia:** MIT
 - **Arquitecturas:** `linux/amd64`, `linux/arm64`
 - **Base runtime:** `nginx:1.30-alpine` (compilación multi-stage con `pnpm --frozen-lockfile --ignore-scripts`)
 
 ---
 
-## Características de la Interfaz (`v1.3.0`)
+## Características de la Interfaz (`v1.3.1`)
 
 - **SPA Mobile-First & Accesible (WCAG 2.1/2.2 AA):** `28` rutas y `50` componentes Vue 3 (`<script setup lang="ts">`) con sistema de tokens perceptuales `OKLCH` + `light-dark()` (modo claro/oscuro), navegación responsiva (`BottomNavBar` + `MobileNavDrawer` en móvil, `SidebarNav` en escritorio) y pie de página global *in-flow*.
 - **Operación PropTech Completa:** Dashboard financiero, wizard idempotente de reporte de pagos, mesa de tesorería y cierre mensual, facturación por alícuotas con descarga PDF, certificados de solvencia, Cartas Consulta LPH, incidencias vecinales, checklist de conserjería, paquetería y reserva de áreas sociales.
-- **Módulos Avanzados `v1.3.0`:**
+- **Módulos Avanzados `v1.3.x`:**
   - Panel de **9 feature flags** (`/admin/funciones`) y diagnóstico multi-componente (`/admin/diagnostico`) exclusivos para `ADMINISTRADOR`.
   - **Mapa interactivo Leaflet/OpenStreetMap** en carga diferida (*lazy chunk*) en `/admin/estructura`.
   - **Alta directa e importación masiva CSV** (usuarios y unidades/complementos) con vista previa y exportación segura Anti-CSV-Injection.
@@ -45,7 +45,7 @@ Imagen oficial multi-arquitectura (**`linux/amd64`**, **`linux/arm64`**) de la i
 
 ## Etiquetas (Tags) Disponibles
 
-- `1.3.0` — Versión estable fijada (recomendada para producción).
+- `1.3.1` — Versión estable fijada (recomendada para producción).
 - `1.3` — Último parche de la rama menor `1.3.x`.
 - `latest` — Última versión estable publicada.
 - `main` — Última compilación certificada de la rama principal.
@@ -79,7 +79,7 @@ docker run -d \
   --cap-drop=ALL \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
-  sinfallas/condominio-frontend:1.3.0
+  sinfallas/condominio-frontend:1.3.1
 ```
 
 ### Verificación de Salud

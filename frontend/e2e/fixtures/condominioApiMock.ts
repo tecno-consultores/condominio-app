@@ -2216,7 +2216,7 @@ function handleDiagnosticsRoute(
       const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
       return jsonResp(200, {
         estado_general: 'HEALTHY',
-        version: '1.3.0',
+        version: '1.3.1',
         entorno: 'e2e_mock',
         condominio_id: 1,
         generado_en: '2026-11-28T15:00:00Z',
@@ -2228,7 +2228,7 @@ function handleDiagnosticsRoute(
             estado: 'healthy',
             detectado: true,
             latencia_ms: 0.3,
-            detalle: 'v1.3.0 · Python 3.13 · e2e_mock',
+            detalle: 'v1.3.1 · Python 3.13 · e2e_mock',
             lineas_disponibles: 18,
           },
           {

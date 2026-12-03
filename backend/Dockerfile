@@ -33,7 +33,7 @@ COPY --chown=10001:10001 src ./src
 FROM python:3.13-slim-bookworm AS runtime
 
 ARG BUILD_DATE="unknown"
-ARG APP_VERSION="1.3.0"
+ARG APP_VERSION="1.3.1"
 
 LABEL org.opencontainers.image.title="Condominio App Backend (API & Worker)" \
       org.opencontainers.image.description="Backend FastAPI async y Worker AVIF/SMTP multi-rol para Condominio App (QA 11X)" \

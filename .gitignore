@@ -154,3 +154,12 @@ reports/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# QA-11X Ephemeral & Governance Hygiene
+.agents/.qa-11x-version
+.agents/.cache/
+.agents/artifacts/
+.agents/tmp/
+.agents/mcp_config.json
+*.11x-backup
+*.11x-incoming

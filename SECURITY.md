@@ -12,8 +12,8 @@ En **Condominio App**, la seguridad de los fondos comunitarios, la privacidad de
 
 | Versión | Estado de Soporte | Requisitos de Infraestructura |
 | :--- | :--- | :--- |
-| **`1.3.x` (`v1.3.0` / `main`)** | ✅ Soporte Activo | Docker 26+, PostgreSQL 17, KeyDB Multi-Hilo, MinIO |
-| **`1.2.x`** | ⚠️ Mantenimiento de Seguridad | Actualizar a `v1.3.0` |
+| **`1.3.x` (`v1.3.1` / `main`)** | ✅ Soporte Activo | Docker 26+, PostgreSQL 17, KeyDB Multi-Hilo, MinIO |
+| **`1.2.x`** | ⚠️ Mantenimiento de Seguridad | Actualizar a `v1.3.1` |
 | **`< 1.2`** | ❌ No Soportado | Versiones anteriores descontinuadas |
 
 ---

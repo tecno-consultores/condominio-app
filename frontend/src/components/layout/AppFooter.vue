@@ -14,7 +14,7 @@ const resolvedVersion = computed<string>(() => {
   if (explicit) {
     return explicit;
   }
-  return typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__ : '1.3.0';
+  return typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__ : '1.3.1';
 });
 
 const resolvedLicense = computed<string>(() => {

@@ -1,0 +1,23 @@
+{
+  "rules_sets": [
+    {
+      "kind": "layers",
+      "root": "backend/src",
+      "layers": [
+        "routers",
+        "services",
+        "models"
+      ]
+    },
+    {
+      "kind": "layers",
+      "root": "frontend/src",
+      "layers": [
+        "views",
+        "components",
+        "stores",
+        "services"
+      ]
+    }
+  ]
+}

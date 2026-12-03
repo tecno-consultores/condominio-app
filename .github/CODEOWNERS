@@ -1,0 +1,4 @@
+# Default code owners for condominio-app
+* @sinfallas
+/.agents/ @sinfallas
+/.github/ @sinfallas

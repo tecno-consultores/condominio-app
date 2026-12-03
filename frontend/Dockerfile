@@ -19,7 +19,7 @@ RUN pnpm run build
 FROM nginx:1.30-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
 
 ARG BUILD_DATE="unknown"
-ARG APP_VERSION="1.3.0"
+ARG APP_VERSION="1.3.1"
 
 LABEL org.opencontainers.image.title="Condominio App Frontend (Vue 3 + Nginx No-Root)" \
       org.opencontainers.image.description="Interfaz Mobile-First Vue 3 servida por Nginx 1.30 no-root para Condominio App (QA 11X)" \

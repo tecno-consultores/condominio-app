@@ -489,7 +489,7 @@ def test_handlers_logs_api_y_worker_capturan_info_y_ignoran_errores_formato(monk
     assert PREVIEW_MAX_LINES == 100
     assert DIAGNOSTIC_KEYDB_TTL_SECONDS == 7 * 86_400
     assert WORKER_HEARTBEAT_TTL_SECONDS == 180
-    assert APP_VERSION == "1.3.0"
+    assert APP_VERSION == "1.3.1"
     assert WORKER_HEARTBEAT_MAX_AGE_SECONDS == 90
     assert HTTP_PROBE_TIMEOUT_SECONDS == 2.0
 
@@ -840,7 +840,7 @@ async def test_sondas_componentes_estados_reales_y_degradados(
     assert api_comp.detectado is True
     assert api_comp.latencia_ms == 0.0
     assert api_comp.lineas_disponibles == 42
-    assert "v1.3.0 · Python " in api_comp.detalle
+    assert "v1.3.1 · Python " in api_comp.detalle
     assert " · staging · uptime 12.5s" in api_comp.detalle
 
     # Redacción Hito 30: totp_secret, totp_code, otpauth://, recovery_code y listas de códigos

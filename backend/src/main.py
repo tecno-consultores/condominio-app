@@ -90,7 +90,7 @@ _IS_PROD = _es_produccion()
 
 app = FastAPI(
     title="Condominio App API",
-    version="1.3.0",
+    version="1.3.1",
     lifespan=lifespan,
     docs_url=None if _IS_PROD else "/docs",
     redoc_url=None if _IS_PROD else "/redoc",

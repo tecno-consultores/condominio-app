@@ -18,7 +18,7 @@ describe('AppFooter.vue (In-Flow Global Footer Anti-JSDOM)', () => {
 
     const defaultWrapper = mount(AppFooter);
     expect(defaultWrapper.text()).toContain('Elaborado por Tecno Consultores 2023 C.A.');
-    expect(defaultWrapper.text()).toContain('Condominio App v1.3.0');
+    expect(defaultWrapper.text()).toContain('Condominio App v1.3.1');
     expect(defaultWrapper.text()).toContain('Licencia MIT');
   });
 });

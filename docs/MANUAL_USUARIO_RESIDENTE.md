@@ -5,8 +5,8 @@
 
 **Condominio App — Tu Comunidad al Alcance de tu Mano**  
 *Manual de Uso para Propietarios, Inquilinos, Conserjes y Junta Directiva*  
-**Versión:** 1.3.0 (Lanzamiento Oficial — Fase 10 Completada)  
-**Fecha de Publicación:** Noviembre 2026
+**Versión:** 1.3.1 (Lanzamiento Oficial — Fase 10 Completada)  
+**Fecha de Publicación:** Diciembre 2026
 
 ---
 

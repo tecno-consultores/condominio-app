@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jesús Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)
-# Propósito: Asistente de Instalación Productiva No-Root para Condominio App v1.3.0 (Modo Local y Remoto curl|bash).
+# Propósito: Asistente de Instalación Productiva No-Root para Condominio App v1.3.1 (Modo Local y Remoto curl|bash).
 
 LC_ALL=C
 set -euo pipefail
@@ -396,7 +396,7 @@ bootstrap_day_zero_admin() {
 
 main() {
   echo "=============================================================================="
-  echo "     🏢 Asistente de Instalación Productiva No-Root — Condominio App v1.3.0   "
+  echo "     🏢 Asistente de Instalación Productiva No-Root — Condominio App v1.3.1   "
   echo "=============================================================================="
 
   echo "[1/6] Verificando prerrequisitos..."

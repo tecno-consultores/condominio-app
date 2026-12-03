@@ -2299,7 +2299,7 @@ function handleDiagnosticsRoutes(ctx) {
     const limite = Math.max(50, Math.min(2000, Number(searchParams.get('lineas') ?? 500)));
     return jsonResp(200, {
       estado_general: 'HEALTHY',
-      version: '1.3.0',
+      version: '1.3.1',
       entorno: 'qa_mock',
       condominio_id: 1,
       generado_en: new Date().toISOString(),
@@ -2311,7 +2311,7 @@ function handleDiagnosticsRoutes(ctx) {
           estado: 'healthy',
           detectado: true,
           latencia_ms: 0.4,
-          detalle: 'v1.3.0 · Python 3.13 · qa_mock',
+          detalle: 'v1.3.1 · Python 3.13 · qa_mock',
           lineas_disponibles: 14,
         },
         {

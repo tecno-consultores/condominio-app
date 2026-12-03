@@ -6,11 +6,11 @@
 
 ---
 
-## 1. Resumen Ejecutivo de Métricas QA 11X (`v1.3.0` — Fase 10: Hitos 28 al 30)
+## 1. Resumen Ejecutivo de Métricas QA 11X (`v1.3.1` — Fase 10: Hitos 28 al 30 + Gobernanza `enterprise`)
 
 | Capa de la Pirámide 11X | Herramienta / Gate | Umbral Exigido | Estado Actual |
 | :--- | :--- | :--- | :--- |
-| **Secret Scanning** | `./scripts/verificar-secretos.sh` | 0 secretos expuestos | ✅ **0 hallazgos (escaneo integral con `grep -e`, `.env.example` y tests incluidos)** |
+| **Secret Scanning** | `./scripts/verificar-secretos.sh` | 0 secretos expuestos | ✅ **0 hallazgos (`396` archivos escaneados con `grep -e`, `.env.example` y tests incluidos)** |
 | **Lint, Tipado & SAST (Backend)** | `make -C backend qa-lint` (`ruff`, `mypy --strict`, `bandit`) | 0 errores / 0 advertencias | ✅ **100% Limpio (`108` archivos `ruff check`/`format`, `mypy --strict` `49` archivos fuente, `bandit` `0` hallazgos en `16.741` líneas)** |
 | **Complejidad Ciclomática & MI** | `make -C backend qa-complexity` (`radon_gates.py`) | CC $\le$ Grado A ($\le 5$), MI $\ge$ A | ✅ **Grado A (`MAX_GRADE = 1`, `CC <= 5`, `MI >= A` en los `49/49` módulos de `src/`)** |
 | **Auditoría de Dependencias** | `make -C backend qa-deps` (`uv audit`) | 0 CVEs conocidos | ✅ **0 vulnerabilidades (`118` paquetes resueltos, incluyendo `cryptography==50.0.2`)** |
@@ -21,9 +21,9 @@
 | **Cero Componentes UI Huérfanos** | `make -C frontend qa-orphans` | 100% componentes `.vue` con `.unit.ts` | ✅ **50/50 componentes cubiertos (`76` suites `.unit.ts`, `0` huérfanos; paridad API `100 ↔ 101`, `0` huérfanos)** |
 | **Pruebas Unitarias Frontend** | `make -C frontend qa-unit` (`vitest` + `coverage-v8`) | Cobertura $\ge 95\%$ | ✅ **98.66% Stmts / 95.14% Branch / 98.40% Funcs / 98.72% Lines (`76/76` suites, `331/331` pass + Vite build productivo)** |
 | **Pruebas de Mutación Frontend** | `make -C frontend qa-mutation` (`Stryker` vía `ui-e2e`) | $\text{MSI} \ge 80\%$ | ✅ **Cierre `v1.3.0`: TODOS los módulos modificados $\ge 84.49\%$ individualmente (`operationsStore.ts` `98.12%`, `storeErrors.ts` `91.49%`, `navigationCatalog.ts` `89.47%`, `apiClient.ts` `88.51%`, `router/index.ts` `88.37%`, `authStore.ts` `86.68%`, `useIdleSessionGuard.ts` `84.49%` `267` muertos / `0` timeouts; Hito 29 `97.95%`; Hito 28 `84.54%`; baseline íntegro `v1.2.0` `89.76%`)** |
-| **Salud Topológica AST (Graphify)** | `.agents/scripts/verify_topological_health.py` | 0 acoplamientos inversos | ✅ **3 grafos `--code-only`: `0` `.md`, `0` violaciones (actualizado tras cierre Hito 30 / `v1.3.0`)** |
+| **Salud Topológica AST (Graphify)** | `.agents/scripts/verify_topological_health.py` | 0 acoplamientos inversos | ✅ **3 grafos `--code-only`: `0` `.md`, `0` violaciones (actualizado en `v1.3.1` + `.agents/boundaries.json`)** |
 | **Arquitectura FINOS CALM `1.2`** | `./.agents/scripts/validate_calm_architecture.sh` | 7 controles obligatorios | ✅ **Aprobado (`architecture/qa-11x.calm.json`: `10` nodos, `14` relaciones, `7` controles)** |
-| **E2E Screenplay, Geometría, A11y & Visual** | `make -C frontend qa-e2e` (Playwright + `@axe-core/playwright`) | 0 fallos / 0 violaciones WCAG / diff $\le 2\%$ | ✅ **`344/344` pruebas en corrida única (`6` workers) en `4` viewports (`375x667`, `390x844`, `768x1024`, `1440x900`, incluyendo `/mi-cuenta`, `/login?reason=idle_timeout`, sincronización multi-pestaña real en Chromium, alta directa, pestañas CSV, mapa OSM y `24` PNGs `v1.3.0`)** |
+| **E2E Screenplay, Geometría, A11y & Visual** | `make -C frontend qa-e2e` (Playwright + `@axe-core/playwright`) | 0 fallos / 0 violaciones WCAG / diff $\le 2\%$ | ✅ **`344/344` pruebas en corrida única (`6` workers) en `4` viewports (`375x667`, `390x844`, `768x1024`, `1440x900`, verificadas en `v1.3.1` con reloj determinista, `/mi-cuenta`, `/login?reason=idle_timeout`, sincronización multi-pestaña real en Chromium, alta directa, pestañas CSV, mapa OSM y `24` PNGs)** |
 | **Karate API BDD (Backend)** | `make -C backend qa-bdd` (`karatelabs`) | 100% escenarios Gherkin API | ✅ **118/118 pass (`33/33` `api_test.feature` + `85/85` `phase8_api_test.feature`, `13` routers aislados por UUID, incl. Escenarios `84–85` Hito 30)** |
 | **Karate UI BDD (Frontend)** | `make -C frontend qa-bdd` (`karatelabs` + sidecar `chrome-cdp`) | 100% escenarios Gherkin UI | ✅ **61/61 pass sobre `ui-prod` `nginx:1.30-alpine` (`18/18` `ui_business_flow.feature` + `43/43` `phase8_ui_flows.feature`, incl. Escenario `43` Hito 30, Chrome CDP `9222`, `.parallel(1)`)** |
 | **Performance & Best Practices (Frontend)** | `make -C frontend qa-perf` (`lhci autorun`, 3 corridas/ruta) | Perf $\ge 90\%$, A11y $\ge 95\%$, BP $\ge 95\%$, `CLS = 0` | ✅ **Lighthouse CI aprobado sobre `ui-prod` `nginx:1.30-alpine` (`6/6` corridas en `/login` y `/register`; `CLS = 0`)** |

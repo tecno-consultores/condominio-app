@@ -106,7 +106,7 @@ EOF
 @test "build.sh verifica coherencia de version y falla ante desalineacion" {
   run bash "${REPO_ROOT}/scripts/build.sh" --check-version-only
   assert_success
-  assert_output --partial "Coherencia de versión 1.3.0 verificada"
+  assert_output --partial "Coherencia de versión 1.3.1 verificada"
 
   run bash "${REPO_ROOT}/scripts/build.sh" 9.9.9 --check-version-only
   assert_failure
@@ -117,7 +117,7 @@ EOF
   run env PATH="${MOCK_BIN}:${PATH}" \
     BUILD_HOST_ARCH_OVERRIDE=aarch64 \
     QA11X_TRIVY_CACHE_DIR="${CACHE_DIR}" \
-    bash "${REPO_ROOT}/scripts/build.sh" 1.3.0 --no-push
+    bash "${REPO_ROOT}/scripts/build.sh" 1.3.1 --no-push
   assert_success
   assert_output --partial "Smoke Test superado"
   assert_output --partial "Trivy image superado"
@@ -126,8 +126,8 @@ EOF
   run cat "${CALL_LOG}"
   assert_output --partial "--platform linux/amd64,linux/arm64"
   assert_output --partial "--platform linux/arm64"
-  assert_output --partial "sinfallas/condominio-backend:1.3.0-scan"
-  assert_output --partial "sinfallas/condominio-frontend:1.3.0-scan"
+  assert_output --partial "sinfallas/condominio-backend:1.3.1-scan"
+  assert_output --partial "sinfallas/condominio-frontend:1.3.1-scan"
   refute_output --partial "--push"
 }
 
@@ -141,8 +141,8 @@ EOF
   assert_output --partial "Publicación multi-arquitectura exitosa"
 
   run cat "${CALL_LOG}"
-  assert_output --partial "-t sinfallas/condominio-backend:1.3.0 -t sinfallas/condominio-backend:1.3 -t sinfallas/condominio-backend:latest"
-  assert_output --partial "-t sinfallas/condominio-frontend:1.3.0 -t sinfallas/condominio-frontend:1.3 -t sinfallas/condominio-frontend:latest"
+  assert_output --partial "-t sinfallas/condominio-backend:1.3.1 -t sinfallas/condominio-backend:1.3 -t sinfallas/condominio-backend:latest"
+  assert_output --partial "-t sinfallas/condominio-frontend:1.3.1 -t sinfallas/condominio-frontend:1.3 -t sinfallas/condominio-frontend:latest"
 }
 
 @test "build.sh aborta publicacion si smoke detecta UID root, HTTP invalido o Trivy falla" {

@@ -7,7 +7,7 @@ Imagen oficial multi-arquitectura (**`linux/amd64`**, **`linux/arm64`**) del nú
 
 - **Repositorio Git:** <https://github.com/tecno-consultores/condominio-app>
 - **Imagen Frontend complementaria:** [`sinfallas/condominio-frontend`](https://hub.docker.com/r/sinfallas/condominio-frontend)
-- **Versión actual:** `1.3.0`
+- **Versión actual:** `1.3.1`
 - **Licencia:** MIT
 - **Arquitecturas:** `linux/amd64`, `linux/arm64`
 - **Base:** `python:3.13-slim-bookworm` (build multi-stage con `uv sync --frozen --no-dev`, sin `pip` ni herramientas de compilación en runtime)
@@ -25,7 +25,7 @@ Esta única imagen ejecuta dos roles productivos independientes controlados medi
 
 ---
 
-## Características Principales (`v1.3.0`)
+## Características Principales (`v1.3.1`)
 
 - **Finanzas & LPH:** Cobranza multimoneda (`USD`/`VES`), facturación por alícuotas (Método de Hamilton), Candado Contable inmutable, motor **PDF 1.4 determinista en memoria** (recibos `PRELIMINAR`/`OFICIAL` y certificados de solvencia con firma `HMAC-SHA256`) y distribución SMTP.
 - **Gobernanza y Operaciones:** Cartas Consulta (Art. 23 LPH) con voto ponderado y firma `HMAC-SHA256`, pases de visita QR con anti-replay en KeyDB, paquetería en garita, reserva de áreas sociales sujeta a solvencia, incidencias vecinales y checklist de conserjería.
@@ -46,7 +46,7 @@ Esta única imagen ejecuta dos roles productivos independientes controlados medi
 
 ## Etiquetas (Tags) Disponibles
 
-- `1.3.0` — Versión estable fijada (recomendada para producción).
+- `1.3.1` — Versión estable fijada (recomendada para producción).
 - `1.3` — Último parche de la rama menor `1.3.x`.
 - `latest` — Última versión estable publicada.
 - `main` — Última compilación certificada de la rama principal.

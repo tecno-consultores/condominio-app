@@ -5,8 +5,8 @@
 
 **Condominio App — Sistema Integral de Gestión Residencial y PropTech**  
 *Conforme a la Ley de Propiedad Horizontal (LPH) y al Estándar Corporativo de Calidad Nivel 11X*  
-**Versión de Documentación:** 1.3.0 (Lanzamiento Oficial — Fases 1 a 10, Hitos 1 al 30)  
-**Fecha de Emisión:** Noviembre 2026
+**Versión de Documentación:** 1.3.1 (Lanzamiento Oficial — Fases 1 a 10, Hitos 1 al 30)  
+**Fecha de Emisión:** Diciembre 2026
 
 ---
 
@@ -155,7 +155,7 @@ Siguiendo el estándar de calidad corporativo **QA Nivel 11X**, ningún servicio
 
 ### 3.1. Arranque en Frío del Sistema de Producción
 
-#### Opción A (Recomendada): Instalador Automatizado No-Root con Imágenes Docker Hub (`v1.3.0`)
+#### Opción A (Recomendada): Instalador Automatizado No-Root con Imágenes Docker Hub (`v1.3.1`)
 
 Ejecute el asistente oficial con un usuario estándar perteneciente al grupo `docker` (**nunca** como `root`). El script genera automáticamente todos los secretos en `.env` (`chmod 600`), ensambla `ADMIN_DATABASE_URL`, `DATABASE_URL` y `REDIS_URL`, levanta la base de datos antes de ejecutar `alembic upgrade head` (creando el rol runtime `condominio_app` y `FORCE RLS`), arranca `api`/`worker`/`frontend`, verifica salud y asiste el alta del `ADMINISTRADOR` Día 0:
 

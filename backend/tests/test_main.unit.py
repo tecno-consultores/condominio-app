@@ -262,7 +262,7 @@ def _assert_oshp_headers(headers: Any, *, is_docs: bool = False, expect_hsts: bo
 def test_app_metadata_y_es_produccion(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifica metadatos de FastAPI, exclusión de /metrics en OpenAPI y detección de _es_produccion."""
     assert app.title == "Condominio App API"
-    assert app.version == "1.3.0"
+    assert app.version == "1.3.1"
     assert app.docs_url == "/docs"
     assert app.redoc_url == "/redoc"
     assert app.openapi_url == "/openapi.json"
