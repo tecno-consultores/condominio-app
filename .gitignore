@@ -90,6 +90,7 @@ trivy-results*
 .trivycache/
 artifacts/
 sbom*
+!test/*.bats
 *.cdx.json
 *.spdx.json
 prometheus_data/

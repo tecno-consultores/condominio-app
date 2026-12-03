@@ -151,6 +151,7 @@ EOF
     "frontend/dist/index.html" \
     "backend/qa.db-wal" \
     "zap-report.html" \
+    "sbom.cyclonedx.json" \
     "artifacts/sbom/sbom.cyclonedx.json" \
     "coverage_report/index.html" \
     "trivy-results.sarif" \
@@ -168,7 +169,8 @@ EOF
     "backend/zap.yaml" \
     "backend/alembic/env.py" \
     "scripts/limpieza.sh" \
-    "test/limpieza.bats"; do
+    "test/limpieza.bats" \
+    "test/sbom_and_infra.bats"; do
     run git -C "${GIT_SANDBOX}" check-ignore -q "${tracked}"
     assert_failure
   done
