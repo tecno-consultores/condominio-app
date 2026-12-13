@@ -7,6 +7,7 @@ Todos los cambios notables en este proyecto son documentados en este archivo sig
 ## [Unreleased]
 
 ### Fixed
+- **Seguridad de dependencias transitivas Backend (`backend/pyproject.toml`, `backend/uv.lock`):** Elevada la restricción `[tool.uv] constraint-dependencies` de `filelock>=4.2.1` a `filelock>=4.3.0` (resuelto en `filelock==4.5.3`) para remediar los `30` avisos de seguridad reportados por `uv audit` sobre `filelock 4.2.4` (`CVE-2026-144333..144405`, corregidos en `4.2.12`/`4.3.0`), validado en Docker efímero con `uv audit` (`0` vulnerabilidades en `118` paquetes), `qa-lint`, `qa-unit` (`600 passed, 7 skipped`, `99.37%`) y Trivy IaC/FS (`0` HIGH/CRIT).
 - **Permisos ejecutables `100755` en scripts CI/operativos y digest `qa-bash` (`scripts/*.sh`, `.agents/scripts/*.{sh,py}`, `instalar-hooks.sh`, `backend/docker-entrypoint.sh`, `docker-compose.qa.yml`, `test/ci_workflows.bats`):** Restaurado el bit ejecutable `100755` en el índice Git y disco para los `20` scripts operativos degradados a `100644` en `c64031f` (corrigiendo `Permission denied` / `exit code 126` en `./scripts/generar-sbom-cyclonedx.sh` y workflows GitHub Actions `00..03`), actualizado el digest de `sinfallas/base-bash-qa` en `docker-compose.qa.yml` al manifiesto vigente en Docker Hub (`sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d`), y añadida prueba de regresión BATS en `test/ci_workflows.bats` validando `+x` en disco y modo `100755` en Git (`48/48` BATS, `kcov` `95.12%`).
 
 ---
