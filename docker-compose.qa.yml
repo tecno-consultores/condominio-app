@@ -3,7 +3,7 @@
 
 services:
   qa-bash:
-    image: sinfallas/base-bash-qa@sha256:2d1f579e20ef384e85da839304dbae2d28231fcdc893c21cbe79861b44d675a7
+    image: sinfallas/base-bash-qa@sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d
     container_name: condominio_qa_bash
     hostname: qa-bash
     pull_policy: if_not_present

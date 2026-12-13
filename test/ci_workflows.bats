@@ -81,3 +81,41 @@ setup() {
   run grep -Eq '^qa-e2e:[[:space:]]*build-ui[[:space:]]+ensure-deps' "${REPO_ROOT}/frontend/Makefile"
   assert_success
 }
+
+@test "todos los scripts operativos conservan permiso ejecutable (+x en disco y 100755 en Git)" {
+  run bash -c '
+    set -eo pipefail
+    repo="'"${REPO_ROOT}"'"
+    cd "${repo}"
+    shopt -s nullglob
+    scripts=(
+      "instalar-hooks.sh"
+      "backend/docker-entrypoint.sh"
+      scripts/*.sh
+      .agents/scripts/*.sh
+      .agents/scripts/*.py
+    )
+    [ "${#scripts[@]}" -gt 0 ]
+    in_git=0
+    if command -v git >/dev/null 2>&1 && git -c "safe.directory=${repo}" -C "${repo}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      in_git=1
+    fi
+    bad=0
+    for rel in "${scripts[@]}"; do
+      if [ ! -x "${rel}" ]; then
+        echo "NO EJECUTABLE EN DISCO: ${rel}"
+        bad=1
+      fi
+      if [ "${in_git}" -eq 1 ]; then
+        stage_line="$(git -c "safe.directory=${repo}" -C "${repo}" ls-files --stage -- "${rel}")"
+        mode="${stage_line%% *}"
+        if [ -n "${mode}" ] && [ "${mode}" != "100755" ]; then
+          echo "MODO GIT NO EJECUTABLE (${mode} != 100755): ${rel}"
+          bad=1
+        fi
+      fi
+    done
+    exit "${bad}"
+  '
+  assert_success
+}
